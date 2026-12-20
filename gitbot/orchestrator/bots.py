@@ -306,10 +306,8 @@ def developer_bot(llm: LLM, settings: Settings, issue: dict[str, Any], state: An
         f"2. 按设计文档实现代码与必要测试；\n"
         f"3. 运行测试确认通过（命令见项目约定）；\n"
         f"4. 结束时给出总结：改动文件列表、关键决策、测试结果、遗留事项。\n"
-        f"5. 在输出末尾用 ```commit-message 代码块给出本次改动的 git 提交信息（git-skills 规范）：\n"
-        f"   Conventional Commits 英文；subject ≤50 字符、祈使句；非平凡改动 body ≥2 段\n"
-        f"   （第一段：改了什么/为什么；第二段：实现取舍/影响），末尾 `Relates to #{issue['number']}`；\n"
-        f"   严禁 Co-Authored-By 或任何 AI 署名。\n"
+        f"5. 在输出末尾用 ```commit-message 代码块给出本次改动的 git 提交信息，"
+        f"严格遵守下方「提交信息规范」，末尾 `Relates to #{issue['number']}`。\n"
         f"不要创建或修改 gitbot/ 目录下的任何文件。"
     )
     if fix_ctx:
@@ -319,6 +317,7 @@ def developer_bot(llm: LLM, settings: Settings, issue: dict[str, Any], state: An
             "\n\n## 审核未闭环问题单（实现时一并解决）\n"
             f"{json.dumps(open_findings, ensure_ascii=False)}"
         )
+    task += f"\n\n## 提交信息规范（必须遵守）\n{llm.load_prompt('commit-spec')}"
     result = _run_agent_phase(settings, llm, "developer", task)
     state.implement_progress = result[:2000]
     return result
@@ -377,10 +376,11 @@ def tester_bot(llm: LLM, settings: Settings, issue: dict[str, Any], state: Any) 
         f"2. 执行项目约定中的测试/构建命令，独立验证，不轻信开发总结；\n"
         f"3. 产出验收报告，逐条对照需求验收标准，明确通过/不通过与证据；\n"
         f"4. 最后一行单独输出 'VERDICT: PASS' 或 'VERDICT: FAIL'。\n"
-        f"5. 在 VERDICT 行之前，用 ```commit-message 代码块给出测试资产的提交信息\n"
-        f"   （Conventional Commits 英文，type 用 test，body ≥2 段，`Relates to #{issue['number']}`，禁署名）。\n"
+        f"5. 在 VERDICT 行之前，用 ```commit-message 代码块给出测试资产的提交信息，\n"
+        f"   严格遵守下方「提交信息规范」（type 用 test），末尾 `Relates to #{issue['number']}`。\n"
         f"不要创建或修改 gitbot/ 目录下的任何文件。"
     )
+    task += f"\n\n## 提交信息规范（必须遵守）\n{llm.load_prompt('commit-spec')}"
     result = _run_agent_phase(settings, llm, "tester", task)
     passed = parse_verdict(result)
     tpl = read_template("test-report")

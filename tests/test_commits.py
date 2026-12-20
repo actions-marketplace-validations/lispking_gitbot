@@ -54,3 +54,26 @@ def test_finalize_rejects_single_line_and_vague():
 def test_finalize_requires_body_paragraphs():
     out = bots.finalize_commit_message("feat: single line subject here", "feat", 7, "s")
     assert not out.startswith("feat: single line"), "单行无 body 应被回退"
+
+
+def test_commit_spec_injected_into_bot_tasks(monkeypatch, settings, fake_llm):
+    """规范必须随开发/测试任务注入 bot（供 agent 撰写提交信息用）。"""
+    from gitbot.orchestrator import bots
+
+    captured = {}
+
+    def fake_run(s, llm, prompt_name, task):
+        captured[prompt_name] = task
+        return "完成\n```commit-message\nfeat: x\n\nA.\n\nB.\n\nRelates to #7\n```\nVERDICT: PASS"
+
+    monkeypatch.setattr(bots, "_run_agent_phase", fake_run)
+    issue = {"number": 7, "title": "t", "body": "b"}
+    from gitbot.orchestrator.state import BotState, Phase
+
+    st = BotState()
+    st.phase = Phase.IMPLEMENT
+    bots.developer_bot(fake_llm, settings, issue, st)
+    bots.tester_bot(fake_llm, settings, issue, st)
+    for name in ("developer", "tester"):
+        assert "提交信息规范（必须遵守）" in captured[name], name
+        assert "Conventional Commits" in captured[name] and "Co-Authored-By" in captured[name], name

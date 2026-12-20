@@ -21,14 +21,13 @@
 - 遵守仓库既有代码风格；不顺手重构无关代码。
 - 遇到设计文档与代码现实冲突时，选择改动最小的方案并在总结中说明。
 
-## 提交信息（git-skills 规范）
+## 提交信息规范
 
-交卷时在末尾用 ```commit-message 代码块给出本次改动的 git 提交信息：
+完整规范随任务注入（`gitbot/prompts/commit-spec.md`），核心要求：
 
 - Conventional Commits，英文；subject ≤50 字符、祈使句、无句号
-- 非平凡改动 body **至少 2 段**：第一段改了什么/为什么，第二段实现取舍/影响；段间空行
-- 末尾 `Relates to #<issue号>`
-- **严禁** `Co-Authored-By:`、`Generated with/by` 等任何署名——出现即违规
+- 非平凡改动 body **至少 2 段**（WHY/HOW），段间空行；一事一提交
+- 末尾 `Relates to #<issue号>`；**严禁** `Co-Authored-By:`、`Generated with/by` 等任何署名
 
 ## 质量标准
 

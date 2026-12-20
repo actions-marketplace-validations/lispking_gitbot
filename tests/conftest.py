@@ -148,7 +148,11 @@ class FakeLLM:
         self.usage = {"in": 0, "out": 0}
 
     def load_prompt(self, name):
-        return f"# {name}"
+        from gitbot.orchestrator.config import PROMPTS_DIR
+
+        path = PROMPTS_DIR / f"{name}.md"
+        body = path.read_text(encoding="utf-8") if path.exists() else ""
+        return f"[prompt:{name}]\n{body}"
 
     def drain_usage(self):
         u = {"in": self.usage["in"], "out": self.usage["out"], "seconds": 0.0}

@@ -204,11 +204,11 @@ jobs:
 |-------|------|
 | [`gitbot`](skills/gitbot/SKILL.md) | 把流水线接入仓库（依赖式）、用 issue 与 `/gitbot` 指令驱动、排查 plan-gate / needs-human / 预算熔断 |
 | [`gitbot-review`](skills/gitbot-review/SKILL.md) | 对任意设计/方案/diff 运行三人证据化评审面板——可独立使用，不依赖流水线 |
-| [`git-skills`](skills/git-skills/SKILL.md) | 提交/分支/PR 规范，内置自 [lispking/git-skills](https://github.com/lispking/git-skills)——自包含，不依赖外部仓库 |
 
-**bot 的代码提交严格按 git-skills 规范执行**：一事一提交的 Conventional Commits、强制多段 body；
-提交信息由 agent 撰写、编排器定稿——不合格（单行/含糊）自动回退规范模板，`Co-Authored-By`/AI 署名
-在 `git commit` 前强制清除。
+**bot 的代码提交严格遵守内置提交规范**（[`gitbot/prompts/commit-spec.md`](gitbot/prompts/commit-spec.md)，
+提炼自 [lispking/git-skills](https://github.com/lispking/git-skills)，随任务注入开发/测试 bot）：
+一事一提交的 Conventional Commits、强制多段 body；编排器终稿质检——不合格自动回退规范模板，
+`Co-Authored-By`/AI 署名在 `git commit` 前强制清除。
 
 安装方式：把对应目录拷进 agent 的 skills 目录（如 `~/.claude/skills/`、`~/.config/mimocode/skills/` 或项目的 `.claude/skills/`），然后直接说「把这个仓库接入 gitbot」「用 gitbot 审核这个设计」。
 
@@ -394,6 +394,7 @@ gitbot/
     analyst.md  architect.md  brainstorm.md  developer.md
     ops.md  redteam.md  tester.md
     reviewer_arch.md  reviewer_security.md  reviewer_dx.md
+    commit-spec.md             # 提交信息规范（注入开发/测试 bot 任务）
   templates/                   # 产出文档模板
     requirements.md  design.md  review-round.md
     test-report.md  release-checklist.md  redteam-report.md
