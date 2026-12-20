@@ -241,11 +241,14 @@ def architect_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
     doc = llm.chat(system, user, temperature=0.3)
     save_doc(issue["number"], "02-design.md", doc)
 
-    choice = llm.chat_json(
-        system + "\n你同时负责方案选型。",
-        f"{doc}\n\n请用 JSON 输出选型结论：{{\"selected\": 方案编号, \"rationale\": 选择理由, \"alternatives\": [被放弃方案及原因]}}",
-        temperature=0.2,
-    )
+    try:
+        choice = llm.chat_json(
+            system + "\n你同时负责方案选型。",
+            f"{doc}\n\n请用 JSON 输出选型结论：{{\"selected\": 方案编号, \"rationale\": 选择理由, \"alternatives\": [被放弃方案及原因]}}",
+            temperature=0.2,
+        )
+    except (ValueError, TypeError):
+        choice = {}  # 选型 JSON 只是展示信息：解析失败降级为空，设计文档已落盘不受影响
     state.artifacts["design_path"] = f"gitbot/docs/issue-{issue['number']}/02-design.md"
     state.artifacts["design_summary"] = doc[:2000]
     state.artifacts["design_choice"] = choice

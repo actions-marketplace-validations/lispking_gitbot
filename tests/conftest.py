@@ -50,6 +50,7 @@ class FakeGH:
         self.labels_removed: list[tuple] = []
         self.closed: list[int] = []
         self.prs: list[dict] = []
+        self.closed_prs: list[dict] = []  # state=all 时可见（含 merged_at 字段判是否已合并）
         self.commits: list[dict] = []
         self.reverts: list[str] = []
         self.revert_result = True
@@ -119,9 +120,10 @@ class FakeGH:
         self.prs.append(pr)
         return pr
 
-    def find_pr(self, head=None, base=None):
+    def find_pr(self, head=None, base=None, state="open"):
         ref = (head or "").split(":")[-1]
-        for pr in self.prs:
+        pool = list(self.prs) + (list(self.closed_prs) if state == "all" else [])
+        for pr in pool:
             if (pr.get("head") or {}).get("ref", "") == ref:  # 精确匹配（issue-1 不命中 issue-10）
                 return pr
         return None

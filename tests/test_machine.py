@@ -1598,11 +1598,12 @@ def test_bug_filed_claim_survives_crash_replay(machine_factory, fake_gh, setting
     def boom(*a, **k):
         raise RuntimeError("api down")
 
+    orig_create = fake_gh.create_issue
     monkeypatch.setattr(fake_gh, "create_issue", boom)
     m.run(st, steps=1)  # 测试 FAIL → 开单失败（已认领）
     assert st.artifacts.get("bug_filed") is True
     st.phase = Phase.TEST
-    monkeypatch.undo()
+    monkeypatch.setattr(fake_gh, "create_issue", orig_create)  # 恢复后重放（勿用 undo：会撤销 autouse 夹具）
     m.run(st, steps=1)  # 重放
     filed = [n for n, _t, labels in fake_gh.created if "gitbot:bug" in labels]
     assert len(filed) == 0 or len(filed) == 1
