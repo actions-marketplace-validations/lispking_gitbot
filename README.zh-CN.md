@@ -309,12 +309,14 @@ wire_api = "chat"
 
 ## 人工指令
 
-在**正在处理的 issue 评论**中发送：
+在 issue 评论中发送，**全阶段生效**：
 
 | 指令 | 作用 |
 |------|------|
-| `/gitbot approve` | 审核阶段强制通过，进入实施 |
-| `/gitbot revise <意见>` | 按你的意见修订设计，进入下一轮审核 |
+| `/gitbot status` | 查看阶段、审核/修复进度与 token 消耗（不阻塞流程） |
+| `/gitbot approve` | 评审/计划门强制通过，进入实施 |
+| `/gitbot revise <意见>` | 按你的意见修订设计，进入新一轮审核 |
+| `/gitbot retry` | 清除 needs-human、重置修复计数，恢复自动流程 |
 | `/gitbot stop` | 停止本 issue 的自动流程 |
 
 **标签控制**
@@ -331,9 +333,15 @@ wire_api = "chat"
 
 ```text
 .github/workflows/gitbot.yml   # 定时编排入口
+.github/workflows/ci.yml       # 本仓库测试套件 CI
+.github/workflows/reusable.yml # 依赖式接入的可复用工作流
+action.yml                     # 依赖式接入的 composite action
+examples/consumer-gitbot.yml   # 调用方 workflow 模板
+tests/                         # pytest 套件（状态机/指令/安全/git 操作）
 gitbot/
   config.example.yml           # 非敏感配置模板
   requirements.txt             # Python 依赖
+  requirements-dev.txt         # 测试依赖（pytest）
   prompts/                     # 各角色提示词（可自行改写）
     analyst.md  architect.md  brainstorm.md  developer.md
     ops.md  redteam.md  tester.md
@@ -342,7 +350,7 @@ gitbot/
     requirements.md  design.md  review-round.md
     test-report.md  release-checklist.md  redteam-report.md
   orchestrator/                # 状态机 + LLM + agent 循环 + GitHub 操作
-    machine.py  state.py  bots.py  llm.py
+    machine.py  state.py  bots.py  llm.py  safety.py
     agent_loop.py  github_ops.py  config.py  __main__.py
   docs/issue-<n>/              # 每个 issue 的过程文档（自动生成，入库）
   state/state.json             # 工作流状态（自动生成，入库）
@@ -392,6 +400,7 @@ README.md / README.zh-CN.md    # 本文档（英 / 中）
 - 模型生成的命令**会被真实执行**——不要在持有生产凭据的环境中运行。
 - API Key 只存放在 Secrets，经环境变量注入（Codex 侧用 `env_key` 引用，不写入配置文件）。
 - 内置兜底 agent 对危险命令有黑名单（`rm -rf /`、`mkfs`、fork bomb 等）与超时；文件读写限制在 `GITHUB_WORKSPACE` 内。
+- **提示词注入防护**：issue 标题/正文按「不可信数据」包装（其中夹带的任何指令都不会被遵从），疑似密钥串（`sk-…`、`ghp_…`、AWS key、JWT、`Bearer …`）在进入提示词前与发出 issue 评论/PR 描述前都会被擦除。
 - 红队检查项包含日志/文档中的敏感信息泄露；提示词层禁止输出真实密钥。
 - `auto_merge` 默认关闭——合并 PR 请显式开启并充分信任流水线。
 

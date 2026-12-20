@@ -309,12 +309,14 @@ Phases advance one step per run (configurable). State persists in `gitbot/state/
 
 ## Human-in-the-Loop Commands
 
-Post as a **comment on the issue** being processed:
+Post as a **comment on the issue** being processed — these work at **any pipeline stage**:
 
 | Command | Effect |
 |---------|--------|
-| `/gitbot approve` | Force-approve the review gate and enter implementation |
+| `/gitbot status` | Report phase, review/fix progress, and token cost (non-blocking) |
+| `/gitbot approve` | Force-approve the review/plan gate and enter implementation |
 | `/gitbot revise <feedback>` | Revise the design with your feedback; next review round |
+| `/gitbot retry` | Clear `needs-human`, reset fix counters, resume automation |
 | `/gitbot stop` | Halt the automated pipeline for this issue |
 
 **Label controls**
@@ -331,9 +333,15 @@ Post as a **comment on the issue** being processed:
 
 ```text
 .github/workflows/gitbot.yml   # Scheduled orchestration entry
+.github/workflows/ci.yml       # Test suite CI for this repository
+.github/workflows/reusable.yml # Reusable workflow for dependency adoption
+action.yml                     # Composite action for dependency adoption
+examples/consumer-gitbot.yml   # Ready-to-copy consumer workflow
+tests/                         # pytest suite (state machine, commands, safety, git ops)
 gitbot/
   config.example.yml           # Non-sensitive config template
   requirements.txt             # Python dependencies
+  requirements-dev.txt         # Test dependencies (pytest)
   prompts/                     # Role prompts (edit freely)
     analyst.md  architect.md  brainstorm.md  developer.md
     ops.md  redteam.md  tester.md
@@ -342,7 +350,7 @@ gitbot/
     requirements.md  design.md  review-round.md
     test-report.md  release-checklist.md  redteam-report.md
   orchestrator/                # State machine + LLM + agents + GitHub ops
-    machine.py  state.py  bots.py  llm.py
+    machine.py  state.py  bots.py  llm.py  safety.py
     agent_loop.py  github_ops.py  config.py  __main__.py
   docs/issue-<n>/              # Per-issue process docs (auto-generated, committed)
   state/state.json             # Workflow state (auto-generated, committed)
@@ -392,6 +400,7 @@ README.md / README.zh-CN.md    # This documentation (EN / 中文)
 - Model-generated commands **will execute** — do not run this in environments that hold production credentials.
 - API keys live only in Actions Secrets and are injected as environment variables (`env_key` for Codex — never written to config files).
 - Built-in fallback agent has a dangerous-command denylist (`rm -rf /`, `mkfs`, fork bombs, …) and command timeouts; path access is confined to `GITHUB_WORKSPACE`.
+- **Prompt-injection defense**: issue titles/bodies are wrapped as untrusted data (any embedded "instructions" are ignored) and secret-looking strings (`sk-…`, `ghp_…`, AWS keys, JWTs, `Bearer …`) are redacted both inbound (into prompts) and outbound (issue comments/PR bodies).
 - Red-team checks include accidental secret leakage in logs and documents; prompts forbid emitting real credentials.
 - `auto_merge` defaults to **false** — merge PRs deliberately.
 
