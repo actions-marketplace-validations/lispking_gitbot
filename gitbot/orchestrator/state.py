@@ -44,7 +44,7 @@ class BotState:
     implement_progress: str = ""
     fix_attempts: int = 0
     idle_runs: int = 0
-    consumed_comments: list[int] = field(default_factory=list)
+    consumed_comments: list[str] = field(default_factory=list)
     # 成本三元组（每 issue 重置，预算熔断依据）
     cost_tokens_in: int = 0
     cost_tokens_out: int = 0
@@ -119,7 +119,6 @@ def reset_for_new_issue(state: BotState, issue_number: int, issue_title: str) ->
     state.implement_progress = ""
     state.fix_attempts = 0
     state.idle_runs = 0
-    state.consumed_comments = []
     state.cost_tokens_in = 0
     state.cost_tokens_out = 0
     state.cost_usd = 0.0
