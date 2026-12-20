@@ -48,7 +48,7 @@ runs:
         GITBOT_STEPS: ${{ inputs.steps }}
         GITHUB_TOKEN: ${{ inputs.token || github.token }}
         GITHUB_REPOSITORY: ${{ github.repository }}
-        GITBOT_BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        GITBOT_BASE_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}  # schedule 无 payload，回退 ref_name（即默认分支）
       run: PYTHONPATH="$GITHUB_ACTION_PATH" python -m gitbot.orchestrator
 
     - name: Snapshot state and docs
@@ -56,7 +56,7 @@ runs:
       shell: bash
       env:
         GITBOT_GIT_TOKEN: ${{ inputs.token || github.token }}
-        GITBOT_BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        GITBOT_BASE_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}  # schedule 无 payload，回退 ref_name（即默认分支）
       run: |
         cd "$GITHUB_WORKSPACE"
         git config user.name "gitbot[bot]"

@@ -61,8 +61,19 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    """用户配置覆盖示例默认值：缺键继承示例（避免部分 config.yml 静默丢默认值）。"""
+    out = dict(base)
+    for key, val in (overlay or {}).items():
+        if isinstance(val, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], val)
+        else:
+            out[key] = val
+    return out
+
+
 def load_settings() -> Settings:
-    raw = _load_yaml(CONFIG_PATH) or _load_yaml(EXAMPLE_PATH)
+    raw = _deep_merge(_load_yaml(EXAMPLE_PATH), _load_yaml(CONFIG_PATH))
 
     base_url = os.environ.get("GITBOT_BASE_URL", "").rstrip("/")
     api_key = os.environ.get("GITBOT_API_KEY", "")

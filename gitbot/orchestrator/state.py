@@ -97,35 +97,35 @@ def load_state() -> BotState:
         return BotState()
     try:
         data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        # 硬杀可能留下半截文件：移开留证并安全重建，避免死循环
+        phase = Phase(data.get("phase", Phase.WAITING_ISSUE.value))
+        return BotState(
+            phase=phase,
+            issue_number=data.get("issue_number"),
+            issue_title=data.get("issue_title", ""),
+            artifacts=data.get("artifacts", {}),
+            review_round=int(data.get("review_round", 0)),
+            review_log=list(data.get("review_log", [])),
+            review_findings=list(data.get("review_findings", [])),
+            redteam_metrics=dict(data.get("redteam_metrics", {})),
+            implement_progress=data.get("implement_progress", ""),
+            fix_attempts=int(data.get("fix_attempts", 0)),
+            idle_runs=int(data.get("idle_runs", 0)),
+            consumed_comments=list(data.get("consumed_comments", [])),
+            cost_tokens_in=int(data.get("cost_tokens_in", 0)),
+            cost_tokens_out=int(data.get("cost_tokens_out", 0)),
+            cost_usd=float(data.get("cost_usd", 0.0)),
+            heal_attempts=dict(data.get("heal_attempts", {})),
+            checkpoints=dict(data.get("checkpoints", {})),
+            history=list(data.get("history", [])),
+        )
+    except (json.JSONDecodeError, OSError, ValueError, TypeError, KeyError):
+        # 半截 JSON 或语义损坏（非法 phase/类型错）：移开留证并安全重建，避免死循环
         backup = STATE_PATH.with_name(f"state.json.corrupt-{int(time.time())}")
         try:
             STATE_PATH.replace(backup)
         except OSError:
             pass
         return BotState()
-    phase = Phase(data.get("phase", Phase.WAITING_ISSUE.value))
-    return BotState(
-        phase=phase,
-        issue_number=data.get("issue_number"),
-        issue_title=data.get("issue_title", ""),
-        artifacts=data.get("artifacts", {}),
-        review_round=int(data.get("review_round", 0)),
-        review_log=list(data.get("review_log", [])),
-        review_findings=list(data.get("review_findings", [])),
-        redteam_metrics=dict(data.get("redteam_metrics", {})),
-        implement_progress=data.get("implement_progress", ""),
-        fix_attempts=int(data.get("fix_attempts", 0)),
-        idle_runs=int(data.get("idle_runs", 0)),
-        consumed_comments=list(data.get("consumed_comments", [])),
-        cost_tokens_in=int(data.get("cost_tokens_in", 0)),
-        cost_tokens_out=int(data.get("cost_tokens_out", 0)),
-        cost_usd=float(data.get("cost_usd", 0.0)),
-        heal_attempts=dict(data.get("heal_attempts", {})),
-        checkpoints=dict(data.get("checkpoints", {})),
-        history=list(data.get("history", [])),
-    )
 
 
 def save_state(state: BotState) -> None:

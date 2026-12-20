@@ -163,6 +163,8 @@ class LLM:
                 else:
                     try:
                         result = str(fn(**args))
+                    except TimeoutError:
+                        raise  # 会话超时守卫必须打断循环，不能当工具错误回喂
                     except Exception as exc:  # noqa: BLE001 - agent 需要看到错误继续
                         result = f"工具执行失败: {exc}"
                 messages.append(

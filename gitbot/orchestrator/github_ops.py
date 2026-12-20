@@ -20,7 +20,7 @@ class Github:
     def __init__(self) -> None:
         self.token = os.environ.get("GITHUB_TOKEN", "")
         self.repo = os.environ.get("GITHUB_REPOSITORY", "")
-        self.branch = os.environ.get("GITBOT_BASE_BRANCH", "main")
+        self.branch = os.environ.get("GITBOT_BASE_BRANCH") or "main"  # 空串也回退（cron 下可能为空）
         if not self.token or not self.repo:
             raise SystemExit("缺少 GITHUB_TOKEN 或 GITHUB_REPOSITORY（workflow 会自动注入）")
 

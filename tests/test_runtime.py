@@ -175,3 +175,38 @@ def test_verdict_not_pass_is_fail():
 
     assert bots.parse_verdict("评估\nVERDICT: NOT PASS") is False
     assert bots.parse_verdict("评估\nVERDICT: PASS") is True
+
+
+def test_state_survives_semantic_corruption(monkeypatch, tmp_path):
+    from gitbot.orchestrator import state as sm
+
+    sp = tmp_path / "state.json"
+    monkeypatch.setattr(sm, "STATE_PATH", sp)
+    sp.write_text('{"phase": "not-a-phase", "review_round": "不是数字"}')  # 合法 JSON、语义损坏
+    st = sm.load_state()
+    assert st.phase.value == "waiting_issue" and st.review_round == 0
+    assert list(tmp_path.glob("state.json.corrupt-*")), "语义损坏同样应留证"
+
+
+def test_cron_base_branch_has_fallback():
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    wf = yaml.safe_load((root / ".github" / "workflows" / "gitbot.yml").read_text())
+    env = wf["jobs"]["orchestrate"]["env"]
+    assert "github.ref_name" in env["GITBOT_BASE_BRANCH"], "schedule 无 payload，须回退 ref_name"
+    act = yaml.safe_load((root / "action.yml").read_text())
+    run_env = next(s for s in act["runs"]["steps"] if "Run pipeline" in s.get("name", ""))["env"]
+    assert "github.ref_name" in run_env["GITBOT_BASE_BRANCH"]
+
+
+def test_snapshot_cleanup_order_and_mirror_copy():
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    wf = yaml.safe_load((root / ".github" / "workflows" / "gitbot.yml").read_text())
+    step = next(s for s in wf["jobs"]["orchestrate"]["steps"] if "兜底" in s.get("name", "") or "Snapshot" in s.get("name", ""))
+    run = step["run"]
+    assert run.index("rm -rf \"$RUNNER_TEMP/snap\"") < run.index("git worktree prune"), "先 rm 再 prune"
+    assert "rm -rf \"$RUNNER_TEMP/snap/gitbot/state\"" in run, "镜像拷贝须先清目标"
+    assert "state.json.corrupt-" in run, "corrupt 留证不进快照"

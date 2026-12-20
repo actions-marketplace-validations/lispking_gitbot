@@ -404,7 +404,11 @@ class Machine:
             return
 
         state.review_round += 1
-        outcome = bots.reviewer_round(self.llm, issue, state)
+        try:
+            outcome = bots.reviewer_round(self.llm, issue, state)
+        except Exception:
+            state.review_round -= 1
+            raise
         self._sync_base(f"docs: review round {state.review_round} for #{state.issue_number} [gitbot]")
         self.gh.comment(
             state.issue_number,
@@ -532,6 +536,7 @@ class Machine:
                 )
                 state.artifacts.setdefault("linked_bug_issues", []).append(num)
                 state.artifacts["bug_filed"] = True
+                save_state(state)  # 开单标志即时落盘，防硬杀后重复开单
             state.phase = Phase.FIX
 
     def _ops(self, state: BotState) -> None:
@@ -575,6 +580,7 @@ class Machine:
                     )
                     state.artifacts.setdefault("linked_bug_issues", []).append(num)
                 state.artifacts["redteam_filed"] = True
+                save_state(state)  # 开单标志即时落盘，防硬杀后重复开单
             state.phase = Phase.FIX
             state.note(Phase.REDTEAM, f"红蓝发现 {len(findings)} 个问题，转修复")
         else:
@@ -594,7 +600,13 @@ class Machine:
         if state.fix_attempts > max_cycles:
             self._park(state, issue, f"连续自动修复 {max_cycles} 轮仍未收敛")
             return
+        try:
+            self._fix_body(state, issue, max_cycles)
+        except Exception:
+            state.fix_attempts -= 1
+            raise
 
+    def _fix_body(self, state: BotState, issue: dict[str, Any], max_cycles: int) -> None:
         self._sync_base(f"docs: pre-fix sync for #{issue['number']} [gitbot]")
         self.gh.configure_git()
         branch = f"gitbot/issue-{issue['number']}"

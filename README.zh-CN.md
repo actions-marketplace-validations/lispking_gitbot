@@ -240,6 +240,7 @@ review:
   max_rounds: 20              # 审核最多讨论几轮（问题单跨轮 resolve/reopen）
   require_all_approvals: true # true=三人全票；false=两票可通过
   skip_for_bugs: true         # bug issue 跳过多轮审核，直接实施
+  auto_resolve_stalemate: true  # 僵持自动放行并存档分歧
 
 policy:
   autonomy: full              # full=全自动（默认）| plan-gate=计划门 | manual=逐个批准

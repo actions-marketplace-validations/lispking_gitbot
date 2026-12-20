@@ -110,14 +110,15 @@ class FakeGH:
             self.issues[n]["state"] = "closed"
 
     def create_pr(self, title=None, body=None, head=None, base=None):
-        pr = {"number": 7, "html_url": "http://pr/7", "head": {"ref": (head or "").split(":")[-1], "sha": "sha1"}}
+        num = 7 + len(self.prs)  # 每个 PR 唯一编号
+        pr = {"number": num, "html_url": f"http://pr/{num}", "head": {"ref": (head or "").split(":")[-1], "sha": "sha1"}}
         self.prs.append(pr)
         return pr
 
     def find_pr(self, head=None, base=None):
         ref = (head or "").split(":")[-1]
         for pr in self.prs:
-            if ref in (pr.get("head") or {}).get("ref", ""):
+            if (pr.get("head") or {}).get("ref", "") == ref:  # 精确匹配（issue-1 不命中 issue-10）
                 return pr
         return None
 

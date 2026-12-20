@@ -653,3 +653,72 @@ def test_ci_status_unreadable_degrades_gracefully(machine_factory, fake_gh, sett
     ok = m._merge_pr_after_evaluation(st, fake_gh.get_issue(35))
     assert ok is True
     assert any("跳过 CI 门" in c["body"] for c in fake_gh.comments[35])
+
+
+def test_counters_roll_back_on_transient_failure(machine_factory, fake_gh, settings, monkeypatch):
+    """瞬时故障不烧修复/审核轮次。"""
+    from gitbot.orchestrator import bots
+
+    fake_gh.issues[50] = {"number": 50, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 50, "x")
+    st.phase = Phase.FIX
+    st.fix_attempts = 1
+
+    def boom(*a, **k):
+        raise RuntimeError("api down")
+
+    monkeypatch.setattr(bots, "developer_bot", boom)
+    try:
+        m.run(st, steps=1)
+    except RuntimeError:
+        pass
+    assert st.fix_attempts == 1, "瞬时故障不得烧修复轮次"
+
+    st.phase = Phase.REVIEW
+    st.review_round = 1
+    monkeypatch.setattr(bots, "reviewer_round", boom)
+    try:
+        m.run(st, steps=1)
+    except RuntimeError:
+        pass
+    assert st.review_round == 1, "瞬时故障不得烧审核轮次"
+
+
+def test_tool_loop_rethrows_timeout():
+    from types import SimpleNamespace
+
+    from gitbot.orchestrator.config import load_settings
+    from gitbot.orchestrator.llm import LLM
+
+    tool_call = SimpleNamespace(
+        id="1",
+        function=SimpleNamespace(name="t", arguments="{}"),
+    )
+    message = SimpleNamespace(content=None, tool_calls=[tool_call])
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=message)],
+        usage=None,
+    )
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: response))
+    )
+    llm = LLM.__new__(LLM)
+    llm.settings = load_settings()
+    llm.model = "m"
+    llm.client = client
+    llm._usage = {"in": 0, "out": 0}
+    llm._duration = 0.0
+
+    def guard():
+        raise TimeoutError("超时守卫")
+
+    try:
+        llm.tool_loop("s", "u", [{"type": "function", "function": {"name": "t", "parameters": {}}}], {"t": guard}, max_turns=3)
+    except TimeoutError:
+        return
+    raise AssertionError("TimeoutError 被吞掉，超时守卫失效")

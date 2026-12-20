@@ -242,6 +242,7 @@ review:
   max_rounds: 20              # max debate rounds (findings tracked across rounds)
   require_all_approvals: true # true = unanimous; false = 2-of-3 is enough
   skip_for_bugs: true         # bug issues skip multi-round review
+  auto_resolve_stalemate: true  # stalemate auto-proceeds, dissent archived
 
 policy:
   autonomy: full              # full=fully autonomous (default) | plan-gate | manual
