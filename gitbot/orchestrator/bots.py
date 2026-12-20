@@ -1,0 +1,420 @@
+"""各角色 bot：以提示词 + LLM 调用（或 agent 执行）实现。"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from .agent_loop import run_builtin_agent, run_codex_agent, run_external_cli
+from .config import DOCS_DIR, ROOT, Settings
+from .llm import LLM, box, read_template
+
+# 上下文优先级：核心产出 > 当前任务 > 历史痕迹
+_PRIO = {
+    "requirements_summary": 100,
+    "design_summary": 90,
+    "fix_context": 95,
+    "design_choice": 60,
+    "human_feedback": 70,
+    "requirements_path": 40,
+    "design_path": 40,
+}
+
+
+def save_doc(issue_num: int, name: str, content: str) -> Path:
+    d = DOCS_DIR / f"issue-{issue_num}"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / name
+    p.write_text(content, encoding="utf-8")
+    return p
+
+
+def read_agents_md() -> str:
+    """读取仓库根的 AGENTS.md 项目约定（业界通行做法，Codex/Jules 均支持）。"""
+    p = ROOT / "AGENTS.md"
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
+def _issue_context(issue: dict[str, Any], state: Any) -> str:
+    budget = 3000
+    items = [
+        (f"### {k}\n{v}", _PRIO.get(k, 50))
+        for k, v in (state.artifacts or {}).items()
+        if isinstance(v, str) and not k.startswith("_") and k != "subtasks"
+    ]
+    summary = box(items, budget) if items else "（暂无）"
+    return (
+        f"## Issue #{issue['number']}: {issue['title']}\n\n"
+        f"{issue.get('body') or '（无描述）'}\n\n"
+        f"## 当前阶段\n{state.phase.value}\n"
+        f"## 已有产出摘要\n{summary}"
+    )
+
+
+def _open_findings(state: Any) -> list[dict[str, Any]]:
+    return [f for f in (state.review_findings or []) if f.get("status") in ("open", "reopened")]
+
+
+# ---------- 结构化输出解析（findings / metrics / subtasks） ----------
+
+def _extract_payload(text: str) -> dict[str, Any] | None:
+    """从文本中提取含 findings/metrics/subtasks 键的 JSON 对象；失败返回 None。"""
+    decoder = json.JSONDecoder()
+    candidates = [text.strip()]
+    for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL):
+        candidates.append(m.group(1))
+    keys = ("findings", "metrics", "subtasks")
+    for cand in candidates:
+        try:
+            data = json.loads(cand)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and any(k in data for k in keys):
+            return data
+    for key in keys:
+        idx = text.find('{"' + key + '"')
+        while idx != -1:
+            try:
+                data, _ = decoder.raw_decode(text[idx:])
+                return data
+            except json.JSONDecodeError:
+                idx = text.find('{"' + key + '"', idx + 1)
+    return None
+
+
+def parse_review_response(text: str) -> tuple[str, list[dict[str, str]]]:
+    """解析评审发言：verdict 行 + findings（每条必须带可执行证据）。"""
+    verdict = "revise"
+    first = text.strip().splitlines()[0].lower() if text.strip() else ""
+    for v in ("approve", "revise", "reject"):
+        if v in first:
+            verdict = v
+            break
+    payload = _extract_payload(text) or {}
+    findings = []
+    for f in payload.get("findings") or []:
+        if isinstance(f, dict) and f.get("issue"):
+            findings.append(
+                {
+                    "issue": str(f["issue"]),
+                    "evidence": str(f.get("evidence") or "（未提供证据——按意见不计问题单）"),
+                    "severity": str(f.get("severity", "medium")),
+                }
+            )
+    return verdict, findings
+
+
+def _register_findings(
+    state: Any, reviewer: str, round_no: int, findings: list[dict[str, str]]
+) -> None:
+    """finding 跨轮持久化：同一问题再现 → reopen；评审人 approve → 其问题单自动 resolve。"""
+    for f in findings:
+        key = f["issue"][:30]
+        existing = next(
+            (
+                x
+                for x in state.review_findings
+                if x.get("reviewer") == reviewer and str(x.get("issue", ""))[:30] == key
+            ),
+            None,
+        )
+        if existing:
+            if existing.get("status") == "resolved":
+                existing["status"] = "reopened"
+            existing["last_seen_round"] = round_no
+            if f["evidence"] and not f["evidence"].startswith("（未提供"):
+                existing["evidence"] = f["evidence"]
+        else:
+            state.review_findings.append(
+                {
+                    "id": len(state.review_findings) + 1,
+                    "reviewer": reviewer,
+                    "round": round_no,
+                    "issue": f["issue"],
+                    "evidence": f["evidence"],
+                    "severity": f["severity"],
+                    "status": "open",
+                    "last_seen_round": round_no,
+                }
+            )
+
+
+# ---------- 需求分析 ----------
+
+def analyst_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
+    system = llm.load_prompt("analyst")
+    tpl = read_template("requirements")
+    agents_md = read_agents_md()
+    user = (
+        f"{_issue_context(issue, state)}\n\n"
+        f"## 项目约定（AGENTS.md，验收标准须与之一致）\n{agents_md or '（仓库未提供 AGENTS.md）'}\n\n"
+        f"请按以下模板输出完整的需求分析文档：\n\n{tpl}\n\n"
+        f"若需求较大需要拆分，在文档末尾输出 JSON："
+        f'{{"subtasks": [{{"title": "...", "goal": "...", "acceptance": "..."}}]}}'
+    )
+    doc = llm.chat(system, user, temperature=0.3)
+    payload = _extract_payload(doc) or {}
+    subtasks = payload.get("subtasks") or []
+    state.artifacts["requirements_path"] = f"gitbot/docs/issue-{issue['number']}/01-requirements.md"
+    state.artifacts["requirements_summary"] = doc[:2000]
+    if subtasks:
+        state.artifacts["subtasks"] = subtasks
+    save_doc(issue["number"], "01-requirements.md", doc)
+    return doc
+
+
+# ---------- 方案设计 ----------
+
+def architect_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
+    system = llm.load_prompt("architect")
+    tpl = read_template("design")
+    user = (
+        f"{_issue_context(issue, state)}\n\n"
+        f"请按以下模板输出详细设计文档，必须给出 ≥2 个候选方案并选定推荐方案：\n\n{tpl}"
+    )
+    doc = llm.chat(system, user, temperature=0.3)
+    save_doc(issue["number"], "02-design.md", doc)
+
+    choice = llm.chat_json(
+        system + "\n你同时负责方案选型。",
+        f"{doc}\n\n请用 JSON 输出选型结论：{{\"selected\": 方案编号, \"rationale\": 选择理由, \"alternatives\": [被放弃方案及原因]}}",
+        temperature=0.2,
+    )
+    state.artifacts["design_path"] = f"gitbot/docs/issue-{issue['number']}/02-design.md"
+    state.artifacts["design_summary"] = doc[:2000]
+    state.artifacts["design_choice"] = choice
+    return doc
+
+
+# ---------- 技术审核组（多轮讨论，证据化 finding） ----------
+
+REVIEWERS = {
+    "架构师": "reviewer_arch",
+    "安全工程师": "reviewer_security",
+    "开发体验负责人": "reviewer_dx",
+}
+
+
+def reviewer_round(llm: LLM, issue: dict[str, Any], state: Any) -> dict[str, Any]:
+    """跑一轮审核：三位审核人各自表态 + 彼此可见上一轮意见；finding 进持久化状态。"""
+    design = state.artifacts.get("design_summary", "（缺设计文档）")
+    open_findings = _open_findings(state)
+    prior = box(
+        [(json.dumps(r, ensure_ascii=False), 40) for r in state.review_log[-6:]], 800
+    )
+    verdicts: list[dict[str, str]] = []
+
+    for name, prompt_name in REVIEWERS.items():
+        system = llm.load_prompt(prompt_name)
+        user = (
+            f"{_issue_context(issue, state)}\n\n"
+            f"## 设计方案\n{design}\n\n"
+            f"## 未闭环问题单（必须逐条处理：解决后在发言中说明，或指出仍存在并给证据）\n"
+            f"{json.dumps(open_findings, ensure_ascii=False) if open_findings else '（无）'}\n\n"
+            f"## 前几轮讨论\n{prior or '（无）'}\n\n"
+            f"请给出本轮审核意见。第一行 verdict: approve / revise / reject；"
+            f"若非 approve，必须输出 JSON findings（每条含 issue/evidence/severity，"
+            f"evidence 必须是测试名、复现步骤或 file:line 级证据，纯意见不算问题单）。"
+        )
+        text = llm.chat(system, user, temperature=0.4)
+        verdict, findings = parse_review_response(text)
+        _register_findings(state, name, state.review_round, findings)
+        if verdict == "approve":
+            for f in state.review_findings:
+                if f.get("reviewer") == name and f.get("status") in ("open", "reopened"):
+                    f["status"] = "resolved"
+        verdicts.append({"reviewer": name, "verdict": verdict, "comments": text})
+        state.review_log.append(
+            {"round": state.review_round, "reviewer": name, "verdict": verdict, "comments": text[:2000]}
+        )
+
+    approvals = sum(1 for v in verdicts if v["verdict"] == "approve")
+    rejects = sum(1 for v in verdicts if v["verdict"] == "reject")
+    require_all = bool(state.artifacts.get("_require_all", True))
+    open_high = [
+        f for f in _open_findings(state) if f.get("severity") == "high"
+    ]
+
+    if rejects or open_high:
+        result = "revise"
+    elif approvals == len(verdicts):
+        result = "approve"
+    elif approvals >= 2 and not require_all:
+        result = "approve"
+    else:
+        result = "revise"
+
+    summary = (
+        f"第 {state.review_round} 轮审核：{approvals}/{len(verdicts)} 通过，结论 {result}；"
+        f"未闭环问题单 {len(_open_findings(state))} 条（高危 {len(open_high)}）\n\n"
+    )
+    for v in verdicts:
+        summary += f"### {v['reviewer']}（{v['verdict']}）\n{v['comments']}\n\n"
+
+    save_doc(issue["number"], f"03-review-round-{state.review_round}.md", summary)
+    return {"result": result, "approvals": approvals, "total": len(verdicts), "summary": summary}
+
+
+def revise_design(llm: LLM, issue: dict[str, Any], state: Any) -> str:
+    system = llm.load_prompt("architect")
+    reviews = json.dumps(state.review_log[-9:], ensure_ascii=False)
+    open_findings = _open_findings(state)
+    user = (
+        f"{_issue_context(issue, state)}\n\n"
+        f"## 审核组意见\n{reviews}\n\n"
+        f"## 未闭环问题单（逐条回应：如何解决；不接受纯辩解）\n"
+        f"{json.dumps(open_findings, ensure_ascii=False) if open_findings else '（无）'}\n\n"
+        f"请根据审核意见修订设计文档，保持原有模板结构，明确回应每条问题单。"
+    )
+    doc = llm.chat(system, user, temperature=0.3)
+    save_doc(issue["number"], f"02-design-rev{state.review_round}.md", doc)
+    state.artifacts["design_summary"] = doc[:2000]
+    return doc
+
+
+# ---------- 开发 / 测试（Codex CLI 默认，内置 agent 循环兜底） ----------
+
+def _run_agent_phase(settings: Settings, llm: LLM, prompt_name: str, task: str) -> str:
+    mode = settings.get("implementation.mode", "codex")
+    if mode == "cli":
+        task_file = DOCS_DIR / "last-task.md"
+        task_file.parent.mkdir(parents=True, exist_ok=True)
+        task_file.write_text(task, encoding="utf-8")
+        return run_external_cli(settings, task_file)
+    if mode in ("codex", "auto"):
+        try:
+            return run_codex_agent(settings, task)
+        except FileNotFoundError:
+            pass  # codex 未安装 → 回退内置循环
+        except subprocess.TimeoutExpired:
+            return "codex exec 超时，任务未完成；请查看工作区改动或调大 implementation.codex_timeout_seconds。"
+    system = llm.load_prompt(prompt_name)
+    return "[执行器: 内置 agent 循环]\n" + run_builtin_agent(llm, settings, system, task)
+
+
+def developer_bot(llm: LLM, settings: Settings, issue: dict[str, Any], state: Any) -> str:
+    agents_md = read_agents_md()
+    fix_ctx = state.artifacts.get("fix_context")
+    open_findings = _open_findings(state)
+    task = (
+        f"{_issue_context(issue, state)}\n\n"
+        f"## 项目约定（AGENTS.md）\n{agents_md or '（仓库未提供 AGENTS.md）'}\n\n"
+        f"## 任务\n请依据需求与设计文档实现本 issue 的功能。\n"
+        f"1. 先了解仓库现状与既有约定；\n"
+        f"2. 按设计文档实现代码与必要测试；\n"
+        f"3. 运行测试确认通过（命令见项目约定）；\n"
+        f"4. 结束时给出总结：改动文件列表、关键决策、测试结果、遗留事项。\n"
+        f"不要创建或修改 gitbot/ 目录下的任何文件。"
+    )
+    if fix_ctx:
+        task += f"\n\n## 待修复问题（上一轮失败原因，必须先解决）\n{fix_ctx}"
+    if open_findings:
+        task += (
+            "\n\n## 审核未闭环问题单（实现时一并解决）\n"
+            f"{json.dumps(open_findings, ensure_ascii=False)}"
+        )
+    result = _run_agent_phase(settings, llm, "developer", task)
+    state.implement_progress = result[:2000]
+    return result
+
+
+def parse_verdict(text: str) -> bool:
+    """从报告末尾解析 VERDICT 行；找不到按 FAIL 处理（宁严勿松）。"""
+    for line in reversed(text.strip().splitlines()):
+        s = line.strip().upper()
+        if s.startswith("VERDICT:"):
+            return "PASS" in s and "FAIL" not in s
+    return False
+
+
+def tester_bot(llm: LLM, settings: Settings, issue: dict[str, Any], state: Any) -> tuple[str, bool]:
+    agents_md = read_agents_md()
+    task = (
+        f"{_issue_context(issue, state)}\n\n"
+        f"## 项目约定（AGENTS.md，其中的测试命令是验收硬判据）\n{agents_md or '（仓库未提供 AGENTS.md）'}\n\n"
+        f"## 任务\n你是测试验收 bot。请：\n"
+        f"1. 阅读需求与实现，补充/运行测试用例（单元 + 关键路径）；\n"
+        f"2. 执行项目约定中的测试/构建命令，独立验证，不轻信开发总结；\n"
+        f"3. 产出验收报告，逐条对照需求验收标准，明确通过/不通过与证据；\n"
+        f"4. 最后一行单独输出 'VERDICT: PASS' 或 'VERDICT: FAIL'。\n"
+        f"不要创建或修改 gitbot/ 目录下的任何文件。"
+    )
+    result = _run_agent_phase(settings, llm, "tester", task)
+    passed = parse_verdict(result)
+    tpl = read_template("test-report")
+    report = f"{tpl}\n\n{result}"
+    return report, passed
+
+
+# ---------- 运维发布准备 ----------
+
+def ops_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
+    system = llm.load_prompt("ops")
+    tpl = read_template("release-checklist")
+    user = (
+        f"{_issue_context(issue, state)}\n\n"
+        f"请输出发布前准备清单（配置、迁移、回滚、监控告警、文档）：\n\n{tpl}"
+    )
+    doc = llm.chat(system, user, temperature=0.3)
+    save_doc(issue["number"], "06-release-checklist.md", doc)
+    state.artifacts["release_checklist"] = doc[:1500]
+    return doc
+
+
+# ---------- 红蓝对抗（量化指标） ----------
+
+def redteam_bot(llm: LLM, issue: dict[str, Any], state: Any) -> tuple[str, list[dict[str, str]] | None]:
+    system = llm.load_prompt("redteam")
+    user = (
+        f"{_issue_context(issue, state)}\n\n"
+        f"请以攻击方视角审视当前实现（设计文档 + 代码库），输出红蓝对抗报告。\n"
+        f"报告必须包含量化指标：每类攻击尝试/拦截/逃逸计数与误拒（FRR）估计。\n"
+        f"文末输出 JSON：{{\"metrics\": {{\"attempted\": n, \"escaped\": n, \"false_rejects\": n}}, "
+        f"\"findings\": [{{\"title\": ..., \"severity\": high|medium|low, \"detail\": ..., \"suggestion\": ...}}]}}；"
+        f"没有问题则 findings 为空数组。报告正文写在 JSON 之外。"
+    )
+    text = llm.chat(system, user, temperature=0.4)
+    payload = _extract_payload(text)
+    tpl = read_template("redteam-report")
+    report = f"{tpl}\n\n{text}"
+    save_doc(issue["number"], "07-redteam-report.md", report)
+    if payload is None:
+        return report, None
+    metrics = payload.get("metrics") or {}
+    if metrics:
+        attempted = int(metrics.get("attempted", 0) or 0)
+        escaped = int(metrics.get("escaped", 0) or 0)
+        metrics["escape_rate"] = round(escaped / attempted, 3) if attempted else 0.0
+        state.redteam_metrics = metrics
+    return report, list(payload.get("findings") or [])
+
+
+# ---------- 脑洞大开组 ----------
+
+def brainstorm_bot(llm: LLM, state: Any) -> list[dict[str, str]]:
+    """多人格讨论，产出市场上缺失但有价值的产品点子。"""
+    system = llm.load_prompt("brainstorm")
+    personas = ["技术极客", "产品经理", "独立开发者", "行业老兵"]
+    discussion: list[str] = []
+
+    for persona in personas:
+        user = (
+            f"你是「{persona}」。与其他成员一起头脑风暴：市场上还没有、但一旦做出来会对用户非常有用的产品。\n"
+            f"请先简短发言补充/反驳已有讨论，然后给出 1 个你最想推动的产品点子（名称、目标用户、核心痛点、最小可行版本、为什么现在能做）。\n"
+            f"## 已有讨论\n{chr(10).join(discussion[-6:])}"
+        )
+        text = llm.chat(system, user, temperature=0.8)
+        discussion.append(f"### {persona}\n{text}")
+
+    summarizer = "\n".join(discussion)
+    picked = llm.chat_json(
+        system + "\n你是主持人，负责收敛结论。",
+        f"{summarizer}\n\n请选出最值得立刻开工的 1-3 个点子，输出 JSON："
+        f'{{"ideas": [{{"title": "...", "audience": "...", "pain": "...", "mvp": "...", "why_now": "...", "issue_body": "可直接当 issue 的完整描述"}}]}}',
+        temperature=0.4,
+    )
+    ideas = picked.get("ideas", []) if isinstance(picked, dict) else []
+    save_doc(0, "brainstorm.md", summarizer + "\n\n## 收敛结论\n" + json.dumps(picked, ensure_ascii=False, indent=2))
+    return ideas
