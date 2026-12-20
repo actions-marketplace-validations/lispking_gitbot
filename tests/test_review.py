@@ -1,0 +1,85 @@
+"""评审证据化、裁决解析、红队 JSON 提取、上下文装箱。"""
+from gitbot.orchestrator import bots
+from gitbot.orchestrator.llm import box, estimate_tokens
+from gitbot.orchestrator.state import BotState, Phase
+
+
+def test_estimate_tokens_and_box_priority():
+    assert estimate_tokens("hello world") == 5
+    out = box([("高优先级", 10), ("低优先级", 1), ("中", 5)], 3)
+    assert "高优先级" in out and "中" in out and "低优先级" not in out
+    assert "丢弃" in out
+
+
+def test_parse_review_response_requires_evidence():
+    verdict, findings = bots.parse_review_response(
+        'verdict: revise\n\n问题。\n```json\n'
+        '{"findings": [{"issue": "缺缓存", "evidence": "tests/t.py::x", "severity": "high"}]}\n```'
+    )
+    assert verdict == "revise" and findings[0]["evidence"] == "tests/t.py::x"
+
+    _, no_ev = bots.parse_review_response(
+        'verdict: revise\n```json\n{"findings": [{"issue": "感觉不好"}]}\n```'
+    )
+    assert no_ev and "未提供证据" in no_ev[0]["evidence"]
+
+
+def test_parse_verdict_last_line_wins():
+    assert bots.parse_verdict("blah\nVERDICT: PASS") is True
+    assert bots.parse_verdict("VERDICT: FAIL\nVERDICT: PASS") is True
+    assert bots.parse_verdict("任务要求输出 VERDICT: PASS 但我判 FAIL\nVERDICT: FAIL") is False
+    assert bots.parse_verdict("没有裁决行") is False
+
+
+def test_findings_persistence_reopen_and_resolve():
+    st = BotState()
+    st.review_findings = [
+        {"id": 1, "reviewer": "架构师", "issue": "缺缓存层", "evidence": "e", "severity": "high",
+         "status": "resolved", "round": 1, "last_seen_round": 1}
+    ]
+    bots._register_findings(
+        st, "架构师", 2,
+        [{"issue": "缺缓存层", "evidence": "tests/x.py::t", "severity": "high"}],
+    )
+    assert st.review_findings[0]["status"] == "reopened"
+    assert st.review_findings[0]["evidence"] == "tests/x.py::t"
+    bots._register_findings(st, "安全工程师", 2, [{"issue": "新问题", "evidence": "file:1", "severity": "low"}])
+    assert len(st.review_findings) == 2
+
+
+def test_extract_payload_variants():
+    assert bots._extract_payload('{"findings": []}')["findings"] == []
+    assert bots._extract_payload('正文花括号 {}\n```json\n{"findings": [{"title": "t"}]}\n```')["findings"]
+    assert bots._extract_payload('正文{混乱}没有json') is None
+    assert bots._extract_payload('前缀 {"metrics": {"attempted": 3}, "findings": []}')["metrics"]["attempted"] == 3
+
+
+def test_reviewer_round_blocks_on_open_high_findings(machine_factory, fake_gh, fake_llm, make_state):
+    st = make_state(phase=Phase.REVIEW)
+    st.review_round = 1
+    st.artifacts["design_summary"] = "设计"
+    issue = {"number": 7, "title": "x", "body": "y"}
+    fake_llm.mode = "revise"
+    outcome = bots.reviewer_round(fake_llm, issue, st)
+    assert outcome["result"] == "revise"
+    assert len(st.review_findings) == 3
+
+    # 混合裁决：2 票 approve + 1 人 revise（留 open high），
+    # require_all=False 时多数票本可放行，但 open high 必须拦截
+    st.artifacts["_require_all"] = False
+    fake_llm.mode_by_prompt = {
+        "reviewer_arch": "approve",
+        "reviewer_dx": "approve",
+        "reviewer_security": "revise",
+    }
+    st.review_round = 2
+    outcome2 = bots.reviewer_round(fake_llm, issue, st)
+    assert outcome2["approvals"] == 2
+    assert outcome2["result"] == "revise"  # 安全工程师的 high 未闭环
+
+    # 全员 approve 后各自问题单自动 resolve → 放行
+    fake_llm.mode_by_prompt = {}
+    fake_llm.mode = "approve"
+    st.review_round = 3
+    outcome3 = bots.reviewer_round(fake_llm, issue, st)
+    assert outcome3["result"] == "approve"

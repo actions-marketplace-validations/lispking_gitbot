@@ -1,0 +1,109 @@
+"""/gitbot 指令：全阶段 stop/status/retry，评审门 approve/revise，挂起 issue 扫描。"""
+from gitbot.orchestrator.state import Phase
+
+
+def test_stop_works_outside_review(machine_factory, fake_gh, settings, stub_agents, make_state):
+    m = machine_factory()
+    st = make_state(phase=Phase.IMPLEMENT)
+    fake_gh.add_comment(7, "/gitbot stop", cid=11)
+    result = m._dispatch_commands(st)
+    assert result == "handled" and st.phase is Phase.DONE
+    # 指令只消费一次
+    st.phase = Phase.IMPLEMENT
+    assert m._dispatch_commands(st) is None
+
+
+def test_status_is_non_blocking_and_reports_cost(machine_factory, fake_gh, settings, make_state):
+    m = machine_factory()
+    st = make_state(phase=Phase.TEST)
+    st.cost_tokens_in, st.cost_tokens_out, st.cost_usd = 10, 20, 0.1
+    fake_gh.add_comment(7, "/gitbot status", cid=12)
+    assert m._dispatch_commands(st) is None  # 继续本阶段
+    assert st.phase is Phase.TEST
+    body = fake_gh.comments[7][-1]["body"]
+    assert "GitBot 状态" in body and "0.1" in body and "test" in body
+
+
+def test_retry_resets_fix_counters(machine_factory, fake_gh, settings, make_state):
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open", "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = make_state(num=7, phase=Phase.FIX)
+    st.fix_attempts = 2
+    st.heal_attempts["7"] = 1
+    fake_gh.add_labels(7, ["gitbot:needs-human"])
+    fake_gh.add_comment(7, "/gitbot retry", cid=13)
+    assert m._dispatch_commands(st) is None
+    assert st.fix_attempts == 0 and st.heal_attempts["7"] == 0
+    assert (7, "gitbot:needs-human") in fake_gh.labels_removed
+
+
+def test_approve_only_in_review(machine_factory, fake_gh, settings, make_state):
+    m = machine_factory()
+    st = make_state(phase=Phase.IMPLEMENT)
+    fake_gh.add_comment(7, "/gitbot approve", cid=14)
+    assert m._dispatch_commands(st) is None  # 非评审阶段：提示并继续
+    assert any("仅在评审" in c["body"] for c in fake_gh.comments[7])
+
+    st2 = make_state(phase=Phase.REVIEW)
+    st2.artifacts["review_status"] = "stuck"
+    fake_gh.add_comment(7, "/gitbot approve", cid=15)
+    assert m._dispatch_commands(st2) == "handled"
+    assert st2.phase is Phase.IMPLEMENT
+
+
+def test_revise_requires_feedback_in_review(machine_factory, fake_gh, settings, monkeypatch, make_state):
+    from gitbot.orchestrator import bots
+
+    monkeypatch.setattr(bots, "revise_design", lambda *a, **k: "修订版")
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open", "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = make_state(phase=Phase.IMPLEMENT)
+    fake_gh.add_comment(7, "/gitbot revise 加缓存", cid=16)
+    assert m._dispatch_commands(st) is None
+    assert st.phase is Phase.IMPLEMENT
+
+    st2 = make_state(phase=Phase.REVIEW)
+    fake_gh.add_comment(7, "/gitbot revise 加缓存", cid=17)
+    assert m._dispatch_commands(st2) == "handled"
+    assert st2.artifacts["human_feedback"] == "加缓存" and st2.review_round == 0
+
+
+def test_unknown_command_consumed_once(machine_factory, fake_gh, settings, make_state):
+    m = machine_factory()
+    st = make_state(phase=Phase.TEST)
+    fake_gh.add_comment(7, "/gitbot dance", cid=18)
+    m._dispatch_commands(st)
+    assert any("无法识别" in c["body"] for c in fake_gh.comments[7])
+    assert m._dispatch_commands(st) is None  # 不重复回复
+
+
+def test_parked_issue_retry_via_idle_sweep(machine_factory, fake_gh, settings, make_state):
+    m = machine_factory()
+    st = make_state(num=None) if False else __import__("gitbot.orchestrator.state", fromlist=["BotState"]).BotState()
+    fake_gh.issues[40] = {
+        "number": 40, "title": "挂起", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:needs-human"}],
+    }
+    fake_gh.add_comment(40, "/gitbot retry", cid=19)
+    assert m._sweep_parked_commands(st) is True
+    assert (40, "gitbot:needs-human") in fake_gh.labels_removed
+    # 恢复后下一次等待会重新选中它
+    fake_gh.issues[40]["labels"] = [{"name": "gitbot:target"}]
+    st2 = __import__("gitbot.orchestrator.state", fromlist=["BotState"]).BotState()
+    m._waiting(st2)
+    assert st2.issue_number == 40
+
+
+def test_parked_status_reports_labels(machine_factory, fake_gh, settings, make_state):
+    from gitbot.orchestrator.state import BotState
+
+    m = machine_factory()
+    st = BotState()
+    fake_gh.issues[41] = {
+        "number": 41, "title": "挂起", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:bug"}, {"name": "gitbot:needs-human"}],
+    }
+    fake_gh.add_comment(41, "/gitbot status", cid=20)
+    m._sweep_parked_commands(st)
+    body = fake_gh.comments[41][-1]["body"]
+    assert "非活动" in body and "gitbot:bug" in body

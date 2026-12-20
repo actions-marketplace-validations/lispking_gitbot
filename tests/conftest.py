@@ -1,0 +1,240 @@
+"""共享测试假件：FakeGH / FakeLLM 与环境隔离。"""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from gitbot.orchestrator.config import load_settings
+from gitbot.orchestrator.state import BotState
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch, tmp_path):
+    """每个测试一套干净的凭据环境与落盘目录。"""
+    monkeypatch.setenv("GITBOT_BASE_URL", "https://gw.example.com/v1")
+    monkeypatch.setenv("GITBOT_API_KEY", "sk-test-key")
+    monkeypatch.setenv("GITBOT_MODEL", "test-model")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.delenv("GITBOT_CODE_ROOT", raising=False)
+    monkeypatch.delenv("GITHUB_WORKSPACE", raising=False)
+
+    from gitbot.orchestrator import state as state_mod
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    monkeypatch.setattr(state_mod, "STATE_DIR", state_dir)
+    monkeypatch.setattr(state_mod, "STATE_PATH", state_dir / "state.json")
+    monkeypatch.setattr(state_mod, "EVENTS_PATH", state_dir / "events.jsonl")
+
+    # 过程文档也落临时目录，避免测试污染仓库
+    from gitbot.orchestrator import bots as bots_mod
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    monkeypatch.setattr(bots_mod, "DOCS_DIR", docs_dir)
+    yield
+
+
+class FakeGH:
+    """行为对齐 orchestrator.github_ops.Github 的测试替身（按 label 过滤）。"""
+
+    repo = "o/r"
+    branch = "main"
+    token = "t"
+
+    def __init__(self):
+        self.issues: dict[int, dict] = {}
+        self.created: list[tuple] = []
+        self.comments: dict[int, list[dict]] = {}
+        self.labels_added: dict[int, list[str]] = {}
+        self.labels_removed: list[tuple] = []
+        self.closed: list[int] = []
+        self.prs: list[dict] = []
+        self.ci_failures: list[str] = []
+        self._cid = 1000
+
+    def list_issues(self, labels=None, state="open"):
+        out = [i for i in self.issues.values() if i.get("state", "open") == "open"]
+        if labels:
+            out = [i for i in out if any(l["name"] in labels for l in i.get("labels", []))]
+        return out
+
+    def get_issue(self, n):
+        return self.issues[n]
+
+    def get_comments(self, n):
+        return self.comments.get(n, [])
+
+    def add_comment(self, n, body, cid=None):
+        self._cid += 1
+        self.comments.setdefault(n, []).append({"id": cid or self._cid, "body": body})
+
+    def comment(self, n, body):
+        self.add_comment(n, body)
+
+    def create_issue(self, title, body, labels):
+        num = 100 + len(self.created)
+        self.created.append((num, title, labels))
+        self.issues[num] = {
+            "number": num,
+            "title": title,
+            "body": body,
+            "state": "open",
+            "labels": [{"name": l} for l in labels],
+        }
+        return num
+
+    def add_labels(self, n, labels):
+        self.labels_added.setdefault(n, []).extend(labels)
+        names = {l["name"] for l in self.issues[n]["labels"]}
+        self.issues[n]["labels"] += [{"name": l} for l in labels if l not in names]
+
+    def remove_label(self, n, label):
+        self.labels_removed.append((n, label))
+        self.issues[n]["labels"] = [x for x in self.issues[n]["labels"] if x["name"] != label]
+
+    def close_issue(self, n, comment=None):
+        self.closed.append(n)
+        self.issues.pop(n, None)
+
+    def create_pr(self, title=None, body=None, head=None, base=None):
+        return {"number": 7, "html_url": "http://pr/7"}
+
+    def find_pr(self, head=None, base=None):
+        return None
+
+    def merge_pr(self, n):
+        return True
+
+    def configure_git(self):
+        pass
+
+    def commit_and_push(self, message=None, branch=None, paths=None):
+        return True
+
+    def ensure_branch(self, name):
+        pass
+
+    def checkout_base(self):
+        pass
+
+    def list_open_prs(self):
+        return list(self.prs)
+
+    def get_ci_failures(self, ref):
+        return list(self.ci_failures)
+
+
+class FakeLLM:
+    """可控评审口径的 LLM 替身；usage 可驱动预算熔断。"""
+
+    def __init__(self):
+        self.mode = "approve"  # approve | revise
+        self.mode_by_prompt: dict[str, str] = {}  # prompt 名片段 -> 裁决
+        self.calls = 0
+        self.usage = {"in": 0, "out": 0}
+
+    def load_prompt(self, name):
+        return f"# {name}"
+
+    def drain_usage(self):
+        u = {"in": self.usage["in"], "out": self.usage["out"], "seconds": 0.0}
+        self.usage = {"in": 0, "out": 0}
+        return u
+
+    def chat(self, system, user, **kw):
+        self.calls += 1
+        self.usage["in"] += 50
+        self.usage["out"] += 100
+        if "verdict: approve / revise" in user:
+            mode = self.mode
+            for key, m in self.mode_by_prompt.items():
+                if key in system:
+                    mode = m
+            if mode == "approve":
+                return "verdict: approve\n无问题。"
+            return (
+                "verdict: revise\n有问题。\n```json\n"
+                '{"findings": [{"issue": "缺缓存层", "evidence": "tests/t.py::x", "severity": "high"}]}\n```'
+            )
+        if "findings" in user:
+            return '{"metrics": {"attempted": 8, "escaped": 1, "false_rejects": 0}, "findings": []}'
+        return "ok"
+
+    def chat_json(self, system, user, **kw):
+        if "findings" in user:
+            return {"findings": []}
+        if "selected" in user:
+            return {"selected": "A", "rationale": "r", "alternatives": []}
+        return {"ideas": []}
+
+    def tool_loop(self, *a, **kw):
+        return "完成\nVERDICT: PASS"
+
+
+@pytest.fixture
+def fake_gh():
+    return FakeGH()
+
+
+@pytest.fixture
+def fake_llm():
+    return FakeLLM()
+
+
+@pytest.fixture
+def settings():
+    s = load_settings()
+    s.raw.setdefault("workflow", {})["brainstorm_every_n_runs"] = 999
+    s.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3}
+    return s
+
+
+@pytest.fixture
+def machine_factory(settings, fake_gh, fake_llm):
+    from gitbot.orchestrator.machine import Machine
+
+    def _make(gh=None, llm=None, s=None):
+        return Machine(s or settings, gh or fake_gh, llm or fake_llm)
+
+    return _make
+
+
+@pytest.fixture
+def make_state():
+    def _make(num=7, title="t", labels=("gitbot:target",), phase=None):
+        st = BotState()
+        if num:
+            from gitbot.orchestrator.state import reset_for_new_issue
+
+            reset_for_new_issue(st, num, title)
+            gh_labels = [{"name": l} for l in labels]
+            if "gitbot:bug" in labels:
+                st.artifacts["is_bug"] = True
+        if phase:
+            st.phase = phase
+        return st
+
+    return _make
+
+
+@pytest.fixture
+def stub_agents(monkeypatch):
+    """把开发/测试 bot 换成确定性替身，返回记录列表。"""
+    from gitbot.orchestrator import bots
+
+    calls = {"dev": 0, "test": 0, "test_pass": True}
+
+    def dev(*a, **k):
+        calls["dev"] += 1
+        return "实现完成"
+
+    def tester(*a, **k):
+        calls["test"] += 1
+        return ("报告\n" + ("VERDICT: PASS" if calls["test_pass"] else "VERDICT: FAIL"), calls["test_pass"])
+
+    monkeypatch.setattr(bots, "developer_bot", dev)
+    monkeypatch.setattr(bots, "tester_bot", tester)
+    return calls

@@ -1,0 +1,29 @@
+# 仓库自身的测试 CI：保护 GitBot 编排器不被改坏
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      - name: Install dependencies
+        run: pip install -r gitbot/requirements.txt -r gitbot/requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest tests/ -q

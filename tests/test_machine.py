@@ -1,0 +1,157 @@
+"""状态机主流程：黄金路径、计划门、预算、僵持、修复上限、子任务、自愈。"""
+from gitbot.orchestrator.state import BotState, Phase
+
+
+def test_golden_path_full_autonomy(machine_factory, fake_gh, settings, stub_agents, make_state):
+    fake_gh.issues[7] = {
+        "number": 7, "title": "待办", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=20)
+    assert st.phase is Phase.WAITING_ISSUE and st.issue_number is None
+    assert 7 in fake_gh.closed
+    bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
+    assert any("红蓝对抗" in b for b in bodies) and any("测试验收" in b for b in bodies)
+
+
+def test_plan_gate_waits_then_approve_runs(machine_factory, fake_gh, settings, stub_agents):
+    settings.raw["policy"] = {"autonomy": "plan-gate", "max_fix_cycles": 3}
+    fake_gh.issues[8] = {
+        "number": 8, "title": "功能", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=8)
+    assert st.phase is Phase.REVIEW
+    assert st.artifacts.get("review_status") == "approved"
+    assert any("/gitbot approve" in c["body"] for c in fake_gh.comments.get(8, []))
+
+    fake_gh.add_comment(8, "/gitbot approve", cid=77777)
+    m.run(st, steps=15)
+    assert st.phase is Phase.WAITING_ISSUE and 8 in fake_gh.closed
+
+
+def test_plan_gate_bugs_pass_without_review(machine_factory, fake_gh, settings, stub_agents):
+    settings.raw["policy"] = {"autonomy": "plan-gate", "max_fix_cycles": 3}
+    fake_gh.issues[80] = {
+        "number": 80, "title": "b", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:bug"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=20)
+    assert 80 in fake_gh.closed
+    bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
+    assert not any("技术审核 第" in b for b in bodies)
+
+
+def test_budget_breaker_parks(machine_factory, fake_gh, settings, fake_llm, make_state):
+    settings.raw["policy"] = {"autonomy": "full"}
+    settings.raw["budget"] = {"max_tokens_per_issue": 100, "max_usd_per_issue": 0, "usd_per_1m_tokens": 2.0}
+    fake_gh.issues[7] = {
+        "number": 7, "title": "x", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory(llm=fake_llm)
+    st = make_state(num=7, phase=Phase.ANALYZE)
+    m.run(st, steps=2)
+    assert st.cost_tokens_in + st.cost_tokens_out >= 150
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(7, [])
+
+
+def test_review_stuck_zero_llm_burn(machine_factory, fake_gh, settings, fake_llm):
+    settings.raw["review"] = {"max_rounds": 2, "require_all_approvals": True}
+    settings.raw["policy"] = {"autonomy": "full"}
+    fake_llm.mode = "revise"
+    fake_gh.issues[9] = {
+        "number": 9, "title": "x", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory(llm=fake_llm)
+    st = BotState()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    reset_for_new_issue(st, 9, "x")
+    st.phase = Phase.REVIEW
+    for _ in range(6):
+        m.run(st, steps=1)
+    assert st.artifacts.get("review_status") == "stuck"
+    assert len(st.review_findings) == 3  # 同一评审人同一问题跨轮去重
+    assert all(f["last_seen_round"] == 2 for f in st.review_findings)
+    calls = fake_llm.calls
+    m.run(st, steps=1)
+    assert fake_llm.calls == calls
+
+
+def test_fix_cap_parks_and_releases_pipeline(machine_factory, fake_gh, settings, stub_agents, make_state):
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 2, "auto_file_bugs": False}
+    stub_agents["test_pass"] = False
+    fake_gh.issues[10] = {
+        "number": 10, "title": "x", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = make_state(num=10, phase=Phase.FIX)
+    for _ in range(8):
+        m.run(st, steps=1)
+        if st.phase is Phase.WAITING_ISSUE:
+            break
+    assert stub_agents["dev"] == 2
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(10, [])
+    assert (10, "gitbot:working") in fake_gh.labels_removed
+
+
+def test_subtasks_created_and_parent_auto_closes(machine_factory, fake_gh, settings, monkeypatch, make_state):
+    from gitbot.orchestrator import bots
+
+    monkeypatch.setattr(bots, "analyst_bot", lambda *a, **k: "分析完成")
+    fake_gh.issues[20] = {
+        "number": 20, "title": "大需求", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = make_state(num=20, phase=Phase.ANALYZE)
+    st.artifacts["subtasks"] = [
+        {"title": "子A", "goal": "g", "acceptance": "a"},
+        {"title": "子B", "goal": "g", "acceptance": "a"},
+    ]
+    m.run(st, steps=1)
+    subs = [c for c in fake_gh.created if "gitbot:subtask" in c[2]]
+    assert len(subs) == 2
+    assert "gitbot:parent" in fake_gh.labels_added.get(20, [])
+    assert "parent: #20" in fake_gh.issues[subs[0][0]]["body"]
+
+    fake_gh.issues.pop(subs[0][0])
+    fake_gh.issues.pop(subs[1][0])
+    m.run(st, steps=1)
+    assert 20 in fake_gh.closed
+
+
+def test_pr_self_heal_resumes_and_parks_after_cap(machine_factory, fake_gh, settings):
+    settings.raw["policy"] = {"autonomy": "full", "pr_self_heal": True, "max_fix_cycles": 3}
+    fake_gh.issues[30] = {
+        "number": 30, "title": "功能", "body": "y", "state": "closed",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-30", "sha": "abc"}}]
+    fake_gh.ci_failures = ["ci/test"]
+    m = machine_factory()
+    st = BotState()
+    assert m._pr_self_heal(st) is True
+    assert st.issue_number == 30 and st.phase is Phase.FIX
+    assert "ci/test" in st.artifacts["fix_context"] and st.fix_attempts == 1
+    for _ in range(3):
+        st.phase = Phase.WAITING_ISSUE
+        st.issue_number = None
+        m._pr_self_heal(st)
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(30, [])
+
+
+def test_labels_partial_merge(machine_factory, settings):
+    settings.raw["labels"] = {"target": "custom:target"}
+    m = machine_factory()
+    assert m.labels["target"] == "custom:target"
+    assert m.labels["needs_human"] == "gitbot:needs-human"
