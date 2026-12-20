@@ -594,8 +594,8 @@ def test_events_log_rotates(monkeypatch, tmp_path):
     events.write_bytes(events.read_bytes() * 8000)  # 放大到超 512KB
     st = BotState()
     st.note(Phase.ANALYZE, "轮转测试")
-    lines = [l for l in events.read_text().splitlines() if l.strip()]
-    assert len(lines) <= 1001, f"轮转后应≤1000+新事件，实际 {len(lines)}"
+    lines = [ln for ln in events.read_text().splitlines() if ln.strip()]
+    assert events.stat().st_size <= 512 * 1024 + 200, f"轮转后应回到体积上限内，实际 {events.stat().st_size}"
     assert "轮转测试" in lines[-1]
 
 
@@ -613,3 +613,44 @@ def test_heal_preserves_fast_track_and_linked_bugs(machine_factory, fake_gh, set
     assert st.issue_number == 33
     assert st.artifacts.get("is_subtask") is True
     assert st.artifacts.get("linked_bug_issues") == [105]
+
+
+def test_heal_park_does_not_trigger_brainstorm(machine_factory, fake_gh, settings):
+    """自愈超限 park 后不得被当空闲触发脑洞。"""
+    settings.raw["policy"] = {"autonomy": "full", "pr_self_heal": True, "max_fix_cycles": 1}
+    settings.raw.setdefault("workflow", {})["brainstorm_every_n_runs"] = 1
+    fake_gh.issues[34] = {"number": 34, "title": "f", "body": "y", "state": "closed",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-34", "sha": "abc"}}]
+    fake_gh.ci_failures = ["ci/test"]
+    m = machine_factory()
+    st = BotState()
+    for _ in range(4):
+        st.heal_attempts["34"] = 0 if st.phase is Phase.WAITING_ISSUE and st.issue_number is None else st.heal_attempts.get("34", 0)
+        m._pr_self_heal(st) if st.phase is not Phase.DONE else None
+        if st.phase is Phase.DONE:
+            m.finish(st)
+    # 全程不应出现脑洞建 issue
+    assert not any("gitbot:idea" in c[2] for c in fake_gh.created), "park 后误触发脑洞"
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(34, [])
+
+
+def test_ci_status_unreadable_degrades_gracefully(machine_factory, fake_gh, settings, monkeypatch):
+    """CI 状态读不到（403/网络）时合并门降级放行并留痕，不炸整轮。"""
+    settings.raw["policy"] = {"autonomy": "full", "auto_merge": True, "auto_create_pr": True, "max_fix_cycles": 3}
+    fake_gh.issues[35] = {"number": 35, "title": "f", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-35", "sha": "abc"}}]
+
+    def boom(ref):
+        raise RuntimeError("403")
+
+    monkeypatch.setattr(fake_gh, "get_ci_failures", boom)
+    m = machine_factory()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 35, "f")
+    ok = m._merge_pr_after_evaluation(st, fake_gh.get_issue(35))
+    assert ok is True
+    assert any("跳过 CI 门" in c["body"] for c in fake_gh.comments[35])

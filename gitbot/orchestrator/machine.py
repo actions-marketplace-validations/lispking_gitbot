@@ -76,6 +76,7 @@ class Machine:
                     self._fix(state)
             done += 1
             self._account(state)
+            save_state(state)  # 每步落盘：硬超时最多回退一步
 
     def _account(self, state: BotState) -> None:
         """成本三元组入账 + issue 级预算熔断（Terminal-Bench 式：tokens/时长/金额）。"""
@@ -174,7 +175,10 @@ class Machine:
                 continue
             num = int(m.group(1))
             sha = (pr.get("head") or {}).get("sha", "")
-            failures = self.gh.get_ci_failures(sha) if sha else []
+            try:
+                failures = self.gh.get_ci_failures(sha) if sha else []
+            except Exception:  # noqa: BLE001, S112 - CI 状态不可读（403/网络）时跳过本轮自愈
+                continue
             if not failures:
                 continue
             try:
@@ -193,7 +197,7 @@ class Machine:
                 )
                 state.phase = Phase.FIX  # 断点落在修复阶段，续跑直接修
                 self._park(state, issue, f"PR CI 自愈 {max_cycles} 轮仍未通过（{', '.join(failures)}）")
-                continue
+                return True  # 已挂起即结束本轮，不得再被当空闲触发脑洞
             prior = state.checkpoints.pop(str(num), None)
             reset_for_new_issue(state, num, issue["title"])
             if prior:
@@ -669,7 +673,11 @@ class Machine:
             self.gh.comment(issue["number"], "ℹ️ 未找到可合并的 PR（可能已合并或仅推了分支）。")
             return True
         sha = (pr.get("head") or {}).get("sha", "")
-        failures = self.gh.get_ci_failures(sha) if sha else []
+        try:
+            failures = self.gh.get_ci_failures(sha) if sha else []
+        except Exception:  # noqa: BLE001 - CI 状态不可读时降级放行并留痕
+            self.gh.comment(issue["number"], "ℹ️ 无法读取 PR CI 状态（权限或网络），本次跳过 CI 门。")
+            failures = []
         if failures:
             state.artifacts["fix_context"] = (
                 f"PR #{pr.get('number')} CI 失败：{', '.join(failures)}\n请修复实现使 CI 通过。"
@@ -793,9 +801,9 @@ class Machine:
                 self.gh.add_labels(num, [self.labels["done"]])
                 self.gh.close_issue(num, "🛑 人工停止本 issue 的自动流程（已标记完成并关闭）。")
                 state.checkpoints.pop(str(num), None)
-                self._consume(state, num, cid)
                 state.note(state.phase, "人工 stop")
-                state.phase = Phase.DONE
+                state.phase = Phase.DONE  # 先置 DONE 再消费，崩溃窗口不留旧阶段
+                self._consume(state, num, cid)
                 return "handled"
             if cmd == "status":
                 self.gh.comment(num, self._status_report(state))

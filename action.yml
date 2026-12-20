@@ -63,10 +63,17 @@ runs:
         git config user.email "gitbot@users.noreply.github.com"
         printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*) echo "${GITBOT_GIT_TOKEN}" ;;\nesac\n' > "$RUNNER_TEMP/askpass.sh"
         chmod 700 "$RUNNER_TEMP/askpass.sh"
-        export GIT_ASKPASS="$RUNNER_TEMP/askpass.sh"
-        [ -n "$GITBOT_BASE_BRANCH" ] || { echo "::error::未注入基线分支名，中止"; exit 1; }
-        [ "$(git rev-parse --abbrev-ref HEAD)" = "$GITBOT_BASE_BRANCH" ] || { echo "::error::快照前不在基线分支 $GITBOT_BASE_BRANCH（当前 $(git rev-parse --abbrev-ref HEAD)），中止"; exit 1; }
+          export GIT_ASKPASS="$RUNNER_TEMP/askpass.sh"
+        # 快照抢救：无论 HEAD 在哪、工作区多脏，都经临时 worktree 把 state/docs 落回基线
         git add gitbot/state gitbot/docs 2>/dev/null || true
+        git worktree add "$RUNNER_TEMP/snap" "$GITBOT_BASE_BRANCH"
+        mkdir -p "$RUNNER_TEMP/snap/gitbot"
+        cp -R gitbot/state "$RUNNER_TEMP/snap/gitbot/" 2>/dev/null || true
+        cp -R gitbot/docs "$RUNNER_TEMP/snap/gitbot/" 2>/dev/null || true
+        cd "$RUNNER_TEMP/snap"
+        git config user.name "gitbot[bot]"
+        git config user.email "gitbot@users.noreply.github.com"
+        git add gitbot/state gitbot/docs
         if ! git diff --cached --quiet; then
           git commit -m "chore: gitbot run snapshot [gitbot]"
           git push origin "HEAD:$GITBOT_BASE_BRANCH"

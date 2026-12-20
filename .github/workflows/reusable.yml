@@ -31,6 +31,8 @@ permissions:
   contents: write
   issues: write
   pull-requests: write
+  checks: read        # PR 自愈/合并门需要读 CI 状态
+  statuses: read
 
 concurrency:
   group: gitbot

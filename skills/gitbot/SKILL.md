@@ -31,7 +31,7 @@ on:
   issues: {types: [opened, labeled, unlabeled, reopened]}
   issue_comment: {types: [created]}
   workflow_dispatch: {}
-permissions: {contents: write, issues: write, pull-requests: write}
+permissions: {contents: write, issues: write, pull-requests: write, checks: read, statuses: read}
 concurrency: {group: gitbot, cancel-in-progress: false}
 jobs:
   gitbot:

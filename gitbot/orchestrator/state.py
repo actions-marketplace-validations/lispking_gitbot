@@ -70,12 +70,18 @@ class BotState:
         except OSError:
             pass
 
-    def _rotate_events(self, keep: int = 1000, max_bytes: int = 512 * 1024) -> None:
-        """事件日志轮转：超过体积上限则只保留尾部 keep 条，防止无限增长入库。"""
+    def _rotate_events(self, max_bytes: int = 512 * 1024, keep_min: int = 100) -> None:
+        """事件日志轮转：超体积上限按字节从头裁剪（保底 keep_min 行），防止无限增长入库。"""
         try:
-            if EVENTS_PATH.exists() and EVENTS_PATH.stat().st_size > max_bytes:
-                lines = EVENTS_PATH.read_text(encoding="utf-8").splitlines()
-                EVENTS_PATH.write_text("\n".join(lines[-keep:]) + "\n", encoding="utf-8")
+            if not (EVENTS_PATH.exists() and EVENTS_PATH.stat().st_size > max_bytes):
+                return
+            lines = EVENTS_PATH.read_text(encoding="utf-8").splitlines()
+            total = sum(len(l.encode("utf-8")) + 1 for l in lines)
+            drop = 0
+            while total > max_bytes and len(lines) - drop > keep_min:
+                total -= len(lines[drop].encode("utf-8")) + 1
+                drop += 1
+            EVENTS_PATH.write_text("\n".join(lines[drop:]) + "\n", encoding="utf-8")
         except OSError:
             pass
 

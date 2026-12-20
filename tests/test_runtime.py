@@ -129,3 +129,29 @@ def test_action_snapshot_push_uses_declared_branch():
     run = step["run"]
     assert 'git push origin "HEAD:$GITBOT_BASE_BRANCH"' in run
     assert "$BRANCH" not in run.replace("$GITBOT_BASE_BRANCH", ""), "存在未定义的 $BRANCH 引用"
+
+
+def test_snapshot_steps_use_worktree_salvage():
+    """快照必须经 worktree 抢救（脏工作树/停功能分支也能落库），且不得因 HEAD 不符直接放弃。"""
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    wf = yaml.safe_load((root / ".github" / "workflows" / "gitbot.yml").read_text())
+    step = next(s for s in wf["jobs"]["orchestrate"]["steps"] if "Snapshot" in s.get("name", "") or "快照" in s.get("name", "") or "兜底保存" in s.get("name", ""))
+    assert "worktree add" in step["run"], "快照须用 worktree 抢救"
+    assert 'exit 1' not in step["run"] or "worktree" in step["run"]
+
+    act = yaml.safe_load((root / "action.yml").read_text())
+    astep = next(s for s in act["runs"]["steps"] if "Snapshot" in s.get("name", "") or "快照" in s.get("name", ""))
+    assert "worktree add" in astep["run"]
+    assert "GITBOT_BASE_BRANCH" in (astep.get("env") or {})
+
+
+def test_workflows_declare_ci_read_permissions():
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    for f in [".github/workflows/gitbot.yml", ".github/workflows/reusable.yml"]:
+        d = yaml.safe_load((root / f).read_text())
+        perms = d.get("permissions", {})
+        assert perms.get("checks") == "read" and perms.get("statuses") == "read", f
