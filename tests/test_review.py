@@ -21,7 +21,7 @@ def test_parse_review_response_requires_evidence():
     _, no_ev = bots.parse_review_response(
         'verdict: revise\n```json\n{"findings": [{"issue": "感觉不好"}]}\n```'
     )
-    assert no_ev and "未提供证据" in no_ev[0]["evidence"]
+    assert no_ev == [], "纯意见（无证据）不计问题单"
 
 
 def test_parse_verdict_last_line_wins():
@@ -83,3 +83,17 @@ def test_reviewer_round_blocks_on_open_high_findings(machine_factory, fake_gh, f
     st.review_round = 3
     outcome3 = bots.reviewer_round(fake_llm, issue, st)
     assert outcome3["result"] == "approve"
+
+
+def test_redteam_missing_findings_key_is_fail_closed(monkeypatch, fake_llm):
+    """红队 JSON 只有 metrics 缺 findings 键 → 视为解析失败（None），不得当全绿。"""
+    from gitbot.orchestrator import bots
+    from gitbot.orchestrator.state import BotState
+
+    monkeypatch.setattr(
+        bots, "_extract_payload",
+        lambda text: {"metrics": {"attempted": 3, "escaped": 0}},
+    )
+    st = BotState()
+    report, findings = bots.redteam_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, st)
+    assert findings is None

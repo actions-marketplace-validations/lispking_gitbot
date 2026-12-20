@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .agent_loop import run_builtin_agent, run_codex_agent, run_external_cli
-from .config import AGENTS_MD, DOCS_DIR, Settings
+from .config import AGENTS_MD, DOCS_DIR, Settings, load_settings
 from .llm import LLM, box, read_template
 from .safety import clean_commit_message, redact_secrets, untrusted
 
@@ -37,8 +37,15 @@ def read_agents_md() -> str:
     return AGENTS_MD.read_text(encoding="utf-8") if AGENTS_MD.exists() else ""
 
 
+def _context_budget() -> int:
+    try:
+        return int(load_settings().get("context.token_budget", 3000) or 3000)
+    except SystemExit:
+        return 3000
+
+
 def _issue_context(issue: dict[str, Any], state: Any) -> str:
-    budget = 3000
+    budget = _context_budget()
     items = [
         (f"### {k}\n{v}", _PRIO.get(k, 50))
         for k, v in (state.artifacts or {}).items()
@@ -95,10 +102,13 @@ def parse_review_response(text: str) -> tuple[str, list[dict[str, str]]]:
     findings = []
     for f in payload.get("findings") or []:
         if isinstance(f, dict) and f.get("issue"):
+            evidence = str(f.get("evidence") or "")
+            if not evidence.strip() or evidence.startswith("（未提供"):
+                continue  # 纯意见不计问题单（仅保留在发言原文中）
             findings.append(
                 {
                     "issue": str(f["issue"]),
-                    "evidence": str(f.get("evidence") or "（未提供证据——按意见不计问题单）"),
+                    "evidence": evidence,
                     "severity": str(f.get("severity", "medium")),
                 }
             )
@@ -334,8 +344,9 @@ def parse_verdict(text: str) -> bool:
 # ---------- 提交信息（git-skills 规范） ----------
 
 _COMMIT_SUBJECT = re.compile(
-    r"^(feat|fix|docs|style|refactor|test|chore|perf|ci|revert)(\([A-Za-z0-9_\-/]+\))?!?: .{1,72}$"
+    r"^(feat|fix|docs|style|refactor|test|chore|perf|ci|revert)(\([A-Za-z0-9_\-/]+\))?!?: .{1,50}$"
 )
+_COMMIT_FOOTER = re.compile(r"(?im)^(relates to|fixes|closes|breaking change)\b")
 
 
 def parse_commit_message(result: str) -> str | None:
@@ -353,7 +364,8 @@ def finalize_commit_message(parsed: str | None, kind: str, issue_num: int, summa
     msg = (parsed or "").strip()
     first = msg.splitlines()[0] if msg else ""
     paragraphs = [p for p in msg.split("\n\n") if p.strip()] if msg else []
-    if not (_COMMIT_SUBJECT.match(first) and len(paragraphs) >= 2):
+    body_paras = [p for p in paragraphs[1:] if not _COMMIT_FOOTER.match(p.strip())]
+    if not (_COMMIT_SUBJECT.match(first) and len(body_paras) >= 2):
         brief = re.sub(r"\s+", " ", (summary or ""))[:300]
         msg = (
             f"{kind}: deliver approved design for issue #{issue_num}\n\n"
@@ -362,6 +374,8 @@ def finalize_commit_message(parsed: str | None, kind: str, issue_num: int, summa
             f"Agent summary: {brief}\n\n"
             f"Relates to #{issue_num}"
         )
+    if not _COMMIT_FOOTER.search(msg):
+        msg = f"{msg.rstrip()}\n\nRelates to #{issue_num}"
     return clean_commit_message(msg)
 
 
@@ -419,8 +433,8 @@ def redteam_bot(llm: LLM, issue: dict[str, Any], state: Any) -> tuple[str, list[
     tpl = read_template("redteam-report")
     report = f"{tpl}\n\n{text}"
     save_doc(issue["number"], "07-redteam-report.md", report)
-    if payload is None:
-        return report, None
+    if payload is None or "findings" not in payload:
+        return report, None  # 缺 findings 键视为解析失败，宁可转人工不放行
     metrics = payload.get("metrics") or {}
     if metrics:
         attempted = int(metrics.get("attempted", 0) or 0)

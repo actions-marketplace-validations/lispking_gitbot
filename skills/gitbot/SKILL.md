@@ -107,7 +107,7 @@ remove `gitbot:needs-human` to resume a parked issue.
 | `policy.autonomy` | `full` | `full` hands-off (default) · `plan-gate` human approves plan · `manual` approve everything |
 | `policy.max_fix_cycles` | `25` | auto-fix attempts before parking |
 | `budget.max_tokens_per_issue` | `2000000` | per-issue circuit breaker (0 = off) |
-| `review.max_rounds` | `20` | review debate rounds before parking |
+| `review.max_rounds` | `20` | review rounds before auto-resolving with dissent archived |
 | `implementation.mode` | `codex` | `codex` \| `builtin` \| `cli` |
 
 ## Troubleshooting

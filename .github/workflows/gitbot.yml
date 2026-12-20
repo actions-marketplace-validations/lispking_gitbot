@@ -92,9 +92,14 @@ jobs:
 
       - name: 兜底保存状态与文档
         if: always()
+        env:
+          GITBOT_GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "gitbot[bot]"
           git config user.email "gitbot@users.noreply.github.com"
+          printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*) echo "${GITBOT_GIT_TOKEN}" ;;\nesac\n' > "$RUNNER_TEMP/askpass.sh"
+          chmod 700 "$RUNNER_TEMP/askpass.sh"
+          export GIT_ASKPASS="$RUNNER_TEMP/askpass.sh"
           git checkout "$GITBOT_BASE_BRANCH" || true
           # 只暂存状态与过程文档，防止 agent 半成品 WIP 混入基线
           git add gitbot/state gitbot/docs

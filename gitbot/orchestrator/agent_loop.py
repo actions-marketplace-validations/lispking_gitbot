@@ -305,7 +305,8 @@ def run_external_cli(settings: Settings, task_file: Path) -> str:
     if not tmpl:
         return "未配置 implementation.cli_command"
     cmd = tmpl.replace("{task}", shlex.quote(str(task_file)))
-    proc = subprocess.run(cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True, timeout=3000)
+    env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
+    proc = subprocess.run(cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True, timeout=3000, env=env)
     out = (proc.stdout or "")[-8000:]
     err = (proc.stderr or "")[-4000:]
     return f"exit={proc.returncode}\n{out}\n{err}"

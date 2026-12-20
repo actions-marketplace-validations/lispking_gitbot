@@ -154,7 +154,7 @@ stateDiagram-v2
 
 - **需求载体**：`gitbot:target` 标签的 open issue 是工作来源。
 - **进度广播**：每阶段结束回写 issue 评论（需求/设计/审核/测试/红蓝报告摘要 + 文档路径）。
-- **人工指令**：issue 评论中的 `/gitbot approve|revise|stop` 由状态机在 review 阶段解析执行。
+- **人工指令**：`/gitbot status|retry|stop` 全阶段解析执行；`/gitbot approve|revise` 限评审/计划门阶段。
 - **问题回流**：测试 FAIL、红队发现 → 自动开 `gitbot:bug` issue（各来源**只开一次**），与源 issue 联动；源 issue 全流程通过时自动关闭这些关联 issue。`_pick_issue` 跳过 `done` 与 `needs-human` 标签。
 - **bug 快速路径**：带 `gitbot:bug` 标签的 issue 跳过多轮技术审核（`review.skip_for_bugs`），直接设计→实施，避免修复一个小缺陷走完整评审。
 
@@ -223,7 +223,7 @@ workflow 申明 `contents: write` + `issues: write` + `pull-requests: write`（G
 | PR 阻塞自愈 | GitHub Agent Merge | `machine._pr_self_heal` + `github_ops.get_ci_failures` |
 | 密钥生命周期（工具进程零凭据） | Codex Cloud secret 抹除 + 默认断网 | `agent_loop._scrub_env`、codex `shell_environment_policy`、git askpass |
 | append-only 事件轨迹 | OpenHands 事件流 | `state.note` → `state/events.jsonl` |
-| 任务精细拆分 + 子任务快速通道 | Factory Workstreams、OpenHands TaskTracker；「拆到单会话可落地」保障实施速度 | 分析师每次必拆（垂直切片/1–3 文件/可独立验收/标依赖）；`fast_track_subtasks` 让子任务跳过需求/设计/评审/发布准备直抵实施 |
+| 任务精细拆分 + 子任务快速通道 | Factory Workstreams、OpenHands TaskTracker；「拆到单会话可落地」保障实施速度 | 分析师按粒度标准拆分（提示词强制；单文件小修可声明不拆）；`fast_track_subtasks` 让子任务跳过需求/设计/评审/发布准备直抵实施 |
 | 红队量化（逃逸率/FRR） | CyberSecEval | `bots.redteam_bot` metrics JSON → `state.redteam_metrics` |
 | 项目约定文件 `AGENTS.md` | Codex / Jules 惯例 | 根目录 `AGENTS.md`，分析/开发/测试 bot 共同引用 |
 | 供应链防护（Codex 钉版本） | GPT-Pilot 投毒事件教训 | workflow `vars.CODEX_VERSION` → npm 钉版本 |

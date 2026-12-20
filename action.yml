@@ -53,10 +53,15 @@ runs:
 
     - name: Snapshot state and docs
       shell: bash
+      env:
+        GITBOT_GIT_TOKEN: ${{ inputs.token || github.token }}
       run: |
         cd "$GITHUB_WORKSPACE"
         git config user.name "gitbot[bot]"
         git config user.email "gitbot@users.noreply.github.com"
+        printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*) echo "${GITBOT_GIT_TOKEN}" ;;\nesac\n' > "$RUNNER_TEMP/askpass.sh"
+        chmod 700 "$RUNNER_TEMP/askpass.sh"
+        export GIT_ASKPASS="$RUNNER_TEMP/askpass.sh"
         git add gitbot/state gitbot/docs 2>/dev/null || true
         if ! git diff --cached --quiet; then
           git commit -m "chore: gitbot run snapshot [gitbot]"

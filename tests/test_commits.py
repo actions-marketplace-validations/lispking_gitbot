@@ -98,3 +98,15 @@ def test_vanity_signatures_stripped_but_role_passes(monkeypatch, settings, fake_
     # 无 role 时纯清洗
     bare = clean_commit_message("feat: x\n\nA.\n\nB.\n\nBot-Role: old")
     assert "Bot-Role" not in bare
+
+
+def test_finalize_enforces_spec_and_appends_footer():
+    # subject 超 50 → 回退模板
+    out = bots.finalize_commit_message("feat: " + "x" * 60 + "\n\nA.\n\nB.", "feat", 7, "s")
+    assert out.startswith("feat: deliver approved design")
+    # 单段 body → 回退
+    out2 = bots.finalize_commit_message("feat: short subject\n\nOnly one body para.", "feat", 7, "s")
+    assert out2.startswith("feat: deliver approved design")
+    # 合规但缺 footer → 自动补 Relates
+    out3 = bots.finalize_commit_message("feat: add caching layer\n\nWhy here.\n\nHow here.", "feat", 7, "s")
+    assert out3.endswith("Relates to #7") and out3.startswith("feat: add caching layer")

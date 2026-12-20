@@ -109,3 +109,46 @@ def test_parked_status_reports_labels(machine_factory, fake_gh, settings, make_s
     m._sweep_parked_commands(st)
     body = fake_gh.comments[41][-1]["body"]
     assert "非活动" in body and "gitbot:bug" in body
+
+
+def test_command_consumed_only_after_success(machine_factory, fake_gh, settings, monkeypatch):
+    """handler 中途失败不消费指令，下次运行可重试。"""
+    from gitbot.orchestrator import bots
+
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open",
+                         "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = make_state(phase=Phase.REVIEW) if False else __import__("gitbot.orchestrator.state", fromlist=["BotState"]).BotState()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    reset_for_new_issue(st, 7, "x")
+    st.phase = Phase.REVIEW
+    fake_gh.add_comment(7, "/gitbot revise 加缓存", cid=601)
+
+    calls = {"n": 0}
+    def boom(*a, **k):
+        calls["n"] += 1
+        raise RuntimeError("api down")
+    monkeypatch.setattr(bots, "revise_design", boom)
+    try:
+        m._dispatch_commands(st)
+    except RuntimeError:
+        pass
+    assert "7:601" not in st.consumed_comments, "失败的指令不得被消费"
+    monkeypatch.setattr(bots, "revise_design", lambda *a, **k: "修订版")
+    assert m._dispatch_commands(st) == "handled"
+    assert "7:601" in st.consumed_comments
+
+
+def test_stop_closes_issue(machine_factory, fake_gh, settings, stub_agents):
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open",
+                         "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    from gitbot.orchestrator.state import BotState, Phase, reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 7, "x")
+    st.phase = Phase.IMPLEMENT
+    fake_gh.add_comment(7, "/gitbot stop", cid=602)
+    m.run(st, steps=2)
+    assert 7 in fake_gh.closed and fake_gh.issues[7]["state"] == "closed"

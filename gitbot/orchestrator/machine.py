@@ -149,7 +149,12 @@ class Machine:
         for p in parents:
             num = p["number"]
             mine = [s for s in all_subs if re.search(rf"parent: #{num}\b", s.get("body") or "")]
-            if mine and not any(s.get("state", "open") == "open" for s in mine):
+
+            def _finished(sub: dict[str, Any]) -> bool:
+                labels = {l["name"] for l in sub.get("labels", [])}
+                return sub.get("state", "open") != "open" or self.labels["done"] in labels
+
+            if mine and all(_finished(s) for s in mine):
                 self.gh.close_issue(num, "🎉 所有子任务已完成，自动关闭父任务。")
 
     def _pr_self_heal(self, state: BotState) -> bool:
@@ -177,7 +182,7 @@ class Machine:
                 continue
             names = {l["name"] for l in issue.get("labels", [])}
             # 允许 issue 已关闭（流水线走完、PR 未合并时 CI 才可能变红），仅跳过待人工的
-            if self.labels["needs_human"] in names:
+            if self.labels["needs_human"] in names or self.labels["done"] in names:
                 continue
             key = str(num)
             state.heal_attempts[key] = state.heal_attempts.get(key, 0) + 1
@@ -272,7 +277,15 @@ class Machine:
 
     def _analyze(self, state: BotState) -> None:
         issue = self.gh.get_issue(state.issue_number)
-        bots.analyst_bot(self.llm, issue, state)
+        if state.artifacts.get("subtasks_created"):
+            # 崩溃恢复：拆分已落盘的父任务直接转跟踪，避免与子任务重复实施
+            self.gh.add_labels(issue["number"], [self.labels["parent"]])
+            self.gh.comment(issue["number"], "🧩 拆分已完成，父任务转跟踪（子任务逐个自动处理）。")
+            state.note(Phase.ANALYZE, "拆分已完成，转跟踪")
+            state.phase = Phase.DONE
+            return
+        if not state.artifacts.get("subtasks"):
+            bots.analyst_bot(self.llm, issue, state)  # 已有拆分计划则续拆，不重新分析
         self._sync_base(f"docs: requirements for #{state.issue_number} [gitbot]")
         state.note(Phase.ANALYZE, "需求分析完成")
 
@@ -715,7 +728,6 @@ class Machine:
             body = (c.get("body") or "").strip()
             if not body.startswith("/gitbot"):
                 continue
-            self._consume(state, num, cid)
             m = re.match(r"/gitbot\s+(\S+)\s*(.*)", body, re.DOTALL)
             cmd = (m.group(1).lower() if m else "")
             rest = (m.group(2) or "").strip()
@@ -723,28 +735,33 @@ class Machine:
             if cmd == "stop":
                 self.gh.remove_label(num, self.labels["in_progress"])
                 self.gh.add_labels(num, [self.labels["done"]])
-                self.gh.comment(num, "🛑 人工停止本 issue 的自动流程（已标记完成，不再被选中）。")
+                self.gh.close_issue(num, "🛑 人工停止本 issue 的自动流程（已标记完成并关闭）。")
+                self._consume(state, num, cid)
                 state.note(state.phase, "人工 stop")
                 state.phase = Phase.DONE
                 return "handled"
             if cmd == "status":
                 self.gh.comment(num, self._status_report(state))
+                self._consume(state, num, cid)
                 return None  # 非阻塞：继续本阶段工作
             if cmd == "retry":
                 self.gh.remove_label(num, self.labels["needs_human"])
                 state.fix_attempts = 0
                 state.heal_attempts[str(num)] = 0
                 self.gh.comment(num, "🔁 已清除 needs-human 并重置修复计数，自动流程恢复。")
+                self._consume(state, num, cid)
                 state.note(state.phase, "人工 retry")
                 return None
             if cmd == "approve":
                 if state.phase is Phase.REVIEW:
                     state.artifacts.pop("review_status", None)
                     self.gh.comment(num, "✅ 人工批准，进入**开发实施**。")
+                    self._consume(state, num, cid)
                     state.note(Phase.REVIEW, "人工 approve")
                     state.phase = Phase.IMPLEMENT
                     return "handled"
                 self.gh.comment(num, "ℹ️ `/gitbot approve` 仅在评审/计划门阶段有效（`/gitbot status` 查看当前阶段）。")
+                self._consume(state, num, cid)
                 return None
             if cmd == "revise":
                 if state.phase is Phase.REVIEW and rest:
@@ -754,14 +771,17 @@ class Machine:
                     bots.revise_design(self.llm, self.gh.get_issue(num), state)
                     self._sync_base(f"docs: human revision for #{num} [gitbot]")
                     self.gh.comment(num, "🔁 已按人工意见修订设计，进入新一轮审核。")
+                    self._consume(state, num, cid)
                     state.note(Phase.REVIEW, "人工 revise")
                     return "handled"
                 self.gh.comment(num, "ℹ️ `/gitbot revise <意见>` 需在评审阶段并附上意见。")
+                self._consume(state, num, cid)
                 return None
             self.gh.comment(
                 num,
                 f"❓ 无法识别指令：`{body[:80]}`（支持：`/gitbot status|approve|revise <意见>|retry|stop`）",
             )
+            self._consume(state, num, cid)
         return None
 
     def _sweep_parked_commands(self, state: BotState) -> bool:
@@ -779,26 +799,29 @@ class Machine:
                 body = (c.get("body") or "").strip()
                 if not body.startswith("/gitbot"):
                     continue
-                self._consume(state, num, cid)
                 m = re.match(r"/gitbot\s+(\S+)\s*(.*)", body, re.DOTALL)
                 cmd = (m.group(1).lower() if m else "")
                 if cmd == "retry":
                     self.gh.remove_label(num, self.labels["needs_human"])
                     state.heal_attempts[str(num)] = 0
                     self.gh.comment(num, "🔁 已恢复自动流程（needs-human 已移除），将重新接管本 issue。")
+                    self._consume(state, num, cid)
                     return True
                 if cmd == "status":
                     self.gh.comment(num, self._status_report(state, issue))
+                    self._consume(state, num, cid)
                     continue
                 if cmd == "stop":
                     self.gh.remove_label(num, self.labels["needs_human"])
                     self.gh.add_labels(num, [self.labels["done"]])
-                    self.gh.comment(num, "🛑 已按指令停止并标记完成。")
+                    self.gh.close_issue(num, "🛑 已按指令停止并关闭。")
+                    self._consume(state, num, cid)
                     return True
                 self.gh.comment(
                     num,
                     f"❓ 挂起中的 issue 支持：`/gitbot status|retry|stop`（收到：`{body[:60]}`）",
                 )
+                self._consume(state, num, cid)
         return False
 
     def finish(self, state: BotState) -> None:

@@ -467,3 +467,45 @@ def test_stop_marks_done_and_wont_be_reselected(machine_factory, fake_gh, settin
     assert "gitbot:done" in names and "gitbot:working" not in names
     m.run(st, steps=1)
     assert st.issue_number is None, "stop 后不应被重新选中"
+
+
+def test_analyze_resume_after_split_skips_reimplementation(machine_factory, fake_gh, settings, stub_agents, monkeypatch):
+    """拆分已落盘后崩溃恢复：父任务转跟踪，不再重复实施。"""
+    from gitbot.orchestrator import bots
+
+    analyst_calls = []
+    monkeypatch.setattr(bots, "analyst_bot", lambda *a, **k: analyst_calls.append(1))
+    fake_gh.issues[21] = {"number": 21, "title": "父", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 21, "父")
+    st.artifacts["subtasks_created"] = True  # 崩溃恢复：标志已落盘
+    st.phase = Phase.ANALYZE
+    m.run(st, steps=3)
+    assert st.phase in (Phase.WAITING_ISSUE, Phase.DONE)
+    assert not analyst_calls and stub_agents["dev"] == 0, "父任务不得重复分析/实施"
+    assert "gitbot:parent" in fake_gh.labels_added.get(21, [])
+
+
+def test_pr_self_heal_skips_stopped_issues(machine_factory, fake_gh, settings):
+    settings.raw["policy"] = {"autonomy": "full", "pr_self_heal": True, "max_fix_cycles": 3}
+    fake_gh.issues[31] = {"number": 31, "title": "f", "body": "y", "state": "closed",
+                          "labels": [{"name": "gitbot:target"}, {"name": "gitbot:done"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-31", "sha": "abc"}}]
+    fake_gh.ci_failures = ["ci/test"]
+    m = machine_factory()
+    st = BotState()
+    assert m._pr_self_heal(st) is False, "done 标签的 issue 不应被自愈复活"
+
+
+def test_parent_closes_when_subtask_done_but_not_closed(machine_factory, fake_gh, settings):
+    m = machine_factory()
+    fake_gh.issues[2] = {"number": 2, "title": "父2", "body": "y", "state": "open",
+                         "labels": [{"name": "gitbot:parent"}]}
+    fake_gh.issues[201] = {"number": 201, "title": "子", "body": "parent: #2（父任务）", "state": "open",
+                           "labels": [{"name": "gitbot:subtask"}, {"name": "gitbot:done"}]}
+    m._close_finished_parents()
+    assert 2 in fake_gh.closed, "done 标签的子任务应视为已完成"
