@@ -96,12 +96,15 @@ class LLM:
 
     def chat_json(self, system: str, user: str, **kw: Any) -> Any:
         text = self.chat(system, user, json_mode=True, **kw)
-        # 容忍模型在 JSON 外包裹代码栅栏
-        if text.startswith("```"):
-            text = text.strip("`")
-            text = text[text.find("{"):]
-            text = text[: text.rfind("}") + 1]
-        return json.loads(text)
+        # 容忍模型在 JSON 外包裹代码栅栏或前后杂文；无 JSON 时给出明确错误
+        start = text.find("{")
+        if start < 0:
+            raise ValueError(f"模型未返回 JSON 对象: {text[:200]}")
+        try:
+            data, _ = json.JSONDecoder().raw_decode(text[start:])
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"模型返回的 JSON 无法解析: {text[:200]}") from exc
+        return data
 
     def tool_loop(
         self,

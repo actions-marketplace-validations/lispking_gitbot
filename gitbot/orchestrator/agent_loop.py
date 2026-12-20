@@ -329,11 +329,12 @@ def run_external_cli(settings: Settings, task_file: Path) -> str:
     env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
     started = time.time()
     task_text = task_file.read_text(encoding="utf-8")[:2000]
+    timeout = int(settings.get("implementation.cli_timeout_seconds", 3000) or 3000)
     try:
-        proc = subprocess.run(cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True, timeout=3000, env=env, check=False)
+        proc = subprocess.run(cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True, timeout=timeout, env=env, check=False)
     except subprocess.TimeoutExpired:
         _record_external(task_text, "（超时中断）", time.time() - started)
-        return "外部 CLI 执行超时（3000s），任务未完成。"
+        return f"外部 CLI 执行超时（{timeout}s），任务未完成。"
     out = (proc.stdout or "")[-8000:]
     err = (proc.stderr or "")[-4000:]
     result = f"exit={proc.returncode}\n{out}\n{err}"

@@ -116,3 +116,29 @@ def test_subject_full_line_must_fit_50():
     long = "feat(scope): " + "x" * 45  # 全行 58 字符
     out = bots.finalize_commit_message(long + "\n\nA.\n\nB.", "feat", 7, "s")
     assert out.startswith("feat: deliver approved design"), "全行超 50 应回退"
+
+
+def test_body_paragraph_starting_with_fixes_is_not_footer():
+    """正文以 Fixes/Closes 开头的段落不是 footer，仍算 body 且必须补 Relates。"""
+    parsed = (
+        "feat: harden askpass handling\n\n"
+        "Fixes the credential leak in askpass by scoping env.\n\n"
+        "Rotate the temp dir per run and drop the token.\n"
+    )
+    out = bots.finalize_commit_message(parsed, "feat", 7, "s")
+    assert "Relates to #7" in out
+    assert "Fixes the credential leak" in out  # 正文段保留
+    paragraphs = [p for p in out.split("\n\n") if p.strip()]
+    assert len(paragraphs) >= 3, "正文段不得被误判为 footer 而触发回退"
+
+
+def test_trailer_footer_recognized_with_issue_ref():
+    parsed = (
+        "fix: resolve merge race\n\n"
+        "Why here.\n\n"
+        "How here.\n\n"
+        "Closes #42"
+    )
+    out = bots.finalize_commit_message(parsed, "fix", 7, "s")
+    assert "Closes #42" in out
+    assert out.count("Relates to #7") == 0, "已有规范 footer 不得重复追加"

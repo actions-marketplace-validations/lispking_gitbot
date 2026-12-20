@@ -172,6 +172,9 @@ class FakeLLM:
         self.calls += 1
         self.usage["in"] += 50
         self.usage["out"] += 100
+        # 按 system 里的 prompt 名分流，避免 revise/开发任务因正文含 "findings" 拿到红队响应
+        if "[prompt:redteam]" in system:
+            return '{"metrics": {"attempted": 8, "escaped": 1, "false_rejects": 0}, "findings": []}'
         if "verdict: approve / revise" in user:
             mode = self.mode
             for key, m in self.mode_by_prompt.items():
@@ -183,16 +186,12 @@ class FakeLLM:
                 "verdict: revise\n有问题。\n```json\n"
                 '{"findings": [{"issue": "缺缓存层", "evidence": "tests/t.py::x", "severity": "high"}]}\n```'
             )
-        if "findings" in user:
-            return '{"metrics": {"attempted": 8, "escaped": 1, "false_rejects": 0}, "findings": []}'
         return "ok"
 
     def chat_json(self, system, user, **kw):
-        if "findings" in user:
-            return {"findings": []}
-        if "selected" in user:
-            return {"selected": "A", "rationale": "r", "alternatives": []}
-        return {"ideas": []}
+        if "[prompt:brainstorm]" in system:
+            return {"ideas": []}
+        return {"selected": "A", "rationale": "r", "alternatives": []}
 
     def tool_loop(self, *a, **kw):
         return "完成\nVERDICT: PASS"

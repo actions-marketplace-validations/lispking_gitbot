@@ -132,3 +132,61 @@ def test_paths_commit_discards_staged_wip(tmp_path):
     assert "state.json" in files and "wip_code.py" not in files
     staged = _git(work, "diff", "--cached", "--name-only").stdout
     assert "wip_code.py" not in staged, "暂存区应被清理"
+
+
+def test_merge_pr_returns_false_on_not_mergeable_status(tmp_path):
+    """真实 GitHub 语义：不可合并返回 405/409/422，merge_pr 须返回 False 而非抛崩整轮。"""
+    work, gh = _mk_repo_with_origin(tmp_path)
+    from gitbot.orchestrator.github_ops import GithubAPIError
+
+    def raise_not_mergeable(method, path, **kw):
+        raise GithubAPIError(f"GitHub API {method} {path} -> 405: Pull Request is not mergeable", 405)
+
+    gh._req = raise_not_mergeable
+    assert gh.merge_pr(3) is False
+
+    def raise_conflict(method, path, **kw):
+        raise GithubAPIError("-> 409: Conflict", 409)
+
+    gh._req = raise_conflict
+    assert gh.merge_pr(3) is False
+
+
+def test_merge_pr_still_raises_on_server_errors(tmp_path):
+    """服务端/鉴权类错误不能被吞成'未合并'，须继续抛出让上层显式处理。"""
+    work, gh = _mk_repo_with_origin(tmp_path)
+    from gitbot.orchestrator.github_ops import GithubAPIError
+
+    def raise_server(method, path, **kw):
+        raise GithubAPIError("-> 500: boom", 500)
+
+    gh._req = raise_server
+    try:
+        gh.merge_pr(3)
+    except GithubAPIError as exc:
+        assert exc.status == 500
+    else:
+        raise AssertionError("500 应继续抛出")
+
+
+def test_get_ci_failures_paginates_check_runs(tmp_path):
+    """check-runs 超过一页时不得漏掉后续页的失败项（合并门假绿防线）。"""
+    work, gh = _mk_repo_with_origin(tmp_path)
+    pages = {
+        1: {"check_runs": [{"status": "completed", "conclusion": "failure", "name": "ci/a"}] + [
+            {"status": "completed", "conclusion": "success", "name": f"ok/{i}"} for i in range(99)
+        ]},
+        2: {"check_runs": [{"status": "completed", "conclusion": "timed_out", "name": "ci/b"}]},
+    }
+    calls = []
+
+    def fake_req(method, path, **kw):
+        calls.append((method, path, kw.get("params") or {}))
+        if path.endswith("/check-runs"):
+            return pages.get((kw.get("params") or {}).get("page"), {"check_runs": []})
+        return {}
+
+    gh._req = fake_req
+    failures = gh.get_ci_failures("sha1")
+    assert "ci/a" in failures and "ci/b" in failures
+    assert any(p.get("page") == 2 for _, path, p in calls if path.endswith("/check-runs"))

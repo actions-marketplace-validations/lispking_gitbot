@@ -921,6 +921,7 @@ class Machine:
             state.issue_title = ""
             state.artifacts = {}
             state.review_log = []
+            state.review_findings = []
             state.review_round = 0
             state.redteam_metrics = {}
             state.implement_progress = ""

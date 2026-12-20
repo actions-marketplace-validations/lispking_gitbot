@@ -67,33 +67,30 @@ def _open_findings(state: Any) -> list[dict[str, Any]]:
 # ---------- 结构化输出解析（findings / metrics / subtasks） ----------
 
 def _extract_payload(text: str) -> dict[str, Any] | None:
-    """从文本中提取含 findings/metrics/subtasks 键的 JSON 对象；失败返回 None。"""
+    """从文本中提取含 findings/metrics/subtasks 键的 JSON 对象；失败返回 None。
+
+    按 `{` 起点全文容错解码（兼容嵌套对象、外层包裹键与栅栏前缀杂文）；
+    丢弃被更外层候选包住的片段后，取文档最靠后的候选——收尾结论优先，
+    正文示例（含 findings 示例）不得被当成结论。
+    """
     decoder = json.JSONDecoder()
-    candidates = [text.strip()]
-    for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL):
-        candidates.append(m.group(1))
     keys = ("findings", "metrics", "subtasks")
-    parsed: list[dict[str, Any]] = []
-    for cand in candidates:
+    found: list[tuple[int, int, dict[str, Any]]] = []
+    for m in re.finditer(r"\{", text):
+        start = m.start()
         try:
-            data = json.loads(cand)
+            data, end = decoder.raw_decode(text[start:])
         except json.JSONDecodeError:
             continue
-        if isinstance(data, dict) and any(k in data for k in keys):
-            parsed.append(data)
-    if parsed:
-        for data in reversed(parsed):
-            if "findings" in data:
-                return data  # 判定取最后一个 findings 块：正文示例不抢先，收尾结论优先
-        return parsed[-1]
-    for key in keys:
-        for m in re.finditer(r'\{\s*"' + re.escape(key) + r'"', text):
-            try:
-                data, _ = decoder.raw_decode(text[m.start():])
-                return data
-            except json.JSONDecodeError:
-                continue
-    return None
+        if not (isinstance(data, dict) and any(k in data for k in keys)):
+            continue
+        found.append((start, start + end, data))
+    kept = [
+        (s, e, d)
+        for s, e, d in found
+        if not any(s >= os_ and e <= oe and (s, e) != (os_, oe) for os_, oe, _ in found)
+    ]
+    return kept[-1][2] if kept else None
 
 
 def parse_review_response(text: str) -> tuple[str, list[dict[str, str]]]:
@@ -350,7 +347,14 @@ def parse_verdict(text: str) -> bool:
 _COMMIT_SUBJECT = re.compile(
     r"^(feat|fix|docs|style|refactor|test|chore|perf|ci|revert)(\([A-Za-z0-9_\-/]+\))?!?: .{1,50}$"
 )
-_COMMIT_FOOTER = re.compile(r"(?im)^(relates to|fixes|closes|breaking change)\b")
+# footer 是行尾 trailer（Relates/Fixes/Closes + issue 引用，或 BREAKING CHANGE:）；
+# 正文段以 "Fixes the leak." 等散文开头不算，避免误判吞掉 issue 引用
+_COMMIT_FOOTER = re.compile(
+    r"(?im)^(?:relates to|fixes|closes)\s*:?\s*(?:#\d+\b|https?://\S*)|^breaking change\s*:"
+)
+_COMMIT_ISSUE_REF = re.compile(
+    r"(?im)^(?:relates to|fixes|closes)\s*:?\s*(?:#\d+\b|https?://\S*)"
+)
 
 
 def parse_commit_message(result: str) -> str | None:
@@ -378,7 +382,7 @@ def finalize_commit_message(parsed: str | None, kind: str, issue_num: int, summa
             f"Agent summary: {brief}\n\n"
             f"Relates to #{issue_num}"
         )
-    if not _COMMIT_FOOTER.search(msg):
+    if not _COMMIT_ISSUE_REF.search(msg):
         msg = f"{msg.rstrip()}\n\nRelates to #{issue_num}"
     return clean_commit_message(msg)
 
@@ -440,9 +444,18 @@ def redteam_bot(llm: LLM, issue: dict[str, Any], state: Any) -> tuple[str, list[
     if payload is None or not isinstance(payload.get("findings"), list):
         return report, None  # 缺 findings 键或为 null 视为解析失败，宁可转人工不放行
     metrics = payload.get("metrics") or {}
-    if metrics:
-        attempted = int(metrics.get("attempted", 0) or 0)
-        escaped = int(metrics.get("escaped", 0) or 0)
+
+    def _as_int(v: Any) -> int:
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return 0  # 指标是脏数据（非数字）时按 0 计，不让整条流水线崩溃
+
+    if isinstance(metrics, dict) and metrics:
+        attempted = _as_int(metrics.get("attempted", 0))
+        escaped = _as_int(metrics.get("escaped", 0))
+        metrics["attempted"] = attempted
+        metrics["escaped"] = escaped
         metrics["escape_rate"] = round(escaped / attempted, 3) if attempted else 0.0
         state.redteam_metrics = metrics
     return report, list(payload.get("findings") or [])

@@ -722,3 +722,66 @@ def test_tool_loop_rethrows_timeout():
     except TimeoutError:
         return
     raise AssertionError("TimeoutError 被吞掉，超时守卫失效")
+
+
+def test_finish_resets_review_findings(machine_factory):
+    """收尾复位必须清掉跨 issue 的评审问题单，避免泄漏进下一个 issue 的上下文。"""
+    m = machine_factory()
+    st = BotState(phase=Phase.DONE, issue_number=7)
+    st.review_findings = [{"id": 1, "reviewer": "架构师", "issue": "i", "status": "open"}]
+    st.review_log = [{"round": 1}]
+    m.finish(st)
+    assert st.review_findings == []
+    assert st.review_log == []
+    assert st.phase is Phase.WAITING_ISSUE
+
+
+def test_note_records_stable_phase_value():
+    """事件日志的 phase 要与 state.json 一致（用枚举值而非 repr）。"""
+    import json
+
+    from gitbot.orchestrator.state import EVENTS_PATH
+
+    st = BotState()
+    st.note(Phase.REVIEW, "进入评审")
+    st.note(Phase.FIX, "修复中")
+    assert [h["phase"] for h in st.history] == ["review", "fix"]
+    lines = [json.loads(ln) for ln in EVENTS_PATH.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert [e["phase"] for e in lines] == ["review", "fix"]
+
+
+def _llm_reply(content: str):
+    from types import SimpleNamespace
+
+    from gitbot.orchestrator.config import load_settings
+    from gitbot.orchestrator.llm import LLM
+
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content, tool_calls=None))],
+        usage=None,
+    )
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: response))
+    )
+    llm = LLM.__new__(LLM)
+    llm.settings = load_settings()
+    llm.model = "m"
+    llm.client = client
+    llm._usage = {"in": 0, "out": 0}
+    llm._duration = 0.0
+    return llm
+
+
+def test_chat_json_tolerates_fence_and_trailing_prose():
+    llm = _llm_reply('```json\n{"selected": "B"}\n```\n希望有帮助')
+    assert llm.chat_json("s", "u") == {"selected": "B"}
+
+
+def test_chat_json_raises_clear_error_without_json():
+    llm = _llm_reply("抱歉，我无法输出 JSON。")
+    try:
+        llm.chat_json("s", "u")
+    except ValueError as exc:
+        assert "JSON" in str(exc)
+    else:
+        raise AssertionError("无 JSON 返回须抛 ValueError 而非误导性解析错误")

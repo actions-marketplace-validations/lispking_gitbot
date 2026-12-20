@@ -16,6 +16,14 @@ API = "https://api.github.com"
 RETRY_STATUS = {429, 500, 502, 503, 504}
 
 
+class GithubAPIError(RuntimeError):
+    """GitHub REST 非 2xx 响应。status 供调用方按状态码分流（如 merge 不可合并）。"""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class Github:
     def __init__(self) -> None:
         self.token = os.environ.get("GITHUB_TOKEN", "")
@@ -40,15 +48,25 @@ class Github:
             if resp.status_code in RETRY_STATUS and attempt < 2:
                 time.sleep(2 ** attempt)
                 continue
-            raise RuntimeError(f"GitHub API {method} {path} -> {resp.status_code}: {resp.text[:500]}")
-        raise RuntimeError(f"GitHub API {method} {path} 重试耗尽")
+            raise GithubAPIError(
+                f"GitHub API {method} {path} -> {resp.status_code}: {resp.text[:500]}",
+                resp.status_code,
+            )
+        raise GithubAPIError(f"GitHub API {method} {path} 重试耗尽", 0)
 
     def list_issues(self, labels: list[str] | None = None, state: str = "open") -> list[dict[str, Any]]:
-        params: dict[str, Any] = {"state": state, "per_page": 50, "sort": "created", "direction": "asc"}
+        params: dict[str, Any] = {"state": state, "per_page": 100, "sort": "created", "direction": "asc"}
         if labels:
             params["labels"] = ",".join(labels)
-        issues = self._req("GET", f"/repos/{self.repo}/issues", params=params)
-        return [i for i in issues if "pull_request" not in i]
+        issues: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            params["page"] = page
+            batch = self._req("GET", f"/repos/{self.repo}/issues", params=params) or []
+            issues.extend(i for i in batch if "pull_request" not in i)
+            if len(batch) < params["per_page"]:
+                return issues
+            page += 1
 
     def get_issue(self, number: int) -> dict[str, Any]:
         return self._req("GET", f"/repos/{self.repo}/issues/{number}")
@@ -108,12 +126,19 @@ class Github:
         return prs[0] if prs else None
 
     def merge_pr(self, number: int) -> bool:
-        data = self._req(
-            "PUT",
-            f"/repos/{self.repo}/pulls/{number}/merge",
-            json={"merge_method": "squash"},
-        )
-        return bool(data.get("merged"))
+        try:
+            data = self._req(
+                "PUT",
+                f"/repos/{self.repo}/pulls/{number}/merge",
+                json={"merge_method": "squash"},
+            )
+        except GithubAPIError as exc:
+            # 真实 GitHub 不可合并（冲突/保护规则/校验失败）返回 405/409/422，
+            # 语义是「未合并」供上层转修复循环，而不是让整轮运行崩掉
+            if exc.status in {405, 409, 422}:
+                return False
+            raise
+        return bool((data or {}).get("merged"))
 
     def list_open_prs(self) -> list[dict[str, Any]]:
         return self._req("GET", f"/repos/{self.repo}/pulls", params={"state": "open", "per_page": 50})
@@ -121,16 +146,22 @@ class Github:
     def get_ci_failures(self, ref: str) -> list[str]:
         """返回某 commit 上失败的检查名（check-runs + commit status），PR 自愈依据。"""
         failures: list[str] = []
-        runs = self._req(
-            "GET",
-            f"/repos/{self.repo}/commits/{ref}/check-runs",
-            params={"per_page": 100},
-        ) or {}
-        for run in runs.get("check_runs", []):
-            if run.get("status") == "completed" and run.get("conclusion") in {
-                "failure", "timed_out", "cancelled", "action_required",
-            }:
-                failures.append(run.get("name", "unnamed-check"))
+        page = 1
+        while True:
+            runs = self._req(
+                "GET",
+                f"/repos/{self.repo}/commits/{ref}/check-runs",
+                params={"per_page": 100, "page": page},
+            ) or {}
+            batch = runs.get("check_runs", [])
+            for run in batch:
+                if run.get("status") == "completed" and run.get("conclusion") in {
+                    "failure", "timed_out", "cancelled", "action_required",
+                }:
+                    failures.append(run.get("name", "unnamed-check"))
+            if len(batch) < 100:
+                break
+            page += 1
         statuses = self._req("GET", f"/repos/{self.repo}/commits/{ref}/status") or {}
         for s in statuses.get("statuses", []):
             if s.get("state") in {"failure", "error"}:

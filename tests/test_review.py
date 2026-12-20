@@ -129,3 +129,78 @@ def test_extract_payload_prefers_last_findings_block():
 def test_extract_payload_tolerates_spaced_braces():
     data = bots._extract_payload('结论：{ "findings": [{"title": "t"}] } 完')
     assert data and data["findings"] == [{"title": "t"}]
+
+
+def test_extract_payload_nested_json_in_fence():
+    """嵌套 JSON 的栅栏块必须整体解码（非贪婪正则不能截断到第一个 `}`）。"""
+    text = (
+        '红队结论：\n```json\n'
+        '{"metrics": {"attempted": 3, "escaped": 0, "false_rejects": 0}, '
+        '"findings": [{"title": "注入", "severity": "high"}]}\n```'
+    )
+    data = bots._extract_payload(text)
+    assert data["metrics"]["attempted"] == 3
+    assert data["findings"] == [{"title": "注入", "severity": "high"}]
+
+
+def test_extract_payload_wrapper_key_with_nested_findings():
+    """外层包裹非目标键（如 report）时也要能找到嵌套的 findings/metrics。"""
+    text = (
+        '```json\n'
+        '{"report": "总体安全", "findings": [{"title": "x"}], '
+        '"metrics": {"attempted": 1, "escaped": 0, "false_rejects": 0}}\n```'
+    )
+    data = bots._extract_payload(text)
+    assert data["findings"] == [{"title": "x"}]
+    assert data["metrics"]["attempted"] == 1
+
+
+def test_extract_payload_inline_wrapper_key():
+    """行内（无栅栏）外层包裹键的 JSON 同样要能解析出 findings。"""
+    text = '前置说明 {"report": "总体安全", "findings": [{"title": "x"}]} 结束'
+    data = bots._extract_payload(text)
+    assert data["findings"] == [{"title": "x"}]
+
+
+def test_extract_payload_fence_with_prose_prefix():
+    """栅栏内 JSON 前有说明文字时也要能解析。"""
+    text = '```json\n报告如下： {"report": "ok", "findings": [{"title": "y"}]}\n```'
+    data = bots._extract_payload(text)
+    assert data["findings"] == [{"title": "y"}]
+
+
+def test_redteam_metrics_tolerate_garbage_values(fake_llm):
+    """指标字段是脏数据（非数字）时不得让整条流水线崩溃，按 0 计。"""
+    from gitbot.orchestrator.state import BotState
+
+    st = BotState()
+    orig = bots._extract_payload
+    bots._extract_payload = lambda text: {
+        "metrics": {"attempted": "很多", "escaped": None, "false_rejects": [1]},
+        "findings": [],
+    }
+    try:
+        _report, findings = bots.redteam_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, st)
+    finally:
+        bots._extract_payload = orig
+    assert findings == []
+    assert st.redteam_metrics["escape_rate"] == 0.0
+
+
+def test_extract_payload_example_findings_not_used_as_conclusion():
+    """示例 findings 块 + 结论只含 metrics → 取结论（无 findings 键），红队按解析失败转人工。"""
+    text = (
+        '格式示例：\n```json\n{"findings": [{"title": "示例不要用"}]}\n```\n'
+        '结论：\n```json\n{"metrics": {"attempted": 2, "escaped": 0}}\n```'
+    )
+    data = bots._extract_payload(text)
+    assert data is not None
+    assert "findings" not in data, "示例 findings 不得被当结论"
+    assert data["metrics"]["attempted"] == 2
+
+
+def test_extract_payload_nested_fragment_not_preferred_over_outer():
+    """外层含 findings 的对象不被内层 metrics 片段抢走（取最外层）。"""
+    text = '{"findings": [{"title": "real"}], "note": {"metrics": {"attempted": 1}}}'
+    data = bots._extract_payload(text)
+    assert data["findings"] == [{"title": "real"}]

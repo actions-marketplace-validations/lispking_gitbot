@@ -70,6 +70,8 @@ implementation:
   codex_extra_flags: ""
   # mode=cli 时的命令模板，占位符 {task} 会被替换为任务说明文件路径
   cli_command: ""
+  # mode=cli 时的单次执行超时（秒）
+  cli_timeout_seconds: 3000
   # 内置 agent（兜底）单次会话最大轮数（业界 agent 迭代量级）
   max_agent_turns: 150
   # 内置 agent 单条命令超时（秒）

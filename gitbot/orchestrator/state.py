@@ -57,7 +57,7 @@ class BotState:
     history: list[dict[str, Any]] = field(default_factory=list)
 
     def note(self, phase: Phase | str, message: str) -> None:
-        event = {"at": _now(), "phase": str(phase), "message": message}
+        event = {"at": _now(), "phase": getattr(phase, "value", phase), "message": message}
         self.history.append(event)
         if len(self.history) > 200:
             self.history = self.history[-200:]
@@ -78,7 +78,7 @@ class BotState:
             if not (EVENTS_PATH.exists() and EVENTS_PATH.stat().st_size > max_bytes):
                 return
             lines = EVENTS_PATH.read_text(encoding="utf-8").splitlines()
-            total = sum(len(l.encode("utf-8")) + 1 for l in lines)
+            total = sum(len(ln.encode("utf-8")) + 1 for ln in lines)
             drop = 0
             while total > max_bytes and len(lines) - drop > keep_min:
                 total -= len(lines[drop].encode("utf-8")) + 1
