@@ -124,8 +124,8 @@ def test_subtasks_created_and_parent_auto_closes(machine_factory, fake_gh, setti
     assert "gitbot:parent" in fake_gh.labels_added.get(20, [])
     assert "parent: #20" in fake_gh.issues[subs[0][0]]["body"]
 
-    fake_gh.issues.pop(subs[0][0])
-    fake_gh.issues.pop(subs[1][0])
+    fake_gh.close_issue(subs[0][0])
+    fake_gh.close_issue(subs[1][0])
     m.run(st, steps=1)
     assert 20 in fake_gh.closed
 
@@ -327,7 +327,7 @@ def test_review_stalemate_auto_proceeds_with_dissent(machine_factory, fake_gh, s
             break
     assert st.phase is Phase.IMPLEMENT, st.phase
     bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
-    assert any("放行实施" in b and "分歧存档" in b for b in bodies)
+    assert any("放行" in b and "分歧存档" in b for b in bodies)
     assert st.artifacts.get("review_status") == "approved"
 
 
@@ -364,3 +364,106 @@ def test_subtask_fast_track_can_be_disabled(machine_factory, fake_gh, settings, 
     st = BotState()
     m.run(st, steps=2)
     assert st.phase is Phase.DESIGN  # 关闭快速通道后走完整流程（analyze→design）
+
+
+def test_subtask_split_is_idempotent_across_crash(machine_factory, fake_gh, settings, monkeypatch):
+    """崩溃后续拆：按已建数量补尾部，不重复建树；依赖字段透传进 body。"""
+    from gitbot.orchestrator import bots
+
+    monkeypatch.setattr(
+        bots, "analyst_bot",
+        lambda *a, **k: a[2].__setattr__("artifacts", {
+            **a[2].artifacts,
+            "subtasks": [
+                {"title": "子A", "goal": "gA", "acceptance": "aA", "depends_on": [], "parallel": True},
+                {"title": "子B", "goal": "gB", "acceptance": "aB", "depends_on": ["子A"], "parallel": False},
+                {"title": "子C", "goal": "gC", "acceptance": "aC", "depends_on": [], "parallel": True},
+            ],
+        }),
+    )
+    fake_gh.issues[20] = {
+        "number": 20, "title": "父", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    # 模拟上次崩溃已建 2 个
+    fake_gh.issues[101] = {"number": 101, "title": "🧩 子A", "body": "x\n\nparent: #20（父任务）", "state": "open",
+                           "labels": [{"name": "gitbot:subtask"}]}
+    fake_gh.issues[102] = {"number": 102, "title": "🧩 子B", "body": "x\n\nparent: #20（父任务）", "state": "open",
+                           "labels": [{"name": "gitbot:subtask"}]}
+    m = machine_factory()
+    st = BotState()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    reset_for_new_issue(st, 20, "父")
+    st.phase = Phase.ANALYZE
+    m.run(st, steps=1)
+    linked = [i for i in fake_gh.issues.values() if "parent: #20" in i["body"]]
+    assert len(linked) == 3, f"应补 1 个共 3 个，实际 {len(linked)}"
+    body_c = next(i["body"] for i in linked if "子C" in i["title"])
+    assert "**可并行**: True" in body_c
+
+
+def test_parent_close_requires_linked_subtasks_and_exact_id(machine_factory, fake_gh, settings):
+    """父任务：无关联子任务不误关；#1 不误配 #15。"""
+    m = machine_factory()
+    fake_gh.issues[1] = {"number": 1, "title": "父1", "body": "y", "state": "open",
+                         "labels": [{"name": "gitbot:target"}, {"name": "gitbot:parent"}]}
+    fake_gh.issues[115] = {"number": 115, "title": "子", "body": "parent: #15（父任务）", "state": "open",
+                           "labels": [{"name": "gitbot:subtask"}]}
+    m._close_finished_parents()
+    assert 1 not in fake_gh.closed, "parent: #15 不应算作 #1 的子任务，且无子任务不应误关"
+    fake_gh.issues[115]["body"] = "parent: #1（父任务）"
+    m._close_finished_parents()
+    assert 1 not in fake_gh.closed, "子任务未完成不关父"
+    fake_gh.close_issue(115)
+    m._close_finished_parents()
+    assert 1 in fake_gh.closed
+
+
+def test_stalemate_respects_manual_gate(machine_factory, fake_gh, settings, fake_llm):
+    """manual/plan-gate 下僵持自动放行也必须过人工闸门。"""
+    settings.raw["policy"] = {"autonomy": "manual", "max_fix_cycles": 3}
+    settings.raw["review"] = {"max_rounds": 2, "require_all_approvals": True, "auto_resolve_stalemate": True}
+    fake_llm.mode = "revise"
+    fake_gh.issues[71] = {"number": 71, "title": "x", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory(llm=fake_llm)
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 71, "x")
+    st.phase = Phase.REVIEW
+    for _ in range(6):
+        m.run(st, steps=1)
+    assert st.phase is Phase.REVIEW and st.artifacts.get("review_status") == "approved"
+    bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
+    assert any("/gitbot approve" in b for b in bodies)
+
+
+def test_subtask_fast_track_respects_manual_gate(machine_factory, fake_gh, settings, stub_agents):
+    settings.raw["policy"] = {"autonomy": "manual", "max_fix_cycles": 3, "fast_track_subtasks": True}
+    fake_gh.issues[82] = {"number": 82, "title": "子", "body": "g", "state": "open",
+                          "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}]}
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)
+    assert st.phase is Phase.REVIEW
+    assert stub_agents["dev"] == 0
+
+
+def test_stop_marks_done_and_wont_be_reselected(machine_factory, fake_gh, settings, stub_agents):
+    m = machine_factory()
+    fake_gh.issues[90] = {"number": 90, "title": "x", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 90, "x")
+    st.phase = Phase.IMPLEMENT
+    fake_gh.add_comment(90, "/gitbot stop", cid=501)
+    m.run(st, steps=2)
+    assert st.issue_number is None
+    names = {l["name"] for l in fake_gh.issues[90]["labels"]}
+    assert "gitbot:done" in names and "gitbot:working" not in names
+    m.run(st, steps=1)
+    assert st.issue_number is None, "stop 后不应被重新选中"

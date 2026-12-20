@@ -60,7 +60,10 @@ class FakeGH:
         self._cid = 1000
 
     def list_issues(self, labels=None, state="open"):
-        out = [i for i in self.issues.values() if i.get("state", "open") == "open"]
+        out = [
+            i for i in self.issues.values()
+            if state == "all" or i.get("state", "open") == "open"
+        ]
         if labels:
             out = [i for i in out if any(l["name"] in labels for l in i.get("labels", []))]
         return out
@@ -101,7 +104,8 @@ class FakeGH:
 
     def close_issue(self, n, comment=None):
         self.closed.append(n)
-        self.issues.pop(n, None)
+        if n in self.issues:
+            self.issues[n]["state"] = "closed"
 
     def create_pr(self, title=None, body=None, head=None, base=None):
         pr = {"number": 7, "html_url": "http://pr/7", "head": {"ref": (head or "").split(":")[-1], "sha": "sha1"}}

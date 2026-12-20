@@ -19,7 +19,7 @@ from .llm import LLM
 WORKSPACE = Path(WORKSPACE).resolve()
 
 BLOCKED_PATTERNS = ("rm -rf /", "mkfs", ":(){", "dd if=", "shutdown", "reboot")
-SENSITIVE_ENV = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
+SENSITIVE_ENV = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "ASKPASS")
 
 
 def _scrub_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -251,7 +251,8 @@ def ensure_codex_config(settings: Settings) -> Path:
         '"GITBOT_*" = "exclude"\n'
         '"*KEY*" = "exclude"\n'
         '"*TOKEN*" = "exclude"\n'
-        '"*SECRET*" = "exclude"\n',
+        '"*SECRET*" = "exclude"\n'
+        '"*ASKPASS*" = "exclude"\n',
         encoding="utf-8",
     )
     return cfg

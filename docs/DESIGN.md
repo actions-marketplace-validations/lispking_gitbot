@@ -113,7 +113,7 @@ stateDiagram-v2
 - 单次运行受 `workflow.max_run_seconds` 与 job `timeout-minutes` 双重限制；超时后状态已保存，下次续跑。
 - `concurrency: group: gitbot` + `cancel-in-progress: false` 保证同一仓库任意时刻只有一个编排在跑，排队而非互踩。
 - 状态机每步幂等：重复执行同一步只会重复产出文档/评论，不会把流程推进两次（推进发生在步骤收尾）。
-- **人工接管（park）**：审核僵持超过 `max_rounds`、自动修复超过 `max_fix_cycles`、红队报告解析失败时，给 issue 打 `gitbot:needs-human` 标签并释放流水线（状态复位回 `waiting_issue`），移除该标签即恢复自动流程。审核僵持/等 approve 期间**不再消耗 LLM**。
+- **人工接管（park，安全兜底）**：自动修复超过 `max_fix_cycles`、红队报告解析失败、预算超限时，给 issue 打 `gitbot:needs-human` 标签并释放流水线，移除该标签即恢复。审核僵持默认**自动放行并存档分歧**（`auto_resolve_stalemate=false` 才 park）；等 approve/僵持期间**不再消耗 LLM**。
 - **修复轮次上限**：`fix_attempts` 按 issue 生命周期累计（覆盖 test↔fix 与 redteam 回流两种循环），超限 park，杜绝无限烧钱。
 
 ## 4. 角色 Bot 设计
@@ -139,7 +139,7 @@ stateDiagram-v2
 
 - 每轮每人给出 `verdict: approve / revise / reject` + 具体意见
 - 汇总规则：有 reject → 修订；全 approve → 通过；其余 → 修订（`require_all_approvals: false` 时两票可通过）
-- 达到 `review.max_rounds` 仍未通过 → 交人工（`/gitbot approve` 或 `/gitbot revise <意见>`）
+- 达到 `review.max_rounds` 仍未通过 → 默认自动放行、分歧存档（`auto_resolve_stalemate=false` 时交人工）
 - 架构师根据意见修订设计，进入下一轮
 
 这模拟了真实技术评审的「多视角 + 杠精收敛」，比单角色自审更能拦住结构性问题。
@@ -178,7 +178,7 @@ workflow 申明 `contents: write` + `issues: write` + `pull-requests: write`（G
 2. **路径越界**：`_safe_path()` 用 `is_relative_to` 限制所有文件读写在 `GITHUB_WORKSPACE` 内（防 `../` 与同前缀绕过）。
 3. **密钥泄露**：红队 bot 的检查项包含敏感信息在日志/错误中暴露；提示词层禁止 bot 在文档中输出真实密钥；Codex 配置用 `env_key` 引用环境变量，key 不落盘。
 4. **成本失控**：`max_run_seconds`、`max_agent_turns`、`codex_timeout_seconds`、`timeout-minutes` 多层限制单次消耗；`steps_per_run` 控制节奏；审核僵持/通过等人工期间零 LLM 消耗；`max_fix_cycles` 杜绝修复循环。
-5. **误伤生产**：`auto_merge` 只在评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后执行合并；合并失败 park 转人工；`auto_merge: false` 可退回人工合并。bot 写的代码永不绕过评估直接进主干。
+5. **误伤生产**：`auto_merge` 只在评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后执行合并；合并失败（冲突）自动转修复循环直至可合并（fix 上限后 park）；`auto_merge: false` 可退回人工合并。bot 写的代码永不绕过评估直接进主干。
 6. **WIP 隔离**：崩溃兜底提交只暂存 `gitbot/state` 与 `gitbot/docs`，agent 半成品不会混入基线分支。
 7. **裁决从严**：测试结论解析末行 `VERDICT`（缺行按 FAIL）；红队 findings 解析失败**不放行**，转人工，避免「解析坏了 → 误判通过 → 关 issue」。
 8. **出口标准硬门禁**：开发/修复提交前编排器复检 `quality.lint_command` + `quality.test_command`（与 AGENTS.md 一致），失败仅把 WIP 留在功能分支并转修复循环——「自测通过、符合规范」由机器强制，不靠 agent 自觉。

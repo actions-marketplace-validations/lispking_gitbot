@@ -3,6 +3,8 @@ from gitbot.orchestrator.state import Phase
 
 
 def test_stop_works_outside_review(machine_factory, fake_gh, settings, stub_agents, make_state):
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open",
+                         "labels": [{"name": "gitbot:target"}]}
     m = machine_factory()
     st = make_state(phase=Phase.IMPLEMENT)
     fake_gh.add_comment(7, "/gitbot stop", cid=11)

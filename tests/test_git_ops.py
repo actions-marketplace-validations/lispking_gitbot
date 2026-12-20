@@ -84,6 +84,10 @@ def test_configure_git_keeps_token_out_of_git_config(tmp_path):
     assert os.environ.get("GIT_ASKPASS", "").endswith("askpass.sh")
     ask = Path(os.environ["GIT_ASKPASS"])
     assert oct(ask.stat().st_mode)[-3:] == "700"
+    content = ask.read_text()
+    assert "GITBOT_GIT_TOKEN" in content
+    assert gh.token not in content.replace("GITBOT_GIT_TOKEN", ""), "askpass 不得含字面 token"
+    assert os.environ.get("GITBOT_GIT_TOKEN") == gh.token
 
     _git(work, "remote", "set-url", "origin", str(tmp_path / "origin.git"))
     _git(work, "push", "origin", "main")  # askpass 可用（本地路径 remote 不需凭据，仅验证不报错）

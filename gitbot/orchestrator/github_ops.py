@@ -163,15 +163,17 @@ class Github:
         self._git("config", "--unset-all", "http.https://github.com/.extraheader", check=False)
         askdir = tempfile.mkdtemp(prefix="gitbot-cred-")
         ask = Path(askdir) / "askpass.sh"
+        # 脚本只引用环境变量，不落字面 token；工具侧环境经 _scrub_env 拿不到该变量
         ask.write_text(
             "#!/bin/sh\n"
             'case "$1" in\n'
             "  *[Uu]sername*) echo \"x-access-token\" ;;\n"
-            f'  *[Pp]assword*) echo "{self.token}" ;;\n'
+            '  *[Pp]assword*) echo "${GITBOT_GIT_TOKEN}" ;;\n'
             "esac\n",
             encoding="utf-8",
         )
         ask.chmod(0o700)
+        os.environ["GITBOT_GIT_TOKEN"] = self.token
         os.environ["GIT_ASKPASS"] = str(ask)
         os.environ["GIT_TERMINAL_PROMPT"] = "0"
 

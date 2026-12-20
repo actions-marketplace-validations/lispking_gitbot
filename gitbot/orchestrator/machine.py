@@ -11,7 +11,7 @@ from .agent_loop import _scrub_env
 from .config import WORKSPACE, Settings
 from .github_ops import Github
 from .llm import LLM
-from .state import BotState, Phase, reset_for_new_issue
+from .state import BotState, Phase, reset_for_new_issue, save_state
 
 _LABEL_DEFAULTS = {
     "target": "gitbot:target",
@@ -145,11 +145,11 @@ class Machine:
             return
         if not parents:
             return
-        open_subs = self.gh.list_issues(labels=[self.labels["subtask"]])
+        all_subs = self.gh.list_issues(labels=[self.labels["subtask"]], state="all")
         for p in parents:
             num = p["number"]
-            mine = [s for s in open_subs if f"#{num}" in (s.get("body") or "")]
-            if not mine:
+            mine = [s for s in all_subs if re.search(rf"parent: #{num}\b", s.get("body") or "")]
+            if mine and not any(s.get("state", "open") == "open" for s in mine):
                 self.gh.close_issue(num, "🎉 所有子任务已完成，自动关闭父任务。")
 
     def _pr_self_heal(self, state: BotState) -> bool:
@@ -214,6 +214,11 @@ class Machine:
             if self.labels["subtask"] in names and bool(self.settings.get("policy.fast_track_subtasks", True)):
                 # 子任务快速通道：拆分时已带目标+验收、父任务设计已定，直接落地
                 state.artifacts["is_subtask"] = True
+                if not self._gate_allows_autobuild(state):
+                    state.phase = Phase.REVIEW
+                    self._wait_plan_gate(state, "子任务快速通道已就绪")
+                    state.note(Phase.REVIEW, "子任务等待人工批准")
+                    return
                 state.phase = Phase.IMPLEMENT
                 self.gh.comment(
                     issue["number"],
@@ -274,20 +279,27 @@ class Machine:
         # 大任务分解（Factory/OpenHands 模式）：拆出子任务 issue，父任务转跟踪
         subtasks = state.artifacts.get("subtasks") or []
         if subtasks and not state.artifacts.get("subtasks_created"):
-            nums = []
-            for s in subtasks[:8]:
+            # 幂等续拆：崩溃/重试后按已建数量只补尾部，不重复建树
+            linked = [
+                s for s in self.gh.list_issues(labels=[self.labels["subtask"]], state="all")
+                if re.search(rf"parent: #{state.issue_number}\b", s.get("body") or "")
+            ]
+            nums = [f"#{s['number']}" for s in linked]
+            for s in subtasks[len(linked):8]:
                 if not isinstance(s, dict):
                     continue
                 num = self.gh.create_issue(
                     title=f"🧩 {s.get('title', '子任务')}",
                     body=(
                         f"{s.get('goal', '')}\n\n**验收**: {s.get('acceptance', '')}\n\n"
+                        f"**依赖**: {s.get('depends_on') or '无'}　**可并行**: {s.get('parallel', True)}\n\n"
                         f"parent: #{state.issue_number}（父任务）"
                     ),
                     labels=[self.labels["target"], self.labels["subtask"]],
                 )
                 nums.append(f"#{num}")
             state.artifacts["subtasks_created"] = True
+            save_state(state)  # 标志立即落盘，防止崩溃后重拆
             self.gh.add_labels(issue["number"], [self.labels["parent"]])
             self.gh.comment(
                 issue["number"],
@@ -378,9 +390,12 @@ class Machine:
             state.artifacts["review_status"] = "approved"
             self.gh.comment(
                 state.issue_number,
-                f"🤖 **审核已达 {max_rounds} 轮上限，按全自动策略放行实施**（分歧存档，实施/测试中必须处理）：\n\n{dissent}",
+                f"🤖 **审核已达 {max_rounds} 轮上限，按全自动策略放行**（分歧存档，实施/测试中必须处理）：\n\n{dissent}",
             )
             state.note(Phase.REVIEW, f"审核僵持自动放行，未闭环问题单 {len(open_findings)} 条")
+            if not self._gate_allows_autobuild(state):
+                self._wait_plan_gate(state, "审核僵持已自动放行")
+                return
             state.phase = Phase.IMPLEMENT
             return
         state.artifacts["review_status"] = "stuck"
@@ -706,7 +721,9 @@ class Machine:
             rest = (m.group(2) or "").strip()
 
             if cmd == "stop":
-                self.gh.comment(num, "🛑 人工停止本 issue 的自动流程。")
+                self.gh.remove_label(num, self.labels["in_progress"])
+                self.gh.add_labels(num, [self.labels["done"]])
+                self.gh.comment(num, "🛑 人工停止本 issue 的自动流程（已标记完成，不再被选中）。")
                 state.note(state.phase, "人工 stop")
                 state.phase = Phase.DONE
                 return "handled"

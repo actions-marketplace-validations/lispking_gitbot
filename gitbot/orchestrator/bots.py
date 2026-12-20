@@ -87,11 +87,10 @@ def _extract_payload(text: str) -> dict[str, Any] | None:
 def parse_review_response(text: str) -> tuple[str, list[dict[str, str]]]:
     """解析评审发言：verdict 行 + findings（每条必须带可执行证据）。"""
     verdict = "revise"
-    first = text.strip().splitlines()[0].lower() if text.strip() else ""
-    for v in ("approve", "revise", "reject"):
-        if v in first:
-            verdict = v
-            break
+    first = text.strip().splitlines()[0].strip() if text.strip() else ""
+    m = re.match(r"verdict:\s*(approve|revise|reject)\b", first, re.I)
+    if m:
+        verdict = m.group(1).lower()
     payload = _extract_payload(text) or {}
     findings = []
     for f in payload.get("findings") or []:
