@@ -376,7 +376,8 @@ class Machine:
         result = bots.developer_bot(self.llm, self.settings, issue, state)
         if not self._gate_or_route_to_fix(state, issue, branch, "实施"):
             return
-        self.gh.commit_and_push(f"feat: implement #{issue['number']} [gitbot]", branch)
+        commit_msg = bots.finalize_commit_message(bots.parse_commit_message(result), "feat", issue["number"], result)
+        self.gh.commit_and_push(commit_msg, branch)
         self.gh.checkout_base()
         _write_doc(issue["number"], "04-implementation.md", result)
         self._sync_base(f"docs: implementation notes for #{issue['number']} [gitbot]")
@@ -407,7 +408,8 @@ class Machine:
         self.gh.ensure_branch(branch)
 
         report, passed = bots.tester_bot(self.llm, self.settings, issue, state)
-        self.gh.commit_and_push(f"test: acceptance for #{issue['number']} [gitbot]", branch)
+        commit_msg = bots.finalize_commit_message(bots.parse_commit_message(report), "test", issue["number"], report)
+        self.gh.commit_and_push(commit_msg, branch)
         self.gh.checkout_base()
         _write_doc(issue["number"], "05-test-report.md", report)
         self._sync_base(f"docs: test report for #{issue['number']} [gitbot]")
@@ -501,7 +503,8 @@ class Machine:
         result = bots.developer_bot(self.llm, self.settings, issue, state)
         if not self._gate_or_route_to_fix(state, issue, branch, f"修复第 {state.fix_attempts} 轮"):
             return
-        self.gh.commit_and_push(f"fix: address findings for #{issue['number']} [gitbot]", branch)
+        commit_msg = bots.finalize_commit_message(bots.parse_commit_message(result), "fix", issue["number"], result)
+        self.gh.commit_and_push(commit_msg, branch)
         self.gh.checkout_base()
         _write_doc(issue["number"], "04-implementation.md", result)
         self._sync_base(f"docs: fix notes for #{issue['number']} [gitbot]")

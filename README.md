@@ -204,6 +204,13 @@ Two skills ship in [`skills/`](skills/) so anyone with a skill-capable agent (Mi
 |-------|--------------|
 | [`gitbot`](skills/gitbot/SKILL.md) | Wire the pipeline into a repo (dependency form), drive it with issues and `/gitbot` commands, troubleshoot plan-gate / needs-human / budget parks |
 | [`gitbot-review`](skills/gitbot-review/SKILL.md) | Run the three-person evidence-gated review panel on any design, plan, or diff — works standalone, no pipeline needed |
+| [`git-skills`](skills/git-skills/SKILL.md) | Commit/branch/PR conventions vendored from [lispking/git-skills](https://github.com/lispking/git-skills) — self-contained, no external dependency |
+
+**Bot commits follow the git-skills spec**: every code commit the pipeline makes is a
+one-topic Conventional Commit with a mandatory multi-paragraph body, produced by the
+agent and finalized by the orchestrator (quality-checked, fallback template when the
+agent's message is vague or single-line, and all `Co-Authored-By`/AI signatures stripped
+before `git commit`).
 
 Install by copying the folder into your agent's skills directory (e.g. `~/.claude/skills/`, `~/.config/mimocode/skills/`, or the project's `.claude/skills/`), then say things like "把这个仓库接入 gitbot" or "用 gitbot 审核这个设计".
 

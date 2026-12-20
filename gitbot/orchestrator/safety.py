@@ -35,6 +35,25 @@ def redact_secrets(text: str) -> str:
     return out
 
 
+# git-skills 绝对规则：任何签名/署名行必须在提交前主动清除
+_SIGNATURE_LINES = re.compile(
+    r"(?im)^\s*(co-authored-by:|generated (with|by)|ai-authored|written by (claude|an ai)|created (by|with) (an? )?(ai|claude)|🤖).*$"
+)
+
+
+def clean_commit_message(text: str) -> str:
+    """按 git-skills 规范清洗提交信息：去签名、去尾部署名块、压缩空行。"""
+    lines = []
+    for line in (text or "").splitlines():
+        if _SIGNATURE_LINES.match(line):
+            continue
+        lines.append(line)
+    out = "\n".join(lines).strip()
+    while "\n\n\n" in out:
+        out = out.replace("\n\n\n", "\n\n")
+    return out
+
+
 def untrusted(text: str) -> str:
     """把用户可控文本包装为「数据而非指令」的块，并擦除疑似密钥。"""
     body = redact_secrets(text or "")

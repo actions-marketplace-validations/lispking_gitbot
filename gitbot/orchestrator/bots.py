@@ -10,7 +10,7 @@ from typing import Any
 from .agent_loop import run_builtin_agent, run_codex_agent, run_external_cli
 from .config import AGENTS_MD, DOCS_DIR, Settings
 from .llm import LLM, box, read_template
-from .safety import redact_secrets, untrusted
+from .safety import clean_commit_message, redact_secrets, untrusted
 
 # 上下文优先级：核心产出 > 当前任务 > 历史痕迹
 _PRIO = {
@@ -306,6 +306,10 @@ def developer_bot(llm: LLM, settings: Settings, issue: dict[str, Any], state: An
         f"2. 按设计文档实现代码与必要测试；\n"
         f"3. 运行测试确认通过（命令见项目约定）；\n"
         f"4. 结束时给出总结：改动文件列表、关键决策、测试结果、遗留事项。\n"
+        f"5. 在输出末尾用 ```commit-message 代码块给出本次改动的 git 提交信息（git-skills 规范）：\n"
+        f"   Conventional Commits 英文；subject ≤50 字符、祈使句；非平凡改动 body ≥2 段\n"
+        f"   （第一段：改了什么/为什么；第二段：实现取舍/影响），末尾 `Relates to #{issue['number']}`；\n"
+        f"   严禁 Co-Authored-By 或任何 AI 署名。\n"
         f"不要创建或修改 gitbot/ 目录下的任何文件。"
     )
     if fix_ctx:
@@ -329,6 +333,40 @@ def parse_verdict(text: str) -> bool:
     return False
 
 
+# ---------- 提交信息（git-skills 规范） ----------
+
+_COMMIT_SUBJECT = re.compile(
+    r"^(feat|fix|docs|style|refactor|test|chore|perf|ci|revert)(\([A-Za-z0-9_\-/]+\))?!?: .{1,72}$"
+)
+
+
+def parse_commit_message(result: str) -> str | None:
+    """从 agent 输出提取提交信息：```commit-message 代码块优先，其次 COMMIT MESSAGE: 标记。"""
+    for m in re.finditer(r"```(?:commit-message|commit_msg|commit)\s*\n(.*?)```", result, re.DOTALL | re.I):
+        cand = m.group(1).strip()
+        if cand:
+            return cand
+    m = re.search(r"(?is)^\s*COMMIT MESSAGE:\s*\n(.+)$", result)
+    return m.group(1).strip() if m else None
+
+
+def finalize_commit_message(parsed: str | None, kind: str, issue_num: int, summary: str) -> str:
+    """按 git-skills 规范定稿：校验 agent 提交信息质量，不合格回退规范模板，终稿强制去签名。"""
+    msg = (parsed or "").strip()
+    first = msg.splitlines()[0] if msg else ""
+    paragraphs = [p for p in msg.split("\n\n") if p.strip()] if msg else []
+    if not (_COMMIT_SUBJECT.match(first) and len(paragraphs) >= 2):
+        brief = re.sub(r"\s+", " ", (summary or ""))[:300]
+        msg = (
+            f"{kind}: deliver approved design for issue #{issue_num}\n\n"
+            f"Implement the requirements of issue #{issue_num} as specified in the approved design, "
+            f"keeping lint and tests green before the change can advance.\n\n"
+            f"Agent summary: {brief}\n\n"
+            f"Relates to #{issue_num}"
+        )
+    return clean_commit_message(msg)
+
+
 def tester_bot(llm: LLM, settings: Settings, issue: dict[str, Any], state: Any) -> tuple[str, bool]:
     agents_md = read_agents_md()
     task = (
@@ -339,6 +377,8 @@ def tester_bot(llm: LLM, settings: Settings, issue: dict[str, Any], state: Any) 
         f"2. 执行项目约定中的测试/构建命令，独立验证，不轻信开发总结；\n"
         f"3. 产出验收报告，逐条对照需求验收标准，明确通过/不通过与证据；\n"
         f"4. 最后一行单独输出 'VERDICT: PASS' 或 'VERDICT: FAIL'。\n"
+        f"5. 在 VERDICT 行之前，用 ```commit-message 代码块给出测试资产的提交信息\n"
+        f"   （Conventional Commits 英文，type 用 test，body ≥2 段，`Relates to #{issue['number']}`，禁署名）。\n"
         f"不要创建或修改 gitbot/ 目录下的任何文件。"
     )
     result = _run_agent_phase(settings, llm, "tester", task)

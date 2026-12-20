@@ -10,7 +10,7 @@ from typing import Any
 
 import requests
 
-from .safety import redact_secrets
+from .safety import clean_commit_message, redact_secrets
 
 API = "https://api.github.com"
 RETRY_STATUS = {429, 500, 502, 503, 504}
@@ -187,7 +187,12 @@ class Github:
             self._git("add", "-A", "--", ".", ":(exclude).gitbot-deps")
         if self._git("diff", "--cached", "--quiet", check=False).returncode == 0:
             return False
-        self._git("commit", "-m", message)
+        # git-skills 规范：多段 body 走 -F 提交；署名/签名强制清除
+        msg = clean_commit_message(message)
+        msg_dir = tempfile.mkdtemp(prefix="gitbot-msg-")
+        msg_file = Path(msg_dir) / "COMMIT_EDITMSG"
+        msg_file.write_text(msg + "\n", encoding="utf-8")
+        self._git("commit", "-F", str(msg_file))
         ref = branch or self.branch
         self._git("push", "origin", f"HEAD:{ref}")
         return True
