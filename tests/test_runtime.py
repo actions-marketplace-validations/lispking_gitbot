@@ -127,7 +127,7 @@ def test_action_snapshot_push_uses_declared_branch():
     d = yaml.safe_load((Path(__file__).resolve().parents[1] / "action.yml").read_text())
     step = next(s for s in d["runs"]["steps"] if "Snapshot" in s.get("name", ""))
     run = step["run"]
-    assert 'git push origin "HEAD:$GITBOT_BASE_BRANCH"' in run
+    assert 'git push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH"' in run
     assert "$BRANCH" not in run.replace("$GITBOT_BASE_BRANCH", ""), "存在未定义的 $BRANCH 引用"
 
 
@@ -138,8 +138,9 @@ def test_snapshot_steps_use_worktree_salvage():
     root = Path(__file__).resolve().parents[1]
     wf = yaml.safe_load((root / ".github" / "workflows" / "gitbot.yml").read_text())
     step = next(s for s in wf["jobs"]["orchestrate"]["steps"] if "Snapshot" in s.get("name", "") or "快照" in s.get("name", "") or "兜底保存" in s.get("name", ""))
-    assert "worktree add" in step["run"], "快照须用 worktree 抢救"
-    assert 'exit 1' not in step["run"] or "worktree" in step["run"]
+    assert "worktree add --detach" in step["run"], "快照须用 --detach worktree（避开已检出分支限制）"
+    assert "git fetch origin" in step["run"], "push 前需 fetch 保证快进"
+    assert "exit 1" not in step["run"], "快照不得因分支不符直接放弃"
 
     act = yaml.safe_load((root / "action.yml").read_text())
     astep = next(s for s in act["runs"]["steps"] if "Snapshot" in s.get("name", "") or "快照" in s.get("name", ""))
@@ -155,3 +156,22 @@ def test_workflows_declare_ci_read_permissions():
         d = yaml.safe_load((root / f).read_text())
         perms = d.get("permissions", {})
         assert perms.get("checks") == "read" and perms.get("statuses") == "read", f
+
+
+def test_state_survives_corrupt_json(monkeypatch, tmp_path):
+    from gitbot.orchestrator import state as sm
+
+    sp = tmp_path / "state.json"
+    monkeypatch.setattr(sm, "STATE_PATH", sp)
+    sp.write_text('{"phase": "ana')  # 半截 JSON（硬杀产物）
+    st = sm.load_state()
+    assert st.phase.value == "waiting_issue"
+    assert not sp.exists(), "坏文件应被移开留证"
+    assert list(tmp_path.glob("state.json.corrupt-*")), "应留证备份"
+
+
+def test_verdict_not_pass_is_fail():
+    from gitbot.orchestrator import bots
+
+    assert bots.parse_verdict("评估\nVERDICT: NOT PASS") is False
+    assert bots.parse_verdict("评估\nVERDICT: PASS") is True

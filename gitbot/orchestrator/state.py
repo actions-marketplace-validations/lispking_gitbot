@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
@@ -93,7 +95,16 @@ def _now() -> str:
 def load_state() -> BotState:
     if not STATE_PATH.exists():
         return BotState()
-    data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        # 硬杀可能留下半截文件：移开留证并安全重建，避免死循环
+        backup = STATE_PATH.with_name(f"state.json.corrupt-{int(time.time())}")
+        try:
+            STATE_PATH.replace(backup)
+        except OSError:
+            pass
+        return BotState()
     phase = Phase(data.get("phase", Phase.WAITING_ISSUE.value))
     return BotState(
         phase=phase,
@@ -122,7 +133,9 @@ def save_state(state: BotState) -> None:
     data = asdict(state)
     data["phase"] = state.phase.value
     data["saved_at"] = _now()
-    STATE_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = STATE_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, STATE_PATH)  # 原子替换，硬杀不留半截 JSON
 
 
 def reset_for_new_issue(state: BotState, issue_number: int, issue_title: str) -> None:

@@ -55,6 +55,7 @@ class Machine:
                 if self._dispatch_commands(state) == "handled":
                     done += 1
                     self._account(state)
+                    save_state(state)  # handled 也落盘：命令改写的状态立即持久化
                     continue
                 if state.phase is Phase.BRAINSTORM:
                     self._brainstorm(state)
@@ -336,7 +337,7 @@ class Machine:
                 if re.search(rf"parent: #{state.issue_number}\b", s.get("body") or "")
             ]
             nums = [f"#{s['number']}" for s in linked]
-            for s in subtasks[len(linked):8]:
+            for s in subtasks[len(linked):20]:
                 if not isinstance(s, dict):
                     continue
                 num = self.gh.create_issue(
@@ -750,9 +751,9 @@ class Machine:
 
     def _consume(self, state: BotState, issue_num: int, cid: int) -> None:
         key = f"{issue_num}:{cid}"
-        state.consumed_comments.append(key)
-        if len(state.consumed_comments) > 500:
-            del state.consumed_comments[:-500]
+        if key not in state.consumed_comments:
+            # 不做头部裁剪：裁掉旧 key 会让历史命令被重放误执行
+            state.consumed_comments.append(key)
         save_state(state)  # 立即落盘，硬杀后不重放已执行指令
 
     def _status_report(self, state: BotState, issue: dict[str, Any] | None = None) -> str:
@@ -821,9 +822,9 @@ class Machine:
                 if state.phase is Phase.REVIEW:
                     state.artifacts.pop("review_status", None)
                     self.gh.comment(num, "✅ 人工批准，进入**开发实施**。")
-                    self._consume(state, num, cid)
                     state.note(Phase.REVIEW, "人工 approve")
-                    state.phase = Phase.IMPLEMENT
+                    state.phase = Phase.IMPLEMENT  # 先改阶段再消费，崩溃窗口不留旧阶段
+                    self._consume(state, num, cid)
                     return "handled"
                 self.gh.comment(num, "ℹ️ `/gitbot approve` 仅在评审/计划门阶段有效（`/gitbot status` 查看当前阶段）。")
                 self._consume(state, num, cid)

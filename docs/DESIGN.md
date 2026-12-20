@@ -170,7 +170,7 @@ stateDiagram-v2
 
 ### 5.3 权限边界
 
-workflow 申明 `contents: write` + `issues: write` + `pull-requests: write`（GITHUB_TOKEN 默认可读）。API Key 只存在于 Actions Secrets，通过环境变量注入，不落盘到仓库。
+workflow 申明 `contents: write` + `issues: write` + `pull-requests: write`，外加只读 `checks`/`statuses`（PR 自愈与合并门读 CI 状态）——显式 permissions 块中未列的 scope 均为 none。API Key 只存在于 Actions Secrets，通过环境变量注入，不落盘到仓库。
 
 ## 6. 安全与风控
 

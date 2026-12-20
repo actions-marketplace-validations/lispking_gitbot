@@ -338,9 +338,10 @@ def developer_bot(llm: LLM, settings: Settings, issue: dict[str, Any], state: An
 def parse_verdict(text: str) -> bool:
     """从报告末尾解析 VERDICT 行；找不到按 FAIL 处理（宁严勿松）。"""
     for line in reversed(text.strip().splitlines()):
-        s = line.strip().upper()
-        if s.startswith("VERDICT:"):
-            return "PASS" in s and "FAIL" not in s
+        s = line.strip()
+        if s.upper().startswith("VERDICT:"):
+            m = re.match(r"VERDICT:\s*(PASS|FAIL)\b", s, re.IGNORECASE)
+            return bool(m and m.group(1).upper() == "PASS")
     return False
 
 

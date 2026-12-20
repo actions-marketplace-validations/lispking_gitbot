@@ -36,9 +36,10 @@ concurrency: {group: gitbot, cancel-in-progress: false}
 jobs:
   gitbot:
     if: >-
-      github.event_name != 'issues' ||
-      contains(join(github.event.issue.labels.*.name, ','), 'gitbot') ||
-      github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot')
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && contains(join(github.event.issue.labels.*.name, ','), 'gitbot')) ||
+      (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:

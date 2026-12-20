@@ -1,0 +1,100 @@
+{
+  "phase": "design",
+  "issue_number": 100,
+  "issue_title": "💡 不该出现",
+  "artifacts": {
+    "requirements_path": "gitbot/docs/issue-100/01-requirements.md",
+    "requirements_summary": "verdict: approve\nok"
+  },
+  "review_round": 0,
+  "review_log": [],
+  "review_findings": [],
+  "redteam_metrics": {},
+  "implement_progress": "",
+  "fix_attempts": 0,
+  "idle_runs": 0,
+  "consumed_comments": [],
+  "cost_tokens_in": 0,
+  "cost_tokens_out": 0,
+  "cost_usd": 0.0,
+  "heal_attempts": {
+    "34": 1
+  },
+  "checkpoints": {
+    "34": {
+      "phase": "fix",
+      "artifacts": {
+        "is_bug": false,
+        "is_subtask": false,
+        "release_checklist": "verdict: approve\nok",
+        "fix_context": "PR #9 CI 失败：ci/test\n请修复实现使 CI 通过。"
+      },
+      "review_round": 0,
+      "review_findings": [],
+      "review_log": [],
+      "redteam_metrics": {
+        "attempted": 1,
+        "escaped": 0,
+        "escape_rate": 0.0
+      }
+    }
+  },
+  "history": [
+    {
+      "at": "2026-12-20T06:44:12Z",
+      "phase": "Phase.ANALYZE",
+      "message": "开始处理 issue #34: f"
+    },
+    {
+      "at": "2026-12-20T06:44:12Z",
+      "phase": "Phase.FIX",
+      "message": "PR 自愈触发: ['ci/test']"
+    },
+    {
+      "at": "2026-12-20T06:44:12Z",
+      "phase": "Phase.FIX",
+      "message": "第 1 轮修复完成"
+    },
+    {
+      "at": "2026-12-20T06:44:12Z",
+      "phase": "Phase.TEST",
+      "message": "测试 通过"
+    },
+    {
+      "at": "2026-12-20T06:44:12Z",
+      "phase": "Phase.OPS",
+      "message": "发布清单就绪"
+    },
+    {
+      "at": "2026-12-20T06:44:12Z",
+      "phase": "Phase.FIX",
+      "message": "移交人工：连续自动修复 1 轮仍未收敛"
+    },
+    {
+      "at": "2026-12-20T06:44:12Z",
+      "phase": "Phase.DONE",
+      "message": "回到等待新 issue"
+    },
+    {
+      "at": "2026-12-20T06:44:12Z",
+      "phase": "Phase.BRAINSTORM",
+      "message": "空闲触发脑洞讨论"
+    },
+    {
+      "at": "2026-12-20T06:44:12Z",
+      "phase": "Phase.BRAINSTORM",
+      "message": "脑洞产出: #100 不该出现"
+    },
+    {
+      "at": "2026-12-20T06:44:12Z",
+      "phase": "Phase.ANALYZE",
+      "message": "开始处理 issue #100: 💡 不该出现"
+    },
+    {
+      "at": "2026-12-20T06:44:12Z",
+      "phase": "Phase.ANALYZE",
+      "message": "需求分析完成"
+    }
+  ],
+  "saved_at": "2026-12-20T06:44:12Z"
+}

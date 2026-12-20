@@ -152,6 +152,8 @@ GitBot 以**工作流依赖**的方式被消费：你的仓库只保留一个 wo
     model: ${{ secrets.GITBOT_MODEL }}
 ```
 
+（仅为步骤片段——含 `permissions`（含 `checks`/`statuses` 只读）与事件过滤的完整 workflow 见 [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml)。）
+
 **B. Reusable workflow** —— 最短；调度逻辑在依赖仓库里维护：
 
 ```yaml
@@ -459,7 +461,7 @@ README.md / README.zh-CN.md    # 本文档（英 / 中）
 
 **最小权限**
 
-Workflow 仅申请 `contents: write`、`issues: write`、`pull-requests: write`——满足提交状态/文档、issue 评论、创建 PR 的最小需要。
+Workflow 仅申请 `contents: write`、`issues: write`、`pull-requests: write`，外加只读的 `checks`/`statuses`（PR 自愈与合并门需读 CI 状态）——满足提交状态/文档、issue 评论、创建 PR 与 CI 校验的最小需要。
 
 ---
 

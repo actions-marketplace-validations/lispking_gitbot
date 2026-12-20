@@ -615,23 +615,22 @@ def test_heal_preserves_fast_track_and_linked_bugs(machine_factory, fake_gh, set
     assert st.artifacts.get("linked_bug_issues") == [105]
 
 
-def test_heal_park_does_not_trigger_brainstorm(machine_factory, fake_gh, settings):
-    """自愈超限 park 后不得被当空闲触发脑洞。"""
+def test_heal_park_preserves_done_in_same_run(machine_factory, fake_gh, settings, fake_llm):
+    """自愈超限 park 的当轮不得被同轮空闲逻辑覆写为 BRAINSTORM（丢失挂起状态）。"""
     settings.raw["policy"] = {"autonomy": "full", "pr_self_heal": True, "max_fix_cycles": 1}
-    settings.raw.setdefault("workflow", {})["brainstorm_every_n_runs"] = 1
+    settings.raw.setdefault("workflow", {})["brainstorm_every_n_runs"] = 1  # 任何空闲都会触发脑洞
+    fake_llm.chat_json = lambda *a, **k: {"ideas": [{"title": "不该出现", "issue_body": "x"}]}
     fake_gh.issues[34] = {"number": 34, "title": "f", "body": "y", "state": "closed",
                           "labels": [{"name": "gitbot:target"}]}
     fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-34", "sha": "abc"}}]
     fake_gh.ci_failures = ["ci/test"]
-    m = machine_factory()
+    m = machine_factory(llm=fake_llm)
     st = BotState()
-    for _ in range(4):
-        st.heal_attempts["34"] = 0 if st.phase is Phase.WAITING_ISSUE and st.issue_number is None else st.heal_attempts.get("34", 0)
-        m._pr_self_heal(st) if st.phase is not Phase.DONE else None
-        if st.phase is Phase.DONE:
-            m.finish(st)
-    # 全程不应出现脑洞建 issue
-    assert not any("gitbot:idea" in c[2] for c in fake_gh.created), "park 后误触发脑洞"
+    st.heal_attempts["34"] = 1  # 下一轮自愈即超限
+    created_before = len(fake_gh.created)
+    m.run(st, steps=1)          # _waiting → 自愈超限 park
+    assert st.phase is Phase.DONE, f"park 当轮状态被改写: {st.phase}"
+    assert len(fake_gh.created) == created_before, "park 当轮不得开 idea"
     assert "gitbot:needs-human" in fake_gh.labels_added.get(34, [])
 
 

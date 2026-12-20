@@ -152,6 +152,8 @@ GitBot is consumed as a **workflow dependency**: your repo keeps one workflow fi
     model: ${{ secrets.GITBOT_MODEL }}
 ```
 
+(Steps fragment only — the full workflow with `permissions` (incl. `checks`/`statuses` read) and event filters lives in [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml).)
+
 **B. Reusable workflow** — shortest; the schedule lives in the dependency repo:
 
 ```yaml
@@ -463,7 +465,7 @@ README.md / README.zh-CN.md    # This documentation (EN / 中文)
 
 **Minimal permissions**
 
-The workflow requests `contents: write`, `issues: write`, `pull-requests: write` only — the minimum needed to commit docs/state, comment on issues, and open PRs.
+The workflow requests `contents: write`, `issues: write`, `pull-requests: write` plus read-only `checks` and `statuses` (the PR self-heal and merge gates read CI state) — the minimum needed to commit docs/state, comment on issues, open PRs, and verify CI.
 
 ---
 
