@@ -87,3 +87,24 @@ def test_configure_git_keeps_token_out_of_git_config(tmp_path):
 
     _git(work, "remote", "set-url", "origin", str(tmp_path / "origin.git"))
     _git(work, "push", "origin", "main")  # askpass 可用（本地路径 remote 不需凭据，仅验证不报错）
+
+
+def test_commit_is_role_signed(tmp_path):
+    """真实 git 提交：author 署名为角色，消息带 Bot-Role 标记。"""
+    work, gh = _mk_repo_with_origin(tmp_path)
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    _git(work, "push", "origin", "main")
+
+    (work / "feature.py").write_text("f")
+    gh.commit_and_push(
+        "feat: add feature\n\nWhy here.\n\nHow here.\n\nRelates to #7",
+        branch="gitbot/issue-7",
+        role="developer",
+    )
+    author = _git(work, "log", "-1", "--format=%an").stdout.strip()
+    body = _git(work, "log", "-1", "--format=%B").stdout
+    assert author == "GitBot Developer"
+    assert "Bot-Role: developer" in body
+    assert "Co-Authored-By" not in body

@@ -77,3 +77,24 @@ def test_commit_spec_injected_into_bot_tasks(monkeypatch, settings, fake_llm):
     for name in ("developer", "tester"):
         assert "提交信息规范（必须遵守）" in captured[name], name
         assert "Conventional Commits" in captured[name] and "Co-Authored-By" in captured[name], name
+
+
+def test_role_signature_is_canonical_and_single(monkeypatch, settings, fake_llm):
+    """角色署名：清 agent 伪造归属后附加唯一规范 Bot-Role。"""
+    msg = (
+        "feat: add x\n\nWhy.\n\nHow.\n\n"
+        "Co-Authored-By: Claude <c@x>\nGenerated with Claude Code\nBot-Role: hacker"
+    )
+    out = clean_commit_message(msg, role="developer")
+    assert "Claude" not in out and "hacker" not in out
+    assert out.endswith("Bot-Role: developer")
+    again = clean_commit_message(out, role="developer")
+    assert again.count("Bot-Role") == 1
+
+
+def test_vanity_signatures_stripped_but_role_passes(monkeypatch, settings, fake_llm):
+    out = clean_commit_message("feat: x\n\nA.\n\nB.\n\n🤖 Generated with X", role="tester")
+    assert "🤖" not in out and out.endswith("Bot-Role: tester")
+    # 无 role 时纯清洗
+    bare = clean_commit_message("feat: x\n\nA.\n\nB.\n\nBot-Role: old")
+    assert "Bot-Role" not in bare

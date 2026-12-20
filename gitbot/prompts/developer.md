@@ -27,7 +27,8 @@
 
 - Conventional Commits，英文；subject ≤50 字符、祈使句、无句号
 - 非平凡改动 body **至少 2 段**（WHY/HOW），段间空行；一事一提交
-- 末尾 `Relates to #<issue号>`；**严禁** `Co-Authored-By:`、`Generated with/by` 等任何署名
+- 末尾 `Relates to #<issue号>`；**不要自署名**（`Co-Authored-By:`、`Generated with/by` 等会被清除）——
+  提交归属由编排器以你的角色署名（author `GitBot Developer` + `Bot-Role: developer`）
 
 ## 质量标准
 

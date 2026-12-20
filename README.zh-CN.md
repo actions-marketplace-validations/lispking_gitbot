@@ -207,8 +207,9 @@ jobs:
 
 **bot 的代码提交严格遵守内置提交规范**（[`gitbot/prompts/commit-spec.md`](gitbot/prompts/commit-spec.md)，
 提炼自 [lispking/git-skills](https://github.com/lispking/git-skills)，随任务注入开发/测试 bot）：
-一事一提交的 Conventional Commits、强制多段 body；编排器终稿质检——不合格自动回退规范模板，
-`Co-Authored-By`/AI 署名在 `git commit` 前强制清除。
+一事一提交的 Conventional Commits、强制多段 body；编排器终稿质检——不合格自动回退规范模板。
+每个提交都**按角色署名**：author 为执行角色（`GitBot Developer` / `GitBot Tester` / `GitBot Orchestrator`）
+并带 `Bot-Role` 标记；agent 自署名与 AI 虚荣签名在 `git commit` 前强制清除。
 
 安装方式：把对应目录拷进 agent 的 skills 目录（如 `~/.claude/skills/`、`~/.config/mimocode/skills/` 或项目的 `.claude/skills/`），然后直接说「把这个仓库接入 gitbot」「用 gitbot 审核这个设计」。
 

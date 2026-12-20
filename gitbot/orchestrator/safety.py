@@ -35,22 +35,31 @@ def redact_secrets(text: str) -> str:
     return out
 
 
-# git-skills 绝对规则：任何签名/署名行必须在提交前主动清除
-_SIGNATURE_LINES = re.compile(
-    r"(?im)^\s*(co-authored-by:|generated (with|by)|ai-authored|written by (claude|an ai)|created (by|with) (an? )?(ai|claude)|🤖).*$"
+# 禁止的是 AI 虚荣署名与 agent 伪造归属；角色归属由编排器以 author 署名 + Bot-Role 标注
+_VANITY_SIGNATURE = re.compile(
+    r"(?im)^\s*(generated (with|by)|ai-authored|written by (claude|an ai)|created (by|with) (an? )?(ai|claude)|🤖).*$"
 )
+_ATTRIBUTION_LINES = re.compile(r"(?im)^\s*(co-authored-by:|bot-role:).*$")
+
+ROLE_AUTHORS = {
+    "developer": "GitBot Developer <gitbot+developer@users.noreply.github.com>",
+    "tester": "GitBot Tester <gitbot+tester@users.noreply.github.com>",
+    "orchestrator": "GitBot Orchestrator <gitbot@users.noreply.github.com>",
+}
 
 
-def clean_commit_message(text: str) -> str:
-    """按 git-skills 规范清洗提交信息：去签名、去尾部署名块、压缩空行。"""
-    lines = []
-    for line in (text or "").splitlines():
-        if _SIGNATURE_LINES.match(line):
-            continue
-        lines.append(line)
+def clean_commit_message(text: str, role: str | None = None) -> str:
+    """清洗提交信息：去掉 AI 虚荣署名与 agent 伪造归属，按角色附加规范署名（Bot-Role）。"""
+    lines = [
+        line
+        for line in (text or "").splitlines()
+        if not _VANITY_SIGNATURE.match(line) and not _ATTRIBUTION_LINES.match(line)
+    ]
     out = "\n".join(lines).strip()
     while "\n\n\n" in out:
         out = out.replace("\n\n\n", "\n\n")
+    if role:
+        out = f"{out}\n\nBot-Role: {role}"
     return out
 
 

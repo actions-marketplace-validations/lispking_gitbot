@@ -228,6 +228,6 @@ workflow 申明 `contents: write` + `issues: write` + `pull-requests: write`（G
 | 项目约定文件 `AGENTS.md` | Codex / Jules 惯例 | 根目录 `AGENTS.md`，分析/开发/测试 bot 共同引用 |
 | 供应链防护（Codex 钉版本） | GPT-Pilot 投毒事件教训 | workflow `vars.CODEX_VERSION` → npm 钉版本 |
 | 开发提交硬门禁（lint+test 复检） | 「自测+规范才提交」的工程底线；独立验证优于自觉 | `machine._run_quality_gates`，失败留 WIP 于功能分支并转修复，不进测试/合并 |
-| 提交信息规范（bot 注入执行） | lispking/git-skills 的 Conventional Commits 专家级规范 | `gitbot/prompts/commit-spec.md` 注入开发/测试任务，`bots.finalize_commit_message` 质检+回退，`safety.clean_commit_message` 去署名，`git commit -F` 落多段 body |
+| 提交信息规范（bot 注入执行） | lispking/git-skills 的 Conventional Commits 专家级规范 | `gitbot/prompts/commit-spec.md` 注入开发/测试任务，`bots.finalize_commit_message` 质检+回退，`clean_commit_message` 清伪造署名并附 `Bot-Role`，`git commit --author` 角色署名 |
 
 **刻意不学的**：多轮辩论（MAD 消融实验显示不稳定优于采样集成，[arXiv:2311.17371](https://arxiv.org/abs/2311.17371)）——本项目多角色的价值在可问责决策记录与跨视角否决，而非辩论轮数；MAST 的失败模式研究（[arXiv:2503.13657](https://arxiv.org/abs/2503.13657)）同样指向「验证缺失」是主要失败源，故优先投资证据化验证而非更多评审角色。

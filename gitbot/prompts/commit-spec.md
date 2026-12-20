@@ -37,7 +37,8 @@
 - 非平凡改动 body **至少 2 段**，段间空行：一段讲 WHAT/WHY，一段讲 HOW 的关键取舍/影响
 - **一次提交只讲一件事**；无关改动必须拆开
 - footer 引用 issue：`Relates to #N`（有修复关系用 `Fixes #N`）
-- **绝对禁止**任何署名：`Co-Authored-By:`、`Generated with/by`、`AI-authored`、🤖 开头行——出现即违规
+- **禁止 agent 自署名**：不得自己写 `Co-Authored-By:`、`Generated with/by`、`AI-authored`、🤖 等归属行——写了会被清除
+- **角色归属由编排器统一署名**：提交的 author 署名为对应角色（如 `GitBot Developer`），并带 `Bot-Role: developer|tester|orchestrator` 标记；不要自己编造
 - 禁止单句提交、禁止 "fix bug" / "update code" 式含糊信息
 
 ## 良好示例

@@ -43,6 +43,7 @@ def main() -> None:
             gh.commit_and_push(
                 "chore: gitbot state update [gitbot]",
                 paths=["gitbot/state", "gitbot/docs"],
+                role="orchestrator",
             )
         except Exception as exc:  # noqa: BLE001
             print(f"[gitbot] state commit 失败: {exc}")

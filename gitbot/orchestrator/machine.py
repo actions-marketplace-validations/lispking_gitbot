@@ -124,7 +124,7 @@ class Machine:
         """把状态与过程文档提交到基线分支；只暂存 gitbot/ 产物，避免 WIP 混入。"""
         self.gh.configure_git()
         self.gh.checkout_base()
-        self.gh.commit_and_push(message, paths=["gitbot/state", "gitbot/docs"])
+        self.gh.commit_and_push(message, paths=["gitbot/state", "gitbot/docs"], role="orchestrator")
 
     def _pick_issue(self, state: BotState) -> dict[str, Any] | None:
         """选中下一个待处理 issue：目标标签优先，其次 bug；跳过完成/待人工/父任务跟踪。"""
@@ -377,7 +377,7 @@ class Machine:
         if not self._gate_or_route_to_fix(state, issue, branch, "实施"):
             return
         commit_msg = bots.finalize_commit_message(bots.parse_commit_message(result), "feat", issue["number"], result)
-        self.gh.commit_and_push(commit_msg, branch)
+        self.gh.commit_and_push(commit_msg, branch, role="developer")
         self.gh.checkout_base()
         _write_doc(issue["number"], "04-implementation.md", result)
         self._sync_base(f"docs: implementation notes for #{issue['number']} [gitbot]")
@@ -409,7 +409,7 @@ class Machine:
 
         report, passed = bots.tester_bot(self.llm, self.settings, issue, state)
         commit_msg = bots.finalize_commit_message(bots.parse_commit_message(report), "test", issue["number"], report)
-        self.gh.commit_and_push(commit_msg, branch)
+        self.gh.commit_and_push(commit_msg, branch, role="tester")
         self.gh.checkout_base()
         _write_doc(issue["number"], "05-test-report.md", report)
         self._sync_base(f"docs: test report for #{issue['number']} [gitbot]")
@@ -504,7 +504,7 @@ class Machine:
         if not self._gate_or_route_to_fix(state, issue, branch, f"修复第 {state.fix_attempts} 轮"):
             return
         commit_msg = bots.finalize_commit_message(bots.parse_commit_message(result), "fix", issue["number"], result)
-        self.gh.commit_and_push(commit_msg, branch)
+        self.gh.commit_and_push(commit_msg, branch, role="developer")
         self.gh.checkout_base()
         _write_doc(issue["number"], "04-implementation.md", result)
         self._sync_base(f"docs: fix notes for #{issue['number']} [gitbot]")
@@ -553,7 +553,7 @@ class Machine:
         if ok:
             return True
         if bool(self.settings.get("quality.commit_wip_on_failure", True)):
-            self.gh.commit_and_push(f"wip: quality gate failed for #{issue['number']} [gitbot]", branch)
+            self.gh.commit_and_push(f"wip: quality gate failed for #{issue['number']} [gitbot]", branch, role="developer")
         self.gh.checkout_base()
         self.gh.comment(
             issue["number"],

@@ -10,7 +10,7 @@ from typing import Any
 
 import requests
 
-from .safety import clean_commit_message, redact_secrets
+from .safety import ROLE_AUTHORS, clean_commit_message, redact_secrets
 
 API = "https://api.github.com"
 RETRY_STATUS = {429, 500, 502, 503, 504}
@@ -175,8 +175,18 @@ class Github:
         os.environ["GIT_ASKPASS"] = str(ask)
         os.environ["GIT_TERMINAL_PROMPT"] = "0"
 
-    def commit_and_push(self, message: str, branch: str | None = None, paths: list[str] | None = None) -> bool:
-        """提交并推送。paths 指定时只暂存这些路径（防止崩溃时 WIP 混入基线）。"""
+    def commit_and_push(
+        self,
+        message: str,
+        branch: str | None = None,
+        paths: list[str] | None = None,
+        role: str | None = None,
+    ) -> bool:
+        """提交并推送。paths 指定时只暂存这些路径（防止崩溃时 WIP 混入基线）。
+
+        role 指定时提交以对应 bot 角色署名（author 署名 + Bot-Role 标记）；
+        伪造署名/虚荣签名由 clean_commit_message 清除。
+        """
         if paths:
             base = os.environ.get("GITHUB_WORKSPACE", ".")
             existing = [p for p in paths if os.path.exists(os.path.join(base, p))]
@@ -187,12 +197,15 @@ class Github:
             self._git("add", "-A", "--", ".", ":(exclude).gitbot-deps")
         if self._git("diff", "--cached", "--quiet", check=False).returncode == 0:
             return False
-        # git-skills 规范：多段 body 走 -F 提交；署名/签名强制清除
-        msg = clean_commit_message(message)
+        # git-skills 规范：多段 body 走 -F 提交；角色署名经 --author + Bot-Role 落实
+        msg = clean_commit_message(message, role=role)
         msg_dir = tempfile.mkdtemp(prefix="gitbot-msg-")
         msg_file = Path(msg_dir) / "COMMIT_EDITMSG"
         msg_file.write_text(msg + "\n", encoding="utf-8")
-        self._git("commit", "-F", str(msg_file))
+        cmd = ["commit", "-F", str(msg_file)]
+        if role:
+            cmd += ["--author", ROLE_AUTHORS.get(role, ROLE_AUTHORS["orchestrator"])]
+        self._git(*cmd)
         ref = branch or self.branch
         self._git("push", "origin", f"HEAD:{ref}")
         return True

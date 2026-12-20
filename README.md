@@ -209,7 +209,9 @@ Two skills ship in [`skills/`](skills/) so anyone with a skill-capable agent (Mi
 distilled from [lispking/git-skills](https://github.com/lispking/git-skills) and injected into every
 developer/tester task): one-topic Conventional Commits with a mandatory multi-paragraph body. The
 orchestrator finalizes each message — quality-checked, fallback template when the agent's message is
-vague or single-line, and all `Co-Authored-By`/AI signatures stripped before `git commit`.
+vague or single-line, then **role-signed**: the commit author is the acting bot (`GitBot Developer` /
+`GitBot Tester` / `GitBot Orchestrator`) with a `Bot-Role` trailer. Agent self-attribution and vanity AI
+signatures are stripped before `git commit`.
 
 Install by copying the folder into your agent's skills directory (e.g. `~/.claude/skills/`, `~/.config/mimocode/skills/`, or the project's `.claude/skills/`), then say things like "把这个仓库接入 gitbot" or "用 gitbot 审核这个设计".
 

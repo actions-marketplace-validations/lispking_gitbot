@@ -56,6 +56,7 @@ class FakeGH:
         self.merged: list[int] = []
         self.merge_result = True
         self.commits: list[str] = []
+        self.commit_roles: list = []
         self._cid = 1000
 
     def list_issues(self, labels=None, state="open"):
@@ -121,8 +122,9 @@ class FakeGH:
     def configure_git(self):
         pass
 
-    def commit_and_push(self, message=None, branch=None, paths=None):
+    def commit_and_push(self, message=None, branch=None, paths=None, role=None):
         self.commits.append(message or "")
+        self.commit_roles.append(role)
         return True
 
     def ensure_branch(self, name):
