@@ -56,6 +56,7 @@ class FakeGH:
         self.ci_failures: list[str] = []
         self.merged: list[int] = []
         self.merge_result = True
+        self.merge_commit_titles: list = []
         self.commit_messages: list[str] = []  # commit_and_push 的消息记录（勿与 list_commits 混用）
         self.commit_roles: list = []
         self._cid = 1000
@@ -125,8 +126,9 @@ class FakeGH:
                 return pr
         return None
 
-    def merge_pr(self, n):
+    def merge_pr(self, n, commit_title=None):
         self.merged.append(n)
+        self.merge_commit_titles.append(commit_title)
         return self.merge_result
 
     def configure_git(self):
@@ -228,6 +230,7 @@ class FakeLLM:
         return {"selected": "A", "rationale": "r", "alternatives": []}
 
     def tool_loop(self, *a, **kw):
+        self.calls += 1  # 开发/测试内置循环也计入，防「零 LLM 消耗」断言失明
         return "完成\nVERDICT: PASS"
 
 

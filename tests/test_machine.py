@@ -975,6 +975,7 @@ def test_triage_skips_labeled_issues_and_is_idempotent(machine_factory, fake_gh,
     st = BotState()
     before_chat, before_json = fake_llm.calls, fake_llm.json_calls
     m.run(st, steps=1)  # 无可接管工作：整轮只该空转
+    m.run(st, steps=1)  # 幂等：再跑一轮同样零消耗
     assert fake_llm.calls == before_chat and fake_llm.json_calls == before_json, (
         "已分诊/已打标的 issue 不得消耗任何 LLM（含 chat_json 分诊调用）"
     )
@@ -1271,3 +1272,148 @@ def test_digest_report_body_contains_period_numbers(machine_factory, fake_gh, se
     body = report["body"]
     assert "| 关闭 issue | 2 |" in body and "| 修复轮次 | 3 |" in body
     assert "150" in body and "$0.50" in body
+
+
+def test_merge_pr_passes_deterministic_commit_title(machine_factory, fake_gh, settings):
+    """squash 主题必须显式定死为 `标题 (#{pr})`，安全网 (#N) 归因才有依据。"""
+    settings.raw["policy"] = {"autonomy": "full", "auto_merge": True, "auto_create_pr": True, "max_fix_cycles": 3}
+    fake_gh.issues[67] = {"number": 67, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-67", "sha": "abc"},
+                    "title": "[gitbot] x (#67)"}]
+    m = machine_factory()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 67, "x")
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(67)) is True
+    assert fake_gh.merge_commit_titles[-1] == "[gitbot] x (#67) (#9)"
+
+
+def test_revert_records_and_falls_back_when_tracking_issue_fails(machine_factory, fake_gh, settings, monkeypatch):
+    """跟踪单开失败：回滚仍记账防重，并降级在源 issue 留言，不静默失联。"""
+    fake_gh.commits = [{"sha": "c1", "message": "[gitbot] x (#5) (#9)"}]
+    fake_gh.ci_state = "failing"
+    fake_gh.ci_failures = ["ci/test"]
+
+    def boom(*a, **k):
+        raise RuntimeError("api down")
+
+    monkeypatch.setattr(fake_gh, "create_issue", boom)
+    m = machine_factory()
+    st = BotState()
+    assert m._safety_net_check(st) is True
+    assert "c1" in st.reverted_merges, "回滚动作完成即记账，防止重放二次 revert"
+    assert fake_gh.reverts == ["c1"]
+    assert any("跟踪单开失败" in c["body"] for c in fake_gh.comments.get(5, []))
+
+    # 幂等：不再回滚、不再开单
+    assert m._safety_net_check(st) is False
+    assert fake_gh.reverts == ["c1"]
+
+
+def test_digest_create_failure_does_not_crash(machine_factory, fake_gh, settings, monkeypatch):
+    """出报 API 失败：不炸断链式续跑，统计保留并入下期。"""
+    from datetime import UTC, datetime, timedelta
+
+    def boom(*a, **k):
+        raise RuntimeError("api down")
+
+    monkeypatch.setattr(fake_gh, "create_issue", boom)
+    m = machine_factory()
+    st = BotState()
+    st.last_digest_at = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st.stats = {"issues_closed": 1}
+    assert m._maybe_post_digest(st) is False
+    assert st.stats == {"issues_closed": 1}, "本期未出报：累计并入下期"
+
+
+def test_sweep_keeps_approve_unconsumed_for_after_resume(machine_factory, fake_gh, settings):
+    """挂起期的 approve 不得被吞：留待断点恢复后由活动指令路径执行。"""
+    fake_gh.issues[96] = {
+        "number": 96, "title": "x", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:needs-human"}],
+    }
+    fake_gh.add_comment(96, "/gitbot approve", cid=555001)
+    m = machine_factory()
+    st = BotState()
+    assert m._sweep_parked_commands(st) is False
+    assert "96:555001" not in st.consumed_comments, "approve 不得被消费丢弃"
+    assert not any("不支持" in c["body"] or "支持" in c["body"] for c in fake_gh.comments.get(96, []))
+
+
+def test_satellite_bug_waits_for_parent_finish(machine_factory, fake_gh, settings):
+    """跟踪卫星单在父任务收尾前不单独进流水线，父任务关闭后才放行。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[130] = {
+        "number": 130, "title": "父", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:needs-human"}],
+    }
+    fake_gh.issues[131] = {
+        "number": 131, "title": "🐞 测试未通过", "body": "来源 #130 测试验收未通过。\n\n报告",
+        "state": "open", "labels": [{"name": "gitbot:bug"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 131, "sat")
+    assert m._pick_issue(st) is None, "父任务未收尾：卫星单不得单独开工"
+
+    fake_gh.issues[130]["state"] = "closed"
+    picked = m._pick_issue(st)
+    assert picked and picked["number"] == 131
+
+
+def test_analyze_all_invalid_subtasks_falls_through_to_design(machine_factory, fake_gh, settings):
+    """子任务全是坏条目（非 dict）：不得打 parent 进死状态，回退正常设计流。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[86] = {"number": 86, "title": "父", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 86, "父")
+    st.phase = Phase.ANALYZE
+    st.artifacts["subtasks"] = ["实现X", "实现Y"]  # LLM 坏输出
+    m.run(st, steps=1)
+    names = [lbl["name"] for lbl in fake_gh.issues[86]["labels"]]
+    assert "gitbot:parent" not in names, "0 个子任务不得打 parent 标（会进死状态）"
+    assert st.phase is Phase.DESIGN
+
+
+def test_redteam_filing_claims_batch_before_creating(machine_factory, fake_gh, settings, fake_llm, monkeypatch):
+    """开单批次先认领：循环中途失败重跑不得整批重复开单。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_llm.diff_review_response = '{"findings": []}'
+    settings.raw["policy"] = {"autonomy": "full", "redteam_auto_file": True, "max_fix_cycles": 3}
+    fake_gh.issues[68] = {"number": 68, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory(llm=fake_llm)
+    st = BotState()
+    reset_for_new_issue(st, 68, "x")
+    st.phase = Phase.REDTEAM
+
+    # 红队报告带 findings（用假 payload 驱动开单路径）
+    monkeypatch.setattr(
+        "gitbot.orchestrator.bots.redteam_bot",
+        lambda *a, **k: ("报告", [{"title": "t1", "severity": "high", "detail": "d", "suggestion": "s"},
+                                 {"title": "t2", "severity": "low", "detail": "d", "suggestion": "s"}]),
+    )
+    calls = {"n": 0}
+    orig_create = fake_gh.create_issue
+
+    def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("api down")
+        return orig_create(*a, **k)
+
+    monkeypatch.setattr(fake_gh, "create_issue", flaky)
+    m._redteam(st)  # 第一单成功、第二单失败
+    assert st.artifacts.get("redteam_filed") is True, "批次认领先于开单"
+    created_before = len(fake_gh.created)
+    monkeypatch.setattr(fake_gh, "create_issue", orig_create)  # API 恢复后重跑
+    m._redteam(st)  # 重跑（模拟下一运行）
+    assert len(fake_gh.created) == created_before, "批次已认领：重跑不得重复开单"
+    assert st.artifacts.get("redteam_filed") is True

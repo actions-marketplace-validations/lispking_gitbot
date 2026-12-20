@@ -146,12 +146,16 @@ class Github:
             text = text[:max_chars] + "\n…（diff 超长已截断）"
         return text
 
-    def merge_pr(self, number: int) -> bool:
+    def merge_pr(self, number: int, commit_title: str | None = None) -> bool:
+        payload: dict[str, Any] = {"merge_method": "squash"}
+        if commit_title:
+            # 显式定死 squash 主题（`PR 标题 (#{pr})`），安全网按倒数第二个 (#N) 归因才可依赖
+            payload["commit_title"] = commit_title
         try:
             data = self._req(
                 "PUT",
                 f"/repos/{self.repo}/pulls/{number}/merge",
-                json={"merge_method": "squash"},
+                json=payload,
             )
         except GithubAPIError as exc:
             # 真实 GitHub 不可合并（冲突/保护规则/校验失败）返回 405/409/422，

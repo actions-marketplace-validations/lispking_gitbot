@@ -182,6 +182,8 @@ class Machine:
                     continue
                 if not self._subtask_ready(issue):
                     continue  # 依赖的兄弟子任务未完成：拓扑序，先做别的
+                if not self._satellite_ready(issue):
+                    continue  # 跟踪卫星单等父任务收尾联动，不单独进流水线
                 return issue
         return None
 
@@ -206,6 +208,20 @@ class Machine:
             if d.get("state", "open") == "open" and self.labels["done"] not in d_labels:
                 return False
         return True
+
+    def _satellite_ready(self, issue: dict[str, Any]) -> bool:
+        """卫星单门：自动开的跟踪 bug（正文带「来源 #N」）在父任务收尾前不单独开工。"""
+        m = re.search(r"来源[:：]?\s*#(\d+)", issue.get("body") or "")
+        if not m:
+            return True
+        try:
+            parent = self.gh.get_issue(int(m.group(1)))
+        except Exception:  # noqa: BLE001 - 父单读不到按消失处理，放行卫星单
+            return True
+        names = {lbl["name"] for lbl in parent.get("labels", [])}
+        parent_open = parent.get("state", "open") == "open" and self.labels["done"] not in names
+        # 父任务仍 open（含挂起）：等联动关单或人工收掉父任务
+        return not parent_open
 
     def _close_finished_parents(self) -> None:
         """子任务全部关闭后自动关闭父任务（大任务分解的收尾）。"""
@@ -391,14 +407,18 @@ class Machine:
             f"| 成本估算 | ${s.get('usd', 0):.2f} |\n\n"
             f"_报表累计自上次清零；下份约在 {int(hours / 24)} 天后（`digest.interval_hours`）。_"
         )
-        # 先记账防重再出报：崩溃宁可丢一期报表，也不得重复发（stats 未清则并入下期）
+        # 先记账防重再出报：崩溃宁可丢一期报表，也不得重复发（未出报的 stats 并入下期）
         state.last_digest_at = stamp
         save_state(state)
-        num = self.gh.create_issue(
-            title=f"📊 GitBot 报表（{stamp[:10]}）",
-            body=body,
-            labels=[self.labels["report"]],
-        )
+        try:
+            num = self.gh.create_issue(
+                title=f"📊 GitBot 报表（{stamp[:10]}）",
+                body=body,
+                labels=[self.labels["report"]],
+            )
+        except Exception:  # noqa: BLE001 - 出报失败不得炸断链式续跑，累计并入下期
+            state.note(Phase.WAITING_ISSUE, "报表发布失败（API），本期并入下期")
+            return False
         state.stats = {}
         save_state(state)
         state.note(Phase.WAITING_ISSUE, f"报表发布 #{num}")
@@ -426,7 +446,7 @@ class Machine:
         except Exception:  # noqa: BLE001
             return False
         reverted = set(state.reverted_merges)
-        budget = int(self.settings.get("policy.revert_lookback", 8) or 8)
+        budget = max(0, int(self.settings.get("policy.revert_lookback", 8) or 0))
         for c in commits:
             if budget <= 0:
                 break
@@ -435,12 +455,13 @@ class Machine:
             # 只回滚我们自己的 PR 合并（标题以 [gitbot] 开头），状态/文档提交绝不回滚
             if not subject.startswith("[gitbot]") or sha in reverted:
                 continue
-            budget -= 1
             try:
-                if self.gh.get_ci_state(sha) != "failing":
-                    continue  # 该合并自身是绿的：红是别人弄的，不背锅
-            except Exception:  # noqa: BLE001, S112 - 单个 sha 读不到则跳过，不误判
+                ci = self.gh.get_ci_state(sha)
+            except Exception:  # noqa: BLE001, S112 - 读不到不消耗名额，跳过不误判
                 continue
+            budget -= 1  # 只有确知终态的候选才占回溯名额，防止不可读 sha 挤掉真凶
+            if ci != "failing":
+                continue  # 该合并自身是绿的：红是别人弄的，不背锅
             # squash 标题形如 [gitbot] {标题} (#{issue}) (#{pr})：倒数第二个才是 issue 号
             nums = re.findall(r"\(#(\d+)\)", subject)
             issue_num = int(nums[-2]) if len(nums) >= 2 else None
@@ -455,6 +476,10 @@ class Machine:
             ok = self.gh.revert_commit(sha)
         except Exception:  # noqa: BLE001
             ok = False
+        # 回滚动作完成（成功或已尝试）即记账：防硬杀后二次 revert 误报
+        state.reverted_merges.append(sha)
+        state.reverted_merges = state.reverted_merges[-50:]
+        save_state(state)
         try:
             failures = self.gh.get_ci_failures(sha)
         except Exception:  # noqa: BLE001 - 失败名单只是佐证
@@ -477,17 +502,19 @@ class Machine:
         try:
             num = self.gh.create_issue(title=title, body=body, labels=[self.labels["bug"]])
         except Exception:  # noqa: BLE001
-            return  # 开单失败不记账：下轮重试回滚+开单，宁可偶发二次 revert 冲突也不静默失联
-        # 动作与跟踪单都落地后才记账：硬杀不得留下「已记账、没回滚、没开单」的幽灵状态
-        state.reverted_merges.append(sha)
-        state.reverted_merges = state.reverted_merges[-50:]
-        save_state(state)
-        if issue_num:
+            # 开单失败降级到源 issue 留言：回滚已记账，绝不重放；跟踪单丢失但不静默
+            num = None
+            if issue_num:
+                try:
+                    self.gh.comment(issue_num, f"🚨 主干 CI 变红，已回滚 `{sha[:7]}`（跟踪单开失败，请人工补录）。")
+                except Exception:  # noqa: BLE001, S110
+                    pass
+        if issue_num and num is not None:
             try:
                 self.gh.comment(issue_num, f"🚨 合并后主干 CI 变红，已{'自动回滚' if ok else '尝试回滚（失败，需人工）'}；跟踪 issue `#{num}`。")
             except Exception:  # noqa: BLE001, S110
                 pass
-        state.note(Phase.WAITING_ISSUE, f"安全网：回滚 {'成功' if ok else '失败'} {sha[:7]}，开单 #{num}")
+        state.note(Phase.WAITING_ISSUE, f"安全网：回滚 {'成功' if ok else '失败'} {sha[:7]}，开单 {f'#{num}' if num else '（失败降级）'}")
 
     def _triage_new_issues(self, state: BotState) -> bool:
         """自动分诊：未打任何 gitbot 标签的新 issue 由 LLM 分类，高置信自动打标接管。"""
@@ -575,7 +602,7 @@ class Machine:
         state.note(Phase.ANALYZE, "需求分析完成")
 
         # 大任务分解（Factory/OpenHands 模式）：拆出子任务 issue，父任务转跟踪
-        subtasks = state.artifacts.get("subtasks") or []
+        subtasks = [s for s in (state.artifacts.get("subtasks") or []) if isinstance(s, dict)]
         if subtasks and not state.artifacts.get("subtasks_created"):
             # 幂等续拆：崩溃/重试后按已建数量只补尾部，不重复建树
             linked = [
@@ -587,9 +614,6 @@ class Machine:
             num_by_index: list[int] = [int(s["number"]) for s in linked]
             for abs_idx in range(len(linked), min(len(subtasks), 20)):
                 s = subtasks[abs_idx]
-                if not isinstance(s, dict):
-                    num_by_index.append(0)  # 占位保持下标对齐
-                    continue
                 dep_nums = []
                 for d in _parse_dep_indices(s.get("depends_on")):
                     if 0 <= d < len(num_by_index) and num_by_index[d]:
@@ -804,14 +828,20 @@ class Machine:
         else:
             state.artifacts["fix_context"] = report[:3000]
             if bool(self.settings.get("policy.auto_file_bugs", True)) and not state.artifacts.get("bug_filed"):
-                num = self.gh.create_issue(
-                    title=f"🐞 测试未通过：{issue['title']}",
-                    body=f"来源 #{issue['number']} 测试验收未通过。\n\n{report[:2000]}",
-                    labels=[self.labels["bug"]],
-                )
-                state.artifacts.setdefault("linked_bug_issues", []).append(num)
+                # 先认领去重标志再开单：硬杀/重放不得重复开单（跟踪单丢失可补，重复单会双重实施）
                 state.artifacts["bug_filed"] = True
-                save_state(state)  # 开单标志即时落盘，防硬杀后重复开单
+                save_state(state)
+                try:
+                    num = self.gh.create_issue(
+                        title=f"🐞 测试未通过：{issue['title']}",
+                        body=f"来源 #{issue['number']} 测试验收未通过。\n\n{report[:2000]}",
+                        labels=[self.labels["bug"]],
+                    )
+                except Exception:  # noqa: BLE001
+                    state.note(state.phase, "测试 bug 单开失败（内容在 fix_context/报告中）")
+                else:
+                    state.artifacts.setdefault("linked_bug_issues", []).append(num)
+                    save_state(state)
             state.phase = Phase.FIX
 
     def _ops(self, state: BotState) -> None:
@@ -851,19 +881,23 @@ class Machine:
         if findings:
             state.artifacts["fix_context"] = json.dumps(findings, ensure_ascii=False)[:3000]
             if bool(self.settings.get("policy.redteam_auto_file", True)) and not state.artifacts.get("redteam_filed"):
-                for f in findings:
-                    num = self.gh.create_issue(
-                        title=f"🔴 [{f.get('severity', 'medium')}] {f.get('title', '红蓝对抗发现')}",
-                        body=(
-                            f"{f.get('detail', '')}\n\n**修复建议**: {f.get('suggestion', '')}\n\n"
-                            f"_来源: #{issue['number']} 红蓝对抗_"
-                        ),
-                        labels=[self.labels["bug"]],
-                    )
-                    state.artifacts.setdefault("linked_bug_issues", []).append(num)
-                    save_state(state)  # 每单即时落盘，防硬杀后重复开单
+                # 先认领批次再逐单开：循环中途崩溃/重放不得整批重复开单
                 state.artifacts["redteam_filed"] = True
                 save_state(state)
+                for f in findings:
+                    try:
+                        num = self.gh.create_issue(
+                            title=f"🔴 [{f.get('severity', 'medium')}] {f.get('title', '红蓝对抗发现')}",
+                            body=(
+                                f"{f.get('detail', '')}\n\n**修复建议**: {f.get('suggestion', '')}\n\n"
+                                f"_来源: #{issue['number']} 红蓝对抗_"
+                            ),
+                            labels=[self.labels["bug"]],
+                        )
+                    except Exception:  # noqa: BLE001, S112 - 单条开失败跳过，其余照开
+                        continue
+                    state.artifacts.setdefault("linked_bug_issues", []).append(num)
+                    save_state(state)  # 每单即时落盘，记录已开清单
             state.phase = Phase.FIX
             state.note(Phase.REDTEAM, f"红蓝发现 {len(findings)} 个问题，转修复")
             return True
@@ -1008,9 +1042,10 @@ class Machine:
             state.artifacts["diff_review_passed"] = True
             self.gh.comment(issue["number"], "🔎 **diff 级代码评审**通过，无阻塞问题。")
         sha = (pr.get("head") or {}).get("sha", "")
-        # 先等 CI 进终态再裁决：只看瞬间快照会把「还在跑」误当绿灯放行
+        # 配置解析放 try 外：笔误不得混进「CI 不可读降级放行」语义
+        ci_wait = int(self.settings.get("policy.ci_wait_seconds", 600) or 0)
         try:
-            ci_wait = int(self.settings.get("policy.ci_wait_seconds", 600) or 0)
+            # 先等 CI 进终态再裁决：只看瞬间快照会把「还在跑」误当绿灯放行
             ci_state = self.gh.wait_for_ci(sha, ci_wait) if sha else "passing"
         except Exception:  # noqa: BLE001 - CI 状态整体不可读时降级放行并留痕
             self.gh.comment(issue["number"], "ℹ️ 无法读取 PR CI 状态（权限或网络），本次跳过 CI 门。")
@@ -1039,7 +1074,10 @@ class Machine:
             )
             state.phase = Phase.FIX
             return False
-        merged = self.gh.merge_pr(int(pr["number"]))
+        merged = self.gh.merge_pr(
+            int(pr["number"]),
+            commit_title=f"{pr.get('title', '').strip() or '[gitbot]'} (#{pr['number']})",
+        )
         if not merged:
             # 全自动：合并失败（冲突等）不等人，进修复循环解决；分支保护类问题最终由 fix 上限兜底
             state.artifacts["fix_context"] = (
@@ -1245,6 +1283,10 @@ class Machine:
                     state.checkpoints.pop(str(num), None)
                     self._consume(state, num, cid)
                     acted = True
+                    continue
+                if cmd in ("approve", "revise"):
+                    # 计划门/评审指令挂起期不消费也不提示：留待恢复接管后由 _dispatch_commands 执行，
+                    # 否则 approve 被吞掉，断点恢复后 review_status 已 approved 就死等一条不存在的指令
                     continue
                 self.gh.comment(
                     num,

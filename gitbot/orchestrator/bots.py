@@ -177,16 +177,29 @@ def triage_bot(llm: LLM, issue: dict[str, Any]) -> dict[str, str]:
         return {"kind": "unclear", "confidence": "low", "reason": "分诊结论不是对象"}
     kind = str(data.get("kind", "")).strip().lower()
     confidence = str(data.get("confidence", "")).strip().lower()
-    # 注入面收窄：正文里出现「结论样式」的 JSON/指令词时强制降级，须人工确认
+    # 注入面收窄：正文里藏着「可解析的结论 JSON」（同时含 kind/confidence 键）才降级，
+    # 普通 JSON（如 K8s 的 kind）或问 /gitbot 用法的单不得误伤
     body_text = (issue.get("title") or "") + "\n" + (issue.get("body") or "")
-    injection_tell = any(t in body_text for t in ('"confidence"', "```json", '"kind"', "/gitbot"))
-    if injection_tell:
+    if _has_verdict_shaped_json(body_text):
         confidence = "low"
     return {
         "kind": kind if kind in {"bug", "feature", "question"} else "unclear",
         "confidence": "high" if confidence == "high" else "low",
         "reason": str(data.get("reason", "")).strip()[:300],
     }
+
+
+def _has_verdict_shaped_json(text: str) -> bool:
+    """检测正文是否夹带可解析的分诊结论样式 JSON（同时出现 kind 与 confidence 键）。"""
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r"\{", text):
+        try:
+            data, _ = decoder.raw_decode(text[m.start():])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and "kind" in data and "confidence" in data:
+            return True
+    return False
 
 
 # ---------- 需求分析 ----------
@@ -206,7 +219,8 @@ def analyst_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
     )
     doc = llm.chat(system, user, temperature=0.3)
     payload = _extract_payload(doc) or {}
-    subtasks = payload.get("subtasks") or []
+    # 只认对象条目：字符串等坏条目会造出 0 个子任务的死父任务/续拆下标错位
+    subtasks = [s for s in (payload.get("subtasks") or []) if isinstance(s, dict)]
     state.artifacts["requirements_path"] = f"gitbot/docs/issue-{issue['number']}/01-requirements.md"
     state.artifacts["requirements_summary"] = doc[:2000]
     if subtasks:
