@@ -1,0 +1,202 @@
+"""GitHub 操作：issue、评论、标签、分支与 PR。"""
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+import requests
+
+API = "https://api.github.com"
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+class Github:
+    def __init__(self) -> None:
+        self.token = os.environ.get("GITHUB_TOKEN", "")
+        self.repo = os.environ.get("GITHUB_REPOSITORY", "")
+        self.branch = os.environ.get("GITBOT_BASE_BRANCH", "main")
+        if not self.token or not self.repo:
+            raise SystemExit("缺少 GITHUB_TOKEN 或 GITHUB_REPOSITORY（workflow 会自动注入）")
+
+    # ---------- REST ----------
+
+    def _req(self, method: str, path: str, **kw: Any) -> Any:
+        url = path if path.startswith("http") else f"{API}{path}"
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        for attempt in range(3):
+            resp = requests.request(method, url, headers=headers, timeout=30, **kw)
+            if resp.status_code < 400:
+                return resp.json() if resp.content else None
+            if resp.status_code in RETRY_STATUS and attempt < 2:
+                time.sleep(2 ** attempt)
+                continue
+            raise RuntimeError(f"GitHub API {method} {path} -> {resp.status_code}: {resp.text[:500]}")
+        raise RuntimeError(f"GitHub API {method} {path} 重试耗尽")
+
+    def list_issues(self, labels: list[str] | None = None, state: str = "open") -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"state": state, "per_page": 50, "sort": "created", "direction": "asc"}
+        if labels:
+            params["labels"] = ",".join(labels)
+        issues = self._req("GET", f"/repos/{self.repo}/issues", params=params)
+        return [i for i in issues if "pull_request" not in i]
+
+    def get_issue(self, number: int) -> dict[str, Any]:
+        return self._req("GET", f"/repos/{self.repo}/issues/{number}")
+
+    def get_comments(self, number: int) -> list[dict[str, Any]]:
+        comments: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            batch = self._req(
+                "GET",
+                f"/repos/{self.repo}/issues/{number}/comments",
+                params={"per_page": 100, "page": page},
+            )
+            comments.extend(batch)
+            if len(batch) < 100:
+                return comments
+            page += 1
+
+    def comment(self, number: int, body: str) -> None:
+        self._req("POST", f"/repos/{self.repo}/issues/{number}/comments", json={"body": body})
+
+    def create_issue(self, title: str, body: str, labels: list[str]) -> int:
+        data = self._req(
+            "POST",
+            f"/repos/{self.repo}/issues",
+            json={"title": title, "body": body, "labels": labels},
+        )
+        return int(data["number"])
+
+    def add_labels(self, number: int, labels: list[str]) -> None:
+        self._req("POST", f"/repos/{self.repo}/issues/{number}/labels", json={"labels": labels})
+
+    def remove_label(self, number: int, label: str) -> None:
+        try:
+            self._req("DELETE", f"/repos/{self.repo}/issues/{number}/labels/{label}")
+        except RuntimeError:
+            pass
+
+    def close_issue(self, number: int, comment: str | None = None) -> None:
+        if comment:
+            self.comment(number, comment)
+        self._req("PATCH", f"/repos/{self.repo}/issues/{number}", json={"state": "closed"})
+
+    def create_pr(self, title: str, body: str, head: str, base: str) -> dict[str, Any]:
+        return self._req(
+            "POST",
+            f"/repos/{self.repo}/pulls",
+            json={"title": title, "body": body, "head": head, "base": base},
+        )
+
+    def find_pr(self, head: str, base: str) -> dict[str, Any] | None:
+        prs = self._req(
+            "GET",
+            f"/repos/{self.repo}/pulls",
+            params={"state": "open", "head": head, "base": base},
+        )
+        return prs[0] if prs else None
+
+    def merge_pr(self, number: int) -> bool:
+        data = self._req(
+            "PUT",
+            f"/repos/{self.repo}/pulls/{number}/merge",
+            json={"merge_method": "squash"},
+        )
+        return bool(data.get("merged"))
+
+    def list_open_prs(self) -> list[dict[str, Any]]:
+        return self._req("GET", f"/repos/{self.repo}/pulls", params={"state": "open", "per_page": 50})
+
+    def get_ci_failures(self, ref: str) -> list[str]:
+        """返回某 commit 上失败的检查名（check-runs + commit status），PR 自愈依据。"""
+        failures: list[str] = []
+        runs = self._req(
+            "GET",
+            f"/repos/{self.repo}/commits/{ref}/check-runs",
+            params={"per_page": 100},
+        ) or {}
+        for run in runs.get("check_runs", []):
+            if run.get("status") == "completed" and run.get("conclusion") in {
+                "failure", "timed_out", "cancelled", "action_required",
+            }:
+                failures.append(run.get("name", "unnamed-check"))
+        statuses = self._req("GET", f"/repos/{self.repo}/commits/{ref}/status") or {}
+        for s in statuses.get("statuses", []):
+            if s.get("state") in {"failure", "error"}:
+                failures.append(s.get("context", "unnamed-status"))
+        return failures
+
+    # ---------- git ----------
+
+    def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=os.environ.get("GITHUB_WORKSPACE", "."),
+            capture_output=True,
+            text=True,
+        )
+        if check and proc.returncode != 0:
+            raise RuntimeError(
+                f"git {args[0]} 失败（exit {proc.returncode}）: {proc.stderr.strip()[-1000:]}"
+            )
+        return proc
+
+    def configure_git(self) -> None:
+        """配置 git 身份与推送凭据。
+
+        凭据写入工作区外的 askpass 脚本（0700），并移除 checkout 注入的
+        auth extraheader——.git/config 里不留 token，执行 agent 的命令读不到。
+        """
+        self._git("config", "user.name", "gitbot[bot]")
+        self._git("config", "user.email", "gitbot@users.noreply.github.com")
+        self._git("config", "--unset-all", "http.https://github.com/.extraheader", check=False)
+        askdir = tempfile.mkdtemp(prefix="gitbot-cred-")
+        ask = Path(askdir) / "askpass.sh"
+        ask.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            "  *[Uu]sername*) echo \"x-access-token\" ;;\n"
+            f'  *[Pp]assword*) echo "{self.token}" ;;\n'
+            "esac\n",
+            encoding="utf-8",
+        )
+        ask.chmod(0o700)
+        os.environ["GIT_ASKPASS"] = str(ask)
+        os.environ["GIT_TERMINAL_PROMPT"] = "0"
+
+    def commit_and_push(self, message: str, branch: str | None = None, paths: list[str] | None = None) -> bool:
+        """提交并推送。paths 指定时只暂存这些路径（防止崩溃时 WIP 混入基线）。"""
+        if paths:
+            base = os.environ.get("GITHUB_WORKSPACE", ".")
+            existing = [p for p in paths if os.path.exists(os.path.join(base, p))]
+            if existing:
+                self._git("add", "--", *existing)
+        else:
+            self._git("add", "-A")
+        if self._git("diff", "--cached", "--quiet", check=False).returncode == 0:
+            return False
+        self._git("commit", "-m", message)
+        ref = branch or self.branch
+        self._git("push", "origin", f"HEAD:{ref}")
+        return True
+
+    def ensure_branch(self, name: str) -> None:
+        """切到功能分支；跨运行以 origin 上的远端分支为准恢复，不从基线重建。"""
+        remote = f"origin/{name}"
+        if self._git("rev-parse", "--verify", remote, check=False).returncode == 0:
+            self._git("checkout", "-B", name, remote)
+        else:
+            self._git("checkout", "-B", name)
+
+    def checkout_base(self) -> None:
+        self._git("checkout", self.branch)
+        self._git("pull", "origin", self.branch)
