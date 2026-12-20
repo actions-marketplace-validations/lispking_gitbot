@@ -1,0 +1,63 @@
+# GitBot 可复用工作流：调用方一行 uses: 即接入（git 工作流依赖方式）
+# 用法见 examples/consumer-gitbot.yml
+name: reusable-gitbot
+
+on:
+  workflow_call:
+    inputs:
+      gitbot_repo:
+        description: "GitBot 模板仓库（owner/name，用于检出 action 代码）"
+        type: string
+        required: true
+      gitbot_ref:
+        description: "GitBot 仓库引用（建议钉版本，如 v1）"
+        type: string
+        required: false
+        default: "v1"
+      steps:
+        description: "本次推进的状态机步数"
+        type: string
+        required: false
+        default: "1"
+    secrets:
+      GITBOT_BASE_URL:
+        required: true
+      GITBOT_API_KEY:
+        required: true
+      GITBOT_MODEL:
+        required: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: gitbot
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # 检出 GitBot 到工作区子目录，再以本地 action 方式执行（免硬编码 owner 的双检出）
+      - name: Checkout GitBot dependency
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.gitbot_repo }}
+          ref: ${{ inputs.gitbot_ref }}
+          path: .gitbot-deps
+
+      - name: Run GitBot pipeline
+        uses: ./.gitbot-deps
+        with:
+          base_url: ${{ secrets.GITBOT_BASE_URL }}
+          api_key: ${{ secrets.GITBOT_API_KEY }}
+          model: ${{ secrets.GITBOT_MODEL }}
+          steps: ${{ inputs.steps }}

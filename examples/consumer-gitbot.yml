@@ -1,0 +1,75 @@
+# 复制本文件到你的仓库：.github/workflows/gitbot.yml
+# 把 OWNER/gitbot 替换为实际的 GitBot 模板仓库（owner/name）
+#
+# 前置条件：
+#   1. Settings → Secrets 添加 GITBOT_BASE_URL / GITBOT_API_KEY（可选 GITBOT_MODEL）
+#   2. Settings → Actions → Workflow permissions 设为 Read and write
+#   3. 仓库里放一个 AGENTS.md（测试/构建命令），测试 bot 据此验收
+#
+# 二选一接入方式 —— 本文件是【方式 A：composite action】，最直接；
+# 【方式 B：reusable workflow】写法见文件尾部注释。
+
+name: gitbot
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"   # 兜底节拍（CI 自愈、空闲脑洞）
+  issues:
+    types: [opened, labeled, unlabeled, reopened]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: "本次推进的阶段步数"
+        required: false
+        default: "1"
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: gitbot
+  cancel-in-progress: false
+
+jobs:
+  gitbot:
+    # 事件过滤：gitbot 标签的 issue 变更，或 /gitbot 指令评论
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && contains(join(github.event.issue.labels.*.name, ','), 'gitbot')) ||
+      (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: OWNER/gitbot@v1     # ← 换成实际 owner；钉版本而非分支
+        with:
+          base_url: ${{ secrets.GITBOT_BASE_URL }}
+          api_key: ${{ secrets.GITBOT_API_KEY }}
+          model: ${{ secrets.GITBOT_MODEL }}
+          steps: ${{ github.event.inputs.steps }}
+
+# ---------------------------------------------------------------------------
+# 方式 B：reusable workflow（文件更短，调度逻辑在 GitBot 仓库里维护）
+#
+# name: gitbot
+# on:
+#   schedule: [{cron: "7,37 * * * *"}]
+#   issues: {types: [opened, labeled, unlabeled, reopened]}
+#   issue_comment: {types: [created]}
+#   workflow_dispatch: {}
+# permissions: {contents: write, issues: write, pull-requests: write}
+# jobs:
+#   gitbot:
+#     uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
+#     with:
+#       gitbot_repo: OWNER/gitbot
+#     secrets: inherit
+# ---------------------------------------------------------------------------

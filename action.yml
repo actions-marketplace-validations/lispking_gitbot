@@ -1,0 +1,64 @@
+name: "GitBot"
+description: "Issue-driven multi-agent software engineering pipeline — requirements, design, review, implementation, testing, release prep, red team. Open an issue; the bot team ships a PR."
+author: "GitBot"
+branding:
+  icon: "bot"
+  color: "purple"
+
+inputs:
+  base_url:
+    description: "OpenAI-compatible API base URL (e.g. https://api.deepseek.com)"
+    required: true
+  api_key:
+    description: "API key for the endpoint (prefer passing from Secrets)"
+    required: true
+  model:
+    description: "Model id served by the endpoint"
+    required: false
+    default: "deepseek-flash"
+  steps:
+    description: "State-machine steps to advance this run"
+    required: false
+    default: "1"
+  token:
+    description: "GitHub token with contents/issues/pull-requests write (defaults to github.token)"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: "3.x"
+
+    - name: Install GitBot orchestrator
+      shell: bash
+      run: python -m pip install -q -r "$GITHUB_ACTION_PATH/gitbot/requirements.txt"
+
+    - name: Run pipeline
+      shell: bash
+      env:
+        # 代码在 action 包内，状态/文档/配置落在调用方仓库
+        GITBOT_CODE_ROOT: ${{ github.action_path }}
+        GITBOT_BASE_URL: ${{ inputs.base_url }}
+        GITBOT_API_KEY: ${{ inputs.api_key }}
+        GITBOT_MODEL: ${{ inputs.model }}
+        GITBOT_STEPS: ${{ inputs.steps }}
+        GITHUB_TOKEN: ${{ inputs.token || github.token }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        GITBOT_BASE_BRANCH: ${{ github.event.repository.default_branch }}
+      run: PYTHONPATH="$GITHUB_ACTION_PATH" python -m gitbot.orchestrator
+
+    - name: Snapshot state and docs
+      shell: bash
+      run: |
+        cd "$GITHUB_WORKSPACE"
+        git config user.name "gitbot[bot]"
+        git config user.email "gitbot@users.noreply.github.com"
+        git add gitbot/state gitbot/docs 2>/dev/null || true
+        if ! git diff --cached --quiet; then
+          git commit -m "chore: gitbot run snapshot [gitbot]"
+          git push
+        fi

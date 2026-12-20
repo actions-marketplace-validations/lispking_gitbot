@@ -181,7 +181,8 @@ class Github:
             if existing:
                 self._git("add", "--", *existing)
         else:
-            self._git("add", "-A")
+            # :(exclude) 防止依赖式接入时把 .gitbot-deps（action 检出目录）带进提交
+            self._git("add", "-A", "--", ".", ":(exclude).gitbot-deps")
         if self._git("diff", "--cached", "--quiet", check=False).returncode == 0:
             return False
         self._git("commit", "-m", message)
