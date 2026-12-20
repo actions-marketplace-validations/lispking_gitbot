@@ -1066,3 +1066,39 @@ def test_safety_net_files_bug_even_when_revert_fails(machine_factory, fake_gh, s
     titles = [t for _n, t, labels in fake_gh.created if "gitbot:bug" in labels]
     assert titles and "回滚失败" in titles[0]
     assert "c1" in st.reverted_merges
+
+
+def test_digest_posts_when_due_and_resets_stats(machine_factory, fake_gh, settings):
+    """到点出报表（report 标签不进流水线），出完清零统计。"""
+    from datetime import UTC, datetime, timedelta
+
+    fake_gh.issues[95] = {
+        "number": 95, "title": "x", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    old = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st.last_digest_at = old
+    st.stats = {"issues_closed": 2, "tokens_in": 100, "tokens_out": 50, "usd": 0.001}
+    m.run(st, steps=1)  # 空闲 → 出报表后空转停链
+    reports = [(n, t, labels) for n, t, labels in fake_gh.created if "gitbot:report" in labels]
+    assert len(reports) == 1
+    _n, title, _labels = reports[0]
+    assert "报表" in title and st.stats == {}, "出报后统计清零"
+    assert st.last_digest_at != old
+    names = [lbl["name"] for lbl in fake_gh.issues[reports[0][0]]["labels"]]
+    assert names == ["gitbot:report"], "报表单不得进流水线"
+
+
+def test_digest_grace_period_and_interval(machine_factory, fake_gh, settings):
+    """首次见到只起算观察期；间隔未到不出报。"""
+    from datetime import UTC, datetime, timedelta
+
+    m = machine_factory()
+    st = BotState()
+    assert m._maybe_post_digest(st) is False and st.last_digest_at, "首次不出零数据报"
+    assert not any("gitbot:report" in labels for _n, _t, labels in fake_gh.created)
+
+    st.last_digest_at = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert m._maybe_post_digest(st) is False, "间隔未到不得出报"

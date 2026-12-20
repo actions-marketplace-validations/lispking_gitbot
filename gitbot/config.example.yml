@@ -26,6 +26,11 @@ budget:
   max_usd_per_issue: 25.0
   usd_per_1m_tokens: 2.0
 
+digest:
+  # 周期报表：吞吐/成本/迭代轮次累计到点出成汇总 issue（gitbot:report，不进流水线）
+  enabled: true
+  interval_hours: 168      # 一周一份
+
 review:
   # 技术审核组最多讨论几轮（业界量级：长讨论换高质量结论；僵持上限由 auto_resolve 兜底）
   max_rounds: 20

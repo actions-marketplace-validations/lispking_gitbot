@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from . import bots
@@ -88,11 +89,17 @@ class Machine:
         """成本三元组入账 + issue 级预算熔断（Terminal-Bench 式：tokens/时长/金额）。"""
         usage = self.llm.drain_usage()
         ext = drain_external_usage()
-        state.cost_tokens_in += int(usage.get("in", 0)) + int(ext.get("in", 0))
-        state.cost_tokens_out += int(usage.get("out", 0)) + int(ext.get("out", 0))
+        add_in = int(usage.get("in", 0)) + int(ext.get("in", 0))
+        add_out = int(usage.get("out", 0)) + int(ext.get("out", 0))
+        state.cost_tokens_in += add_in
+        state.cost_tokens_out += add_out
         rate = float(self.settings.get("budget.usd_per_1m_tokens", 2.0) or 0)
         total = state.cost_tokens_in + state.cost_tokens_out
         state.cost_usd = round(total / 1_000_000 * rate, 4)
+        if add_in or add_out:
+            state.stats["tokens_in"] = state.stats.get("tokens_in", 0) + add_in
+            state.stats["tokens_out"] = state.stats.get("tokens_out", 0) + add_out
+            state.stats["usd"] = state.stats.get("usd", 0) + (add_in + add_out) / 1_000_000 * rate
         if state.phase in (Phase.DONE, Phase.WAITING_ISSUE) or not state.issue_number:
             return
         max_tokens = int(self.settings.get("budget.max_tokens_per_issue", 0) or 0)
@@ -231,6 +238,7 @@ class Machine:
         if self._sweep_parked_commands(state):
             return True
         safety = self._safety_net_check(state)
+        digest = self._maybe_post_digest(state)
         triaged = self._triage_new_issues(state)
         issue = self._pick_issue(state)
         if issue:
@@ -294,7 +302,50 @@ class Machine:
             state.note(Phase.BRAINSTORM, "空闲触发脑洞讨论")
             return True
         state.note(Phase.WAITING_ISSUE, f"暂无待处理 issue（第 {state.idle_runs} 次空转）")
-        return triaged or safety
+        return triaged or safety or digest
+
+    def _maybe_post_digest(self, state: BotState) -> bool:
+        """周期报表：到点把区间累计（吞吐/成本/迭代）出成一条汇总 issue，出完清零。"""
+        if not bool(self.settings.get("digest.enabled", True)):
+            return False
+        now = datetime.now(UTC)
+        stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if not state.last_digest_at:
+            state.last_digest_at = stamp  # 首次见到：起算观察期，不出零数据报
+            return False
+        try:
+            last = datetime.strptime(state.last_digest_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        except ValueError:
+            state.last_digest_at = stamp
+            return False
+        hours = float(self.settings.get("digest.interval_hours", 168) or 168)
+        if (now - last).total_seconds() < hours * 3600:
+            return False
+        s = state.stats
+        days = max(1.0, (now - last).total_seconds() / 86400)
+        body = (
+            f"## 📊 GitBot 周期报表（{state.last_digest_at[:10]} ~ {stamp[:10]}，{days:.0f} 天）\n\n"
+            f"| 指标 | 数值 |\n|------|------|\n"
+            f"| 关闭 issue | {int(s.get('issues_closed', 0))} |\n"
+            f"| 合并 PR | {int(s.get('merged_prs', 0))} |\n"
+            f"| 拆分子任务 | {int(s.get('subtasks_opened', 0))} |\n"
+            f"| 脑洞点子 | {int(s.get('ideas', 0))} |\n"
+            f"| 评审轮次 | {int(s.get('review_rounds', 0))} |\n"
+            f"| 修复轮次 | {int(s.get('fix_rounds', 0))} |\n"
+            f"| tokens（入+出） | {int(s.get('tokens_in', 0) + s.get('tokens_out', 0))} |\n"
+            f"| 成本估算 | ${s.get('usd', 0):.2f} |\n\n"
+            f"_报表累计自上次清零；下份约在 {int(hours / 24)} 天后（`digest.interval_hours`）。_"
+        )
+        num = self.gh.create_issue(
+            title=f"📊 GitBot 报表（{stamp[:10]}）",
+            body=body,
+            labels=[self.labels["report"]],
+        )
+        state.stats = {}
+        state.last_digest_at = stamp
+        save_state(state)  # 立即落盘：崩溃不得重复出报
+        state.note(Phase.WAITING_ISSUE, f"报表发布 #{num}")
+        return True
 
     def _safety_net_check(self, state: BotState) -> bool:
         """合并后安全网：主干因 gitbot 合并变红 → 自动回滚肇事合并并开 bug。"""
@@ -428,6 +479,7 @@ class Machine:
                 labels=[self.labels["idea"], self.labels["target"]],
             )
             created.append(f"#{num} {idea.get('title')}")
+        state.stats["ideas"] = state.stats.get("ideas", 0) + len(created)
         state.note(Phase.BRAINSTORM, f"脑洞产出: {', '.join(created)}")
 
     def _analyze(self, state: BotState) -> None:
@@ -468,6 +520,7 @@ class Machine:
                 )
                 nums.append(f"#{num}")
                 save_state(state)  # 每建一个即落盘，硬杀也不丢计划
+            state.stats["subtasks_opened"] = state.stats.get("subtasks_opened", 0) + max(0, len(nums) - len(linked))
             state.artifacts["subtasks_created"] = True
             save_state(state)  # 标志立即落盘，防止崩溃后重拆
             self.gh.add_labels(issue["number"], [self.labels["parent"]])
@@ -522,6 +575,7 @@ class Machine:
             return True
 
         state.review_round += 1
+        state.stats["review_rounds"] = state.stats.get("review_rounds", 0) + 1
         try:
             outcome = bots.reviewer_round(self.llm, issue, state)
         except Exception:
@@ -737,6 +791,7 @@ class Machine:
         self._close_linked_bugs(state, issue, "红蓝对抗通过，相关问题已修复")
         self.gh.remove_label(issue["number"], self.labels["in_progress"])
         self.gh.close_issue(issue["number"], "🎉 全流程完成：需求 → 设计 → 审核 → 实施 → 测试 → 发布准备 → 红蓝对抗通过。")
+        state.stats["issues_closed"] = state.stats.get("issues_closed", 0) + 1
         state.note(Phase.REDTEAM, "通过，issue 关闭")
         state.phase = Phase.DONE
 
@@ -746,6 +801,7 @@ class Machine:
         state.artifacts.pop("redteam_passed", None)
         state.artifacts.pop("diff_review_passed", None)
         state.fix_attempts += 1
+        state.stats["fix_rounds"] = state.stats.get("fix_rounds", 0) + 1
         max_cycles = int(self.settings.get("policy.max_fix_cycles", 25))
         if state.fix_attempts > max_cycles:
             self._park(state, issue, f"连续自动修复 {max_cycles} 轮仍未收敛")
@@ -902,6 +958,7 @@ class Machine:
             state.phase = Phase.FIX
             return False
         self.gh.comment(issue["number"], "🔀 评估全绿（测试 + 红蓝对抗），PR 已自动合并。")
+        state.stats["merged_prs"] = state.stats.get("merged_prs", 0) + 1
         state.note(Phase.REDTEAM, f"PR #{pr.get('number')} 自动合并")
         return True
 

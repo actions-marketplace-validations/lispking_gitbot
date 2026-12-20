@@ -54,6 +54,10 @@ class BotState:
     heal_attempts: dict[str, int] = field(default_factory=dict)
     # 已被安全网回滚的合并提交 sha（幂等：同一合并只回滚一次）
     reverted_merges: list[str] = field(default_factory=list)
+    # 周期报表累计（tokens/轮次/吞吐），出报后清零
+    stats: dict[str, float] = field(default_factory=dict)
+    # 上次周报时间（ISO UTC；空 = 起算观察期，不出零数据报）
+    last_digest_at: str = ""
     # park 时的断点快照（issue号 → phase/artifacts 等），供 retry 续跑而非全流程重来
     checkpoints: dict[str, Any] = field(default_factory=dict)
     history: list[dict[str, Any]] = field(default_factory=list)
@@ -104,7 +108,7 @@ def load_state() -> BotState:
         for key, typ in (("artifacts", dict), ("review_log", list), ("review_findings", list),
                          ("redteam_metrics", dict), ("consumed_comments", list),
                          ("heal_attempts", dict), ("checkpoints", dict), ("history", list),
-                         ("reverted_merges", list)):
+                         ("reverted_merges", list), ("stats", dict)):
             val = data.get(key)
             if val is not None and not isinstance(val, typ):
                 raise TypeError(f"state 字段 {key} 类型错误: {type(val).__name__}")
@@ -126,6 +130,8 @@ def load_state() -> BotState:
             cost_usd=float(data.get("cost_usd", 0.0)),
             heal_attempts=dict(data.get("heal_attempts", {})),
             reverted_merges=list(data.get("reverted_merges", [])),
+            stats=dict(data.get("stats", {})),
+            last_digest_at=str(data.get("last_digest_at", "") or ""),
             checkpoints=dict(data.get("checkpoints", {})),
             history=list(data.get("history", [])),
         )
