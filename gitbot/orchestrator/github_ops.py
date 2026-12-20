@@ -125,6 +125,27 @@ class Github:
         )
         return prs[0] if prs else None
 
+    def get_pr_diff(self, number: int, max_chars: int = 20000) -> str:
+        """取 PR 的统一 diff（合并前 diff 级评审用），超长截断。"""
+        resp = requests.get(
+            f"{API}/repos/{self.repo}/pulls/{number}",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/vnd.github.v3.diff",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+            timeout=30,
+        )
+        if resp.status_code >= 400:
+            raise GithubAPIError(
+                f"GitHub API GET /pulls/{number}.diff -> {resp.status_code}: {resp.text[:300]}",
+                resp.status_code,
+            )
+        text = resp.text or ""
+        if len(text) > max_chars:
+            text = text[:max_chars] + "\n…（diff 超长已截断）"
+        return text
+
     def merge_pr(self, number: int) -> bool:
         try:
             data = self._req(

@@ -850,13 +850,13 @@ def test_redteam_passed_retries_merge_without_rerun(machine_factory, fake_gh, se
     assert progressed is False, "等 CI 不算进展，不得链式空转"
     assert st.phase is Phase.REDTEAM and not fake_gh.merged
     assert st.artifacts.get("redteam_passed") is True
-    assert fake_llm.calls == 1
+    assert fake_llm.calls == 2, "首轮 = 红队 + diff 评审各一次"
     assert any("CI 仍在运行" in c["body"] for c in fake_gh.comments[61])
 
     fake_gh.ci_state = "passing"
     progressed = m._redteam(st)
     assert progressed is True
-    assert fake_llm.calls == 1, "合并门重试不得重跑红队"
+    assert fake_llm.calls == 2, "合并门重试不得重跑红队与 diff 评审"
     assert 61 in fake_gh.closed and fake_gh.merged
 
 
@@ -955,3 +955,69 @@ def test_triage_skips_labeled_issues_and_is_idempotent(machine_factory, fake_gh,
     fake_gh.issues[93]["state"] = "closed"
     m2.run(st2, steps=1)  # 空转一轮
     assert fake_llm.calls == calls, "已分诊/已打标的 issue 不得再消耗 LLM"
+
+
+def test_diff_review_findings_block_merge_and_route_to_fix(machine_factory, fake_gh, settings, fake_llm):
+    """diff 评审发现实现问题：不合并、转修复并带证据。"""
+    settings.raw["policy"] = {
+        "autonomy": "full", "auto_merge": True, "auto_create_pr": True, "max_fix_cycles": 3,
+    }
+    settings.raw.setdefault("review", {})["diff_review"] = True
+    fake_llm.diff_review_response = (
+        '{"findings": [{"title": "空捕获吞错", "severity": "high", '
+        '"detail": "x.py:10 的 except: pass", "suggestion": "记录并上抛"}]}'
+    )
+    fake_gh.issues[63] = {
+        "number": 63, "title": "x", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-63", "sha": "abc"}}]
+    m = machine_factory(llm=fake_llm)
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 63, "x")
+    st.phase = Phase.REDTEAM
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(63)) is False
+    assert st.phase is Phase.FIX and not fake_gh.merged
+    assert "空捕获吞错" in st.artifacts.get("fix_context", "")
+    assert not st.artifacts.get("diff_review_passed")
+
+
+def test_diff_review_parse_failure_parks(machine_factory, fake_gh, settings, fake_llm):
+    """diff 评审报告无法解析 → fail-closed 转人工，绝不放行合并。"""
+    settings.raw["policy"] = {
+        "autonomy": "full", "auto_merge": True, "auto_create_pr": True, "max_fix_cycles": 3,
+    }
+    fake_llm.diff_review_response = "写完了，看起来没问题。"  # 无 JSON
+    fake_gh.issues[64] = {
+        "number": 64, "title": "x", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-64", "sha": "abc"}}]
+    m = machine_factory(llm=fake_llm)
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 64, "x")
+    st.phase = Phase.REDTEAM
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(64)) is False
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(64, [])
+    assert not fake_gh.merged
+
+
+def test_fix_clears_diff_review_pass_flag(machine_factory, fake_gh, settings, stub_agents):
+    """修复循环必须使 diff 评审结论失效（修复后重新评审）。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[65] = {
+        "number": 65, "title": "x", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 65, "x")
+    st.artifacts["diff_review_passed"] = True
+    st.phase = Phase.FIX
+    m.run(st, steps=1)
+    assert not st.artifacts.get("diff_review_passed")

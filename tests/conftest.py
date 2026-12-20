@@ -146,6 +146,9 @@ class FakeGH:
     def get_ci_failures(self, ref):
         return list(self.ci_failures)
 
+    def get_pr_diff(self, number, max_chars=20000):
+        return getattr(self, "pr_diff", "diff --git a/x.py b/x.py\n+ok")
+
     def get_ci_state(self, ref):
         if self.ci_failures:
             return "failing"
@@ -164,6 +167,7 @@ class FakeLLM:
         self.calls = 0
         self.usage = {"in": 0, "out": 0}
         self.triage_response = {"kind": "feature", "confidence": "high", "reason": "需求清晰"}
+        self.diff_review_response = '{"findings": []}'
 
     def load_prompt(self, name):
         from gitbot.orchestrator.config import PROMPTS_DIR
@@ -184,6 +188,8 @@ class FakeLLM:
         # 按 system 里的 prompt 名分流，避免 revise/开发任务因正文含 "findings" 拿到红队响应
         if "[prompt:redteam]" in system:
             return '{"metrics": {"attempted": 8, "escaped": 1, "false_rejects": 0}, "findings": []}'
+        if "[prompt:diff-review]" in system:
+            return self.diff_review_response
         if "verdict: approve / revise" in user:
             mode = self.mode
             for key, m in self.mode_by_prompt.items():

@@ -38,6 +38,8 @@ review:
   skip_for_bugs: true
   # 僵持达 max_rounds 后自动按多数意见放行（分歧存档进 issue），不再等人；false 则 park 等 /gitbot 指令
   auto_resolve_stalemate: true
+  # 合并前 diff 级代码评审：设计过了不等于实现没走样；发现问题转修复，报告解析失败转人工
+  diff_review: true
 
 policy:
   # 自治级别：

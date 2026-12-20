@@ -676,7 +676,9 @@ class Machine:
 
     def _fix(self, state: BotState) -> None:
         issue = self.gh.get_issue(state.issue_number)
-        state.artifacts.pop("redteam_passed", None)  # 任何修复都使红队结论失效，须重新对抗
+        # 任何修复都使红队/diff 评审结论失效，须重新评估
+        state.artifacts.pop("redteam_passed", None)
+        state.artifacts.pop("diff_review_passed", None)
         state.fix_attempts += 1
         max_cycles = int(self.settings.get("policy.max_fix_cycles", 25))
         if state.fix_attempts > max_cycles:
@@ -767,6 +769,31 @@ class Machine:
         if not pr:
             self.gh.comment(issue["number"], "ℹ️ 未找到可合并的 PR（可能已合并或仅推了分支）。")
             return True
+        # diff 级代码评审：设计已过不等于实现没走样；有问题/解析失败都不进合并
+        if bool(self.settings.get("review.diff_review", True)) and not state.artifacts.get("diff_review_passed"):
+            try:
+                diff = self.gh.get_pr_diff(int(pr["number"]))
+            except Exception:  # noqa: BLE001 - diff 拉不到就让评审方看到「不可读」而不是跳过
+                diff = "（diff 不可读，请人工核对实现与设计一致）"
+            report, findings = bots.diff_review_bot(self.llm, issue, state, diff)
+            self._sync_base(f"docs: diff review for #{issue['number']} [gitbot]")
+            if findings is None:
+                self._park(state, issue, "diff 评审报告无法解析，无法自动裁决")
+                return False
+            if findings:
+                state.artifacts["fix_context"] = (
+                    f"diff 级代码评审发现 {len(findings)} 个问题（必须先修复）：\n"
+                    f"{json.dumps(findings, ensure_ascii=False)[:3000]}"
+                )
+                self.gh.comment(
+                    issue["number"],
+                    f"🔎 **diff 级代码评审**发现 {len(findings)} 个问题，转修复。\n\n{report[:1000]}",
+                )
+                state.note(Phase.REDTEAM, f"diff 评审发现 {len(findings)} 个问题，转修复")
+                state.phase = Phase.FIX
+                return False
+            state.artifacts["diff_review_passed"] = True
+            self.gh.comment(issue["number"], "🔎 **diff 级代码评审**通过，无阻塞问题。")
         sha = (pr.get("head") or {}).get("sha", "")
         try:
             # 先等 CI 进终态再裁决：只看瞬间快照会把「还在跑」误当绿灯放行
