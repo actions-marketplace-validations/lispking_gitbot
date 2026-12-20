@@ -77,6 +77,7 @@ def test_configure_git_keeps_token_out_of_git_config(tmp_path):
     _git(work, "add", "-A")
     _git(work, "commit", "-m", "init")
 
+    gh.token = "secret-token-xyz"  # 用可辨识 token 验证不落盘
     gh.configure_git()
     cfg = (work / ".git" / "config").read_text()
     assert "x-access-token" not in cfg  # token 不进仓库配置
@@ -86,7 +87,7 @@ def test_configure_git_keeps_token_out_of_git_config(tmp_path):
     assert oct(ask.stat().st_mode)[-3:] == "700"
     content = ask.read_text()
     assert "GITBOT_GIT_TOKEN" in content
-    assert gh.token not in content.replace("GITBOT_GIT_TOKEN", ""), "askpass 不得含字面 token"
+    assert "secret-token-xyz" not in content, "askpass 不得含字面 token"
     assert os.environ.get("GITBOT_GIT_TOKEN") == gh.token
 
     _git(work, "remote", "set-url", "origin", str(tmp_path / "origin.git"))
