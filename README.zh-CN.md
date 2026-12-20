@@ -1,9 +1,5 @@
 ![GitBot — 自动化软件工厂流水线](docs/assets/gitbot-banner.svg)
 
-# GitBot
-
-[English](README.md) | **简体中文** | [架构设计](docs/DESIGN.md)
-
 <p align="center">
   <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white">
@@ -13,6 +9,10 @@
   <img alt="Codex CLI" src="https://img.shields.io/badge/Executor-Codex%20CLI-1a1f2e">
   <img alt="PRs Welcome" src="https://img.shields.io/badge/PRs-Welcome-brightgreen.svg">
 </p>
+
+# GitBot
+
+[English](README.md) | **简体中文** | [架构设计](docs/DESIGN.md)
 
 > **把一个 GitHub 仓库变成全自动软件工厂。**  
 > 发起 issue，剩下的交给 bot 团队——从需求到可评审的 PR。
