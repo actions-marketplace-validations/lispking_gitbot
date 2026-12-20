@@ -1,0 +1,182 @@
+"""OpenAI 兼容接口客户端：chat 补全 + 工具调用 + token 用量采集 + 上下文装箱。"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from openai import OpenAI
+
+from .config import PROMPTS_DIR, Settings
+
+
+def estimate_tokens(text: str) -> int:
+    """粗略 token 估算（约 2 字符/token，CJK/EN 混排够用），避免引入分词器依赖。"""
+    return max(1, len(text) // 2)
+
+
+def box(items: list[tuple[str, int]], budget_tokens: int) -> str:
+    """按优先级把多段文本装进 token 预算（PR-Agent 式装箱，替代硬截断）。
+
+    items: (文本, 优先级) —— 优先级高者先装；装不下的段落丢弃并在末尾标注。
+    """
+    ranked = sorted(enumerate(items), key=lambda x: (-x[1][1], x[0]))
+    used = 0
+    kept: list[tuple[int, str]] = []
+    dropped = 0
+    for idx, (text, _pri) in ranked:
+        cost = estimate_tokens(text)
+        if used + cost <= budget_tokens:
+            kept.append((idx, text))
+            used += cost
+        else:
+            dropped += 1
+    kept.sort(key=lambda x: x[0])
+    out = "\n\n".join(t for _, t in kept)
+    if dropped:
+        out += f"\n\n…（另有 {dropped} 段上下文因预算 {budget_tokens} tokens 被丢弃）"
+    return out
+
+
+class LLM:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.client = OpenAI(base_url=settings.base_url, api_key=settings.api_key)
+        self.model = settings.model
+        self._usage = {"in": 0, "out": 0}
+        self._duration = 0.0
+
+    def load_prompt(self, name: str) -> str:
+        path = PROMPTS_DIR / f"{name}.md"
+        if not path.exists():
+            raise FileNotFoundError(f"提示词不存在: {path}")
+        return path.read_text(encoding="utf-8")
+
+    def drain_usage(self) -> dict[str, float]:
+        """取走并清零本次累计用量（machine 按阶段入账 state）。"""
+        usage = {"in": self._usage["in"], "out": self._usage["out"], "seconds": self._duration}
+        self._usage = {"in": 0, "out": 0}
+        self._duration = 0.0
+        return usage
+
+    def _record(self, resp: Any, started: float) -> None:
+        self._duration += time.time() - started
+        u = getattr(resp, "usage", None)
+        if u is not None:
+            self._usage["in"] += int(getattr(u, "prompt_tokens", 0) or 0)
+            self._usage["out"] += int(getattr(u, "completion_tokens", 0) or 0)
+
+    def chat(
+        self,
+        system: str,
+        user: str,
+        *,
+        history: list[dict[str, str]] | None = None,
+        json_mode: bool = False,
+        temperature: float = 0.4,
+    ) -> str:
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+        if history:
+            messages.extend(history)
+        messages.append({"role": "user", "content": user})
+
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+        }
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+
+        started = time.time()
+        resp = self.client.chat.completions.create(**kwargs)
+        self._record(resp, started)
+        content = resp.choices[0].message.content or ""
+        return content.strip()
+
+    def chat_json(self, system: str, user: str, **kw: Any) -> Any:
+        text = self.chat(system, user, json_mode=True, **kw)
+        # 容忍模型在 JSON 外包裹代码栅栏
+        if text.startswith("```"):
+            text = text.strip("`")
+            text = text[text.find("{"):]
+            text = text[: text.rfind("}") + 1]
+        return json.loads(text)
+
+    def tool_loop(
+        self,
+        system: str,
+        user: str,
+        tools: list[dict[str, Any]],
+        executor: dict[str, Any],
+        *,
+        max_turns: int = 40,
+        temperature: float = 0.2,
+    ) -> str:
+        """多轮工具调用循环。executor: tool_name -> callable(**kwargs) -> str。"""
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+
+        for _ in range(max_turns):
+            started = time.time()
+            resp = self.client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                tools=tools,
+                temperature=temperature,
+            )
+            self._record(resp, started)
+            msg = resp.choices[0].message
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": msg.content or "",
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.function.name,
+                                "arguments": tc.function.arguments,
+                            },
+                        }
+                        for tc in (msg.tool_calls or [])
+                    ]
+                    or None,
+                }
+            )
+
+            if not msg.tool_calls:
+                return (msg.content or "").strip()
+
+            for tc in msg.tool_calls:
+                name = tc.function.name
+                try:
+                    args = json.loads(tc.function.arguments or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                fn = executor.get(name)
+                if fn is None:
+                    result = f"错误: 未知工具 {name}"
+                else:
+                    try:
+                        result = str(fn(**args))
+                    except Exception as exc:  # noqa: BLE001 - agent 需要看到错误继续
+                        result = f"工具执行失败: {exc}"
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": result[:20000],
+                    }
+                )
+
+        return "达到最大轮数，任务未显式结束。"
+
+
+def read_template(name: str) -> str:
+    path = Path(__file__).resolve().parents[1] / "templates" / f"{name}.md"
+    return path.read_text(encoding="utf-8") if path.exists() else ""
