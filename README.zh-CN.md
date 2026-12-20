@@ -1,8 +1,8 @@
+![GitBot — 自动化软件工厂流水线](docs/assets/gitbot-banner.svg)
+
 # GitBot
 
 [English](README.md) | **简体中文** | [架构设计](docs/DESIGN.md)
-
-![GitBot — 自动化软件工厂流水线](docs/assets/gitbot-banner.svg)
 
 <p align="center">
   <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg">
@@ -35,6 +35,7 @@ GitBot 是一个**开源、原生跑在 GitHub 上的多智能体软件工程流
 - [定制扩展](#定制扩展)
 - [安全与成本](#安全与成本)
 - [架构设计](#架构设计)
+- [进阶：自托管整套流水线](#进阶自托管整套流水线模板模式)
 - [参与贡献](#参与贡献)
 
 ---
@@ -133,12 +134,34 @@ flowchart LR
 
 ## 快速开始
 
-### 1. 创建仓库
+### 1. 接入流水线（git 依赖）
 
-二选一：
+GitBot 以**工作流依赖**的方式被消费：你的仓库只保留一个 workflow 文件（外加可选的 `AGENTS.md` 与配置），流水线代码由本仓库提供。把 [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml) 复制为 `.github/workflows/gitbot.yml`，替换 `OWNER/gitbot` 为本仓库的 owner/name。两种等价形式：
 
-- **GitHub 模板**：点击本仓库 `Use this template` → `Create a new repository`。
-- **手动引入**：把 `.github/`、`gitbot/`、`gitbot/config.example.yml` 拷进新仓库。
+**A. Composite action** —— 调度与事件过滤由你的仓库掌控：
+
+```yaml
+- uses: actions/checkout@v7
+  with: {fetch-depth: 0}
+- uses: OWNER/gitbot@v1        # 钉 tag 而非分支
+  with:
+    base_url: ${{ secrets.GITBOT_BASE_URL }}
+    api_key: ${{ secrets.GITBOT_API_KEY }}
+    model: ${{ secrets.GITBOT_MODEL }}
+```
+
+**B. Reusable workflow** —— 最短；调度逻辑在依赖仓库里维护：
+
+```yaml
+jobs:
+  gitbot:
+    uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
+    with:
+      gitbot_repo: OWNER/gitbot
+    secrets: inherit
+```
+
+升级就是换 tag（`@v1` → `@v2`）。你的定制都在**你**的仓库（`gitbot/prompts/`、`gitbot/templates/`、`gitbot/config.yml`），升级不会碰它们；状态（`gitbot/state/`）与过程文档也留在你的仓库作为审计轨迹。
 
 ### 2. 配置模型接入（OpenAI 兼容）
 
@@ -168,35 +191,6 @@ flowchart LR
 也可在 **Actions → gitbot → Run workflow** 手动触发，并指定本次推进的阶段步数。
 
 默认 `policy.autonomy: plan-gate`（计划门）：设计 + 评审完成后**等你 `/gitbot approve` 才开始写代码**，小 bug 修复保持全自动；`full` 为全程无人值守。
-
-### 5. 或者以 git 依赖方式接入（已有仓库）
-
-不拷贝任何文件：在你的工作流里声明对本仓库的依赖即可。编排器代码放在依赖包里，状态（`gitbot/state/`）、过程文档和可选的 `gitbot/config.yml` 都落在**你的**仓库。
-
-**A. Composite action** —— 把 [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml) 复制为 `.github/workflows/gitbot.yml`，替换 `OWNER/gitbot`：
-
-```yaml
-- uses: actions/checkout@v7
-  with: {fetch-depth: 0}
-- uses: OWNER/gitbot@v1        # 钉 tag 而非分支
-  with:
-    base_url: ${{ secrets.GITBOT_BASE_URL }}
-    api_key: ${{ secrets.GITBOT_API_KEY }}
-    model: ${{ secrets.GITBOT_MODEL }}
-```
-
-**B. Reusable workflow** —— 更短，调度逻辑在依赖仓库里维护：
-
-```yaml
-jobs:
-  gitbot:
-    uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
-    with:
-      gitbot_repo: OWNER/gitbot
-    secrets: inherit
-```
-
-想自定义提示词/模板，在你的仓库加 `gitbot/prompts/` 或 `gitbot/templates/`（否则用依赖包自带的）。发布本仓库时请在设置中勾选 **Template repository**，方便他人一键整仓起步。
 
 ---
 
@@ -424,6 +418,17 @@ Workflow 仅申请 `contents: write`、`issues: write`、`pull-requests: write`�
 改性格改提示词，改流程改状态机，互不干扰。
 
 ---
+
+## 进阶：自托管整套流水线（模板模式）
+
+上面的依赖式是推荐默认。只有当你需要**持有并修改编排器本身**，或组织策略禁止引用外部 action（供应链隔离）时，才把整套流水线拷进自己的仓库：
+
+- **GitHub 模板**：点击本仓库 `Use this template` → `Create a new repository`，或
+- **手动引入**：把 `.github/`、`gitbot/`、`AGENTS.md`、`examples/` 拷进新仓库。
+
+此模式下 `GITBOT_CODE_ROOT` 未设置，编排器从你自己的检出运行；issue、状态、计划门等行为完全一致。代价是：你需要自己维护这份拷贝——上游的修复与新功能不会自动到达。
+
+发布本仓库时请在设置中勾选 **Template repository**，以启用一键起步。
 
 ## 参与贡献
 

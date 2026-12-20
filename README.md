@@ -1,8 +1,8 @@
+![GitBot — automated software factory pipeline](docs/assets/gitbot-banner.svg)
+
 # GitBot
 
 **English** | [简体中文](README.zh-CN.md) | [Architecture Design](docs/DESIGN.md)
-
-![GitBot — automated software factory pipeline](docs/assets/gitbot-banner.svg)
 
 <p align="center">
   <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg">
@@ -35,6 +35,7 @@ GitBot is an **open-source, GitHub-native multi-agent software engineering pipel
 - [Customization](#customization)
 - [Security & Cost Considerations](#security--cost-considerations)
 - [Architecture](#architecture)
+- [Advanced: self-host the pipeline](#advanced-self-host-the-pipeline-template-mode)
 - [Contributing](#contributing)
 
 ---
@@ -133,12 +134,34 @@ Every phase is idempotent: re-running the same step may re-emit documents or com
 
 ## Quick Start
 
-### 1. Create your repository
+### 1. Add the pipeline (git dependency)
 
-Either:
+GitBot is consumed as a **workflow dependency**: your repo keeps one workflow file (plus optional `AGENTS.md` and config) and the pipeline code ships from this repository. Copy [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml) to `.github/workflows/gitbot.yml` and replace `OWNER/gitbot` with this repository's owner/name. Two equivalent forms:
 
-- **Use the GitHub template**: `Use this template` → `Create a new repository`, or
-- **Copy manually**: bring `.github/`, `gitbot/`, and `gitbot/config.example.yml` into a new repo.
+**A. Composite action** — your repo owns the schedule and event filters:
+
+```yaml
+- uses: actions/checkout@v7
+  with: {fetch-depth: 0}
+- uses: OWNER/gitbot@v1        # pin a tag, not a branch
+  with:
+    base_url: ${{ secrets.GITBOT_BASE_URL }}
+    api_key: ${{ secrets.GITBOT_API_KEY }}
+    model: ${{ secrets.GITBOT_MODEL }}
+```
+
+**B. Reusable workflow** — shortest; the schedule lives in the dependency repo:
+
+```yaml
+jobs:
+  gitbot:
+    uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
+    with:
+      gitbot_repo: OWNER/gitbot
+    secrets: inherit
+```
+
+Upgrades are a tag bump (`@v1` → `@v2`). Your overrides live in **your** repo (`gitbot/prompts/`, `gitbot/templates/`, `gitbot/config.yml`), so upgrading never touches your customizations — and state (`gitbot/state/`) and process docs stay in your repo as your own audit trail.
 
 ### 2. Configure the model (OpenAI-compatible)
 
@@ -168,35 +191,6 @@ The pipeline is **event-driven with a scheduled fallback**: opening/labelling a 
 You can also trigger manually: **Actions → gitbot → Run workflow**, and choose how many steps to advance.
 
 By default (`policy.autonomy: plan-gate`), after design + review the pipeline **waits for your `/gitbot approve`** before writing code — small bug fixes stay fully automatic. Use `full` for hands-off mode.
-
-### 5. Or use it as a git dependency (existing repositories)
-
-Skip the copy entirely: declare this repository in your workflow and keep your repo clean. The orchestrator code lives in the dependency; state (`gitbot/state/`), process docs, and your optional `gitbot/config.yml` live in **your** repository.
-
-**A. Composite action** — copy [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml) to `.github/workflows/gitbot.yml` and replace `OWNER/gitbot`:
-
-```yaml
-- uses: actions/checkout@v7
-  with: {fetch-depth: 0}
-- uses: OWNER/gitbot@v1        # pin a tag, not a branch
-  with:
-    base_url: ${{ secrets.GITBOT_BASE_URL }}
-    api_key: ${{ secrets.GITBOT_API_KEY }}
-    model: ${{ secrets.GITBOT_MODEL }}
-```
-
-**B. Reusable workflow** — even shorter, scheduling lives in the dependency repo:
-
-```yaml
-jobs:
-  gitbot:
-    uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
-    with:
-      gitbot_repo: OWNER/gitbot
-    secrets: inherit
-```
-
-Override prompts/templates by adding `gitbot/prompts/` or `gitbot/templates/` to your repo (bundled versions are used otherwise). When publishing this repository, tick **Template repository** in settings so others can also start from a full copy.
 
 ---
 
@@ -424,6 +418,17 @@ Summary of the three layers:
 Change personality → prompts. Change flow → state machine. They stay decoupled.
 
 ---
+
+## Advanced: self-host the pipeline (template mode)
+
+The dependency form above is the recommended default. Copy the whole pipeline into your own repository only when you must **own and modify the orchestrator itself**, or your org forbids referencing external actions (supply-chain policy):
+
+- **Use the GitHub template**: `Use this template` → `Create a new repository`, or
+- **Copy manually**: bring `.github/`, `gitbot/`, `AGENTS.md`, and `examples/` into a new repo.
+
+In this mode `GITBOT_CODE_ROOT` is unset and the orchestrator runs from your own checkout; issues, state, plan gate, and everything else behave identically. The trade-off: you maintain your copy — upstream fixes and features do not reach you automatically.
+
+When publishing this repository on GitHub, tick **Template repository** in settings to enable the one-click start.
 
 ## Contributing
 
