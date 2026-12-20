@@ -329,3 +329,38 @@ def test_review_stalemate_auto_proceeds_with_dissent(machine_factory, fake_gh, s
     bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
     assert any("放行实施" in b and "分歧存档" in b for b in bodies)
     assert st.artifacts.get("review_status") == "approved"
+
+
+def test_subtask_fast_track_skips_heavy_stages(machine_factory, fake_gh, settings, stub_agents, monkeypatch):
+    """子任务快速通道：跳过需求/设计/评审/发布准备，直接实施→测试→红蓝。"""
+    from gitbot.orchestrator import bots
+
+    called = {"analyst": 0, "architect": 0, "review": 0, "ops": 0}
+    monkeypatch.setattr(bots, "analyst_bot", lambda *a, **k: called.__setitem__("analyst", called["analyst"] + 1))
+    monkeypatch.setattr(bots, "architect_bot", lambda *a, **k: called.__setitem__("architect", called["architect"] + 1))
+    monkeypatch.setattr(bots, "ops_bot", lambda *a, **k: called.__setitem__("ops", called["ops"] + 1) or "清单")
+
+    fake_gh.issues[80] = {
+        "number": 80, "title": "子A", "body": "goal + acceptance", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=15)
+    assert 80 in fake_gh.closed
+    assert called["analyst"] == 0 and called["architect"] == 0 and called["ops"] == 0
+    assert stub_agents["dev"] == 1 and stub_agents["test"] == 1
+    bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
+    assert any("快速通道" in b for b in bodies)
+
+
+def test_subtask_fast_track_can_be_disabled(machine_factory, fake_gh, settings, stub_agents):
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "fast_track_subtasks": False}
+    fake_gh.issues[81] = {
+        "number": 81, "title": "子B", "body": "g", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=2)
+    assert st.phase is Phase.DESIGN  # 关闭快速通道后走完整流程（analyze→design）

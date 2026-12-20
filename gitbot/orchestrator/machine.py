@@ -211,6 +211,17 @@ class Machine:
             if self.labels["bug"] in names:
                 state.artifacts["is_bug"] = True
             self.gh.add_labels(issue["number"], [self.labels["in_progress"]])
+            if self.labels["subtask"] in names and bool(self.settings.get("policy.fast_track_subtasks", True)):
+                # 子任务快速通道：拆分时已带目标+验收、父任务设计已定，直接落地
+                state.artifacts["is_subtask"] = True
+                state.phase = Phase.IMPLEMENT
+                self.gh.comment(
+                    issue["number"],
+                    "🤖 GitBot 已接管本子任务，⚡ **快速通道**：继承父任务设计，直接进入实施"
+                    "（跳过需求分析/设计/评审/发布准备，保留测试与红蓝对抗）。",
+                )
+                state.note(Phase.IMPLEMENT, "子任务快速通道：直接实施")
+                return
             self.gh.comment(
                 issue["number"],
                 f"🤖 GitBot 已接管本 issue，进入**需求分析**阶段。\n\n"
@@ -280,8 +291,8 @@ class Machine:
             self.gh.add_labels(issue["number"], [self.labels["parent"]])
             self.gh.comment(
                 issue["number"],
-                f"🧩 **需求较大，已拆分为 {len(nums)} 个子任务**：{', '.join(nums)}。\n\n"
-                f"子任务将逐个自动处理，全部完成后自动关闭本父任务。",
+                f"🧩 **已拆分为 {len(nums)} 个细粒度子任务**：{', '.join(nums)}。\n\n"
+                f"子任务走快速通道（继承本设计直接实施），逐个自动处理；全部完成后自动关闭本父任务。",
             )
             state.note(Phase.ANALYZE, f"拆分子任务: {', '.join(nums)}")
             state.phase = Phase.DONE
@@ -436,7 +447,10 @@ class Machine:
 
         if passed:
             state.artifacts.pop("fix_context", None)
-            state.phase = Phase.OPS
+            if state.artifacts.get("is_subtask") and bool(self.settings.get("policy.fast_track_subtasks", True)):
+                state.phase = Phase.REDTEAM  # 发布准备属于整体交付，子任务跳过
+            else:
+                state.phase = Phase.OPS
         else:
             state.artifacts["fix_context"] = report[:3000]
             if bool(self.settings.get("policy.auto_file_bugs", True)) and not state.artifacts.get("bug_filed"):

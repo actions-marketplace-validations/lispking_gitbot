@@ -187,6 +187,7 @@ Allow Actions to create pull requests if your repo exposes that option.
 ### 4. Start the pipeline
 
 - **Have a clear requirement**: open an issue and add the `gitbot:target` label (bots can also infer intent from the description).
+- **Every task is split fine**: the analyst always decomposes the issue into `gitbot:subtask` children sized for one agent session (1-3 files, independently testable, dependency-ordered) — fine granularity is what makes implementation fast. Subtasks fast-track straight to implementation, inheriting the parent design.
 - **No ideas yet**: do nothing. After enough idle runs, the brainstorm team files `gitbot:idea` issues for you to pick.
 
 The pipeline is **event-driven with a scheduled fallback**: opening/labelling a `gitbot:target` or `gitbot:bug` issue, or posting a `/gitbot …` comment, triggers a run in seconds; the cron (`7,37 * * * *`) keeps things moving for CI self-healing and idle brainstorming.
@@ -242,6 +243,7 @@ review:
 
 policy:
   autonomy: full              # full=fully autonomous (default) | plan-gate | manual
+  fast_track_subtasks: true   # subtasks inherit parent design and skip to implement
   auto_file_bugs: true        # file bug issue on test FAIL (closed when fixed)
   redteam_auto_file: true     # file bug issue on red-team finding (once)
   auto_create_pr: true

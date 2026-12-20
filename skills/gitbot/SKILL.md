@@ -79,7 +79,7 @@ Then confirm all three:
 | Build a feature | Open an issue; label `gitbot:target`; title = outcome, body = constraints + acceptance hints |
 | Report a bug | Open an issue; label `gitbot:bug` (skips multi-round review, straight to fix) |
 | No ideas | Do nothing — after idle runs the brainstorm team files `gitbot:idea` issues to accept/reject |
-| Too big | Just open the issue; the analyst splits it into `gitbot:subtask` children automatically |
+| Too big / new feature | Just open the issue; the analyst always splits it into fine `gitbot:subtask` children (1-3 files, independently testable) that fast-track to implementation |
 
 Pipeline is event-driven (seconds) with a 30-minute cron fallback. Default autonomy is
 **full**: the whole chain (design → review → code → tests → red team → auto-merge) runs
@@ -103,6 +103,7 @@ remove `gitbot:needs-human` to resume a parked issue.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
+| `policy.fast_track_subtasks` | `true` | subtasks inherit parent design, skip to implement |
 | `policy.autonomy` | `full` | `full` hands-off (default) · `plan-gate` human approves plan · `manual` approve everything |
 | `policy.max_fix_cycles` | `25` | auto-fix attempts before parking |
 | `budget.max_tokens_per_issue` | `2000000` | per-issue circuit breaker (0 = off) |
