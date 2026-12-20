@@ -1,8 +1,8 @@
-name: "GitBot"
-description: "Issue-driven multi-agent software engineering pipeline — requirements, design, review, implementation, testing, release prep, red team. Open an issue; the bot team ships a PR."
+name: "GitBot Engineering Pipeline"
+description: "Issue-driven multi-agent pipeline: open an issue, the bot team ships a tested PR."
 author: "GitBot"
 branding:
-  icon: "bot"
+  icon: "cpu"
   color: "purple"
 
 inputs:
