@@ -1,0 +1,416 @@
+# GitBot
+
+[English](README.md) | **简体中文** | [架构设计](docs/DESIGN.md)
+
+![GitBot — 自动化软件工厂流水线](docs/assets/gitbot-banner.svg)
+
+<p align="center">
+  <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg">
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white">
+  <img alt="GitHub Actions" src="https://img.shields.io/badge/GitHub%20Actions-Orchestration-2088FF?logo=githubactions&logoColor=white">
+  <img alt="OpenAI Compatible" src="https://img.shields.io/badge/OpenAI-Compatible-412991?logo=openai&logoColor=white">
+  <img alt="Multi-Agent" src="https://img.shields.io/badge/Multi--Agent-Pipeline-3dd68c">
+  <img alt="Codex CLI" src="https://img.shields.io/badge/Executor-Codex%20CLI-1a1f2e">
+  <img alt="PRs Welcome" src="https://img.shields.io/badge/PRs-Welcome-brightgreen.svg">
+</p>
+
+> **把一个 GitHub 仓库变成全自动软件工厂。**  
+> 发起 issue，剩下的交给 bot 团队——从需求到可评审的 PR。
+
+GitBot 是一个**开源、原生跑在 GitHub 上的多智能体软件工程流水线**。由 GitHub Actions 定时任务驱动一套可中断续跑的状态机，串起完整工程流程：需求分析 → 多方案设计 → 多轮技术审核 → 开发实施 → 测试验收 → 运维发布准备 → 红蓝对抗——每个关卡都保留人工介入能力。
+
+---
+
+## 目录
+
+- [为什么需要 GitBot](#为什么需要-gitbot)
+- [核心特性](#核心特性)
+- [工作原理](#工作原理)
+- [Bot 团队](#bot-团队)
+- [快速开始](#快速开始)
+- [配置说明](#配置说明)
+- [工作流状态机](#工作流状态机)
+- [人工指令](#人工指令)
+- [目录结构](#目录结构)
+- [定制扩展](#定制扩展)
+- [安全与成本](#安全与成本)
+- [架构设计](#架构设计)
+- [参与贡献](#参与贡献)
+
+---
+
+## 为什么需要 GitBot
+
+多数「AI 编程」工具止步于生成一段 diff。真实软件工程是一条**由可问责决策组成的流水线**：
+
+| 痛点 | GitBot 的回答 |
+|------|----------------|
+| 一次生成没有设计、没有评审、没有测试 | 完整状态机 + 多角色评审 + 独立验收 |
+| Agent 执行过程黑盒、难以审计 | 每一步产出都是 git 文档；每个决策回写 issue 评论 |
+| 「凭感觉写代码」容易失控 | 提示词 + 模板 + 策略门禁；最终决策权在人 |
+| 仓库闲置时不会自我改进 | 空闲时脑洞组主动产出 `gitbot:idea` issue，可接受可否决 |
+| 被单一模型厂商绑定 | 任何 OpenAI 兼容接口开箱即用 |
+
+**设计目标**
+
+1. 配置一次 `base_url` + API Key，即可获得一条自动运转的工程流水线。
+2. 以 issue 为需求与通信载体；bot 之间通过标签与评论协作。
+3. 没有 issue ≠ 停摆：脑洞组持续产出可落地的产品点子。
+4. 全程可审计：过程文档与状态进 git，决策落在 issue 上。
+
+**非目标**
+
+- 不替代人类做最终产品决策（默认 PR 合并、发布仍需人工把关）。
+- 不追求「一次跑完全部」——单次运行有时间预算，状态机保证可中断续跑。
+- 不绑定特定 LLM 厂商。
+
+---
+
+## 核心特性
+
+- **GitHub 原生编排** — 无需外部服务器或常驻进程；Actions cron + `workflow_dispatch`。
+- **可中断续跑的状态机** — 超时不丢进度；并发组防止重复运行。
+- **混合执行模型** — 策划类角色走提示词 LLM；开发/测试角色走无头编码 Agent（Codex CLI，内置循环兜底）。
+- **多审核人设计门禁** — 架构 / 安全 / DX 三人多轮讨论，逐轮给出 `approve / revise / reject`。
+- **独立测试验收** — 独立 Agent 验证 PR、补用例、产出测试报告与 PASS/FAIL。
+- **红蓝对抗** — 自动排查安全与逻辑漏洞；发现问题自动开 `gitbot:bug` issue。
+- **自愈式修复** — 测试失败与红队发现回流进「修复 → 回归测试」循环（`max_fix_cycles` 封顶）。
+- **空闲脑洞工厂** — 多人格头脑风暴，把产品点子自动开成 issue。
+- **人工控制面** — issue 评论 `/gitbot approve | revise | stop`；去掉标签即暂停；流水线卡住时打 `needs-human` 标签。
+- **可插拔执行器** — `mode: codex | builtin | cli`；Codex 使用隔离 `CODEX_HOME`，绝不污染本机 `~/.codex`。
+
+---
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    A[监控 Issue] -->|有需求 issue| B[需求分析]
+    B --> C[详细设计<br/>多方案选型]
+    C --> D[技术审核组<br/>多轮讨论]
+    D -->|通过| E[开发实施]
+    D -->|打回| C
+    E --> F[测试验收]
+    F -->|FAIL| G[修复]
+    G --> F
+    F -->|PASS| H[运维发布准备]
+    H --> I[红蓝对抗]
+    I -->|发现问题| J[Bug Issue]
+    J --> G
+    I -->|通过| K[完成]
+    A -->|没有 issue| L[脑洞大开组<br/>想产品点子]
+    L -->|产出 idea issue| A
+```
+
+**每次定时运行会发生什么**
+
+1. 读取 `gitbot/state/state.json`（或冷启动）。
+2. 按 `workflow.steps_per_run`（默认 1）推进当前阶段。
+3. 把过程文档写入 `gitbot/docs/issue-<n>/`，并在 issue 上回写进度评论。
+4. 将状态与文档提交回基线分支（提交信息带 `[gitbot]` 后缀，便于过滤）。
+
+状态机每步幂等：重复执行同一步只会重复产出文档/评论，不会把流程推进两次。
+
+---
+
+## Bot 团队
+
+| 角色 | 做什么 | 执行方式 |
+|------|--------|----------|
+| 需求分析师 | 把 issue 变成可验收的需求文档 | LLM 提示词 |
+| 方案架构师 | ≥2 个候选方案对比、选型、详细设计 | LLM 提示词 |
+| 技术审核组 | 架构 / 安全 / DX 三人多轮评审 | LLM 提示词 |
+| 开发实施 | 真实编码、跑测试、提交分支与 PR | Codex CLI（内置循环兜底） |
+| 测试验收 | 独立验证、补用例、给 PASS/FAIL | Codex CLI（内置循环兜底） |
+| 运维 | 发布清单、回滚方案、监控告警 | LLM 提示词 |
+| 红队 | 发现安全/逻辑漏洞，自动开 bug issue | LLM 提示词 |
+| 脑洞大开组 | 没需求时头脑风暴产品点子，自动开 idea issue | LLM 提示词（多人格） |
+
+> 策划类角色产出的是文档与判断；  
+> 开发/测试角色需要真实读写文件、执行命令——因此以带工具的 Agent 运行，而不是纯对话。
+
+---
+
+## 快速开始
+
+### 1. 创建仓库
+
+二选一：
+
+- **GitHub 模板**：点击本仓库 `Use this template` → `Create a new repository`。
+- **手动引入**：把 `.github/`、`gitbot/`、`gitbot/config.example.yml` 拷进新仓库。
+
+### 2. 配置模型接入（OpenAI 兼容）
+
+进入仓库 **Settings → Secrets and variables → Actions**，添加：
+
+| Secret | 必填 | 说明 | 示例 |
+|--------|------|------|------|
+| `GITBOT_BASE_URL` | ✅ | OpenAI 兼容接口地址 | `https://api.openai.com/v1` |
+| `GITBOT_API_KEY` | ✅ | API Key | `sk-...` |
+| `GITBOT_MODEL` | 可选 | 模型名（默认 `deepseek-flash`） | `deepseek-flash` |
+
+支持任意 OpenAI 兼容服务：OpenAI、DeepSeek、Moonshot、通义、小米大模型、第三方能力网关、vLLM/Ollama 等。
+
+开发/测试 bot 默认由 **Codex CLI** 无头执行。Codex 原生讲 OpenAI 协议——用的就是上面同一套 `base_url` + key，无需协议转换代理。未配置 Secrets 时 workflow 会快速失败并给出配置指引。
+
+### 3. 打开 Actions 写权限
+
+**Settings → Actions → General → Workflow permissions** 选择 **Read and write permissions**。  
+若仓库提供该选项，允许 Actions 创建 Pull Request。
+
+### 4. 启动流水线
+
+- **有明确需求**：新建 issue，贴上标签 `gitbot:target`（bot 也会从描述中识别）。
+- **没有想法**：什么都不做。空闲若干次运行后，脑洞大开组会自动产出 `gitbot:idea` issue 供你挑选。
+
+流水线是**事件驱动 + 定时兜底**：新建/打标签 `gitbot:target` 或 `gitbot:bug` issue、或评论 `/gitbot …`，秒级触发一次运行；cron（`7,37 * * * *`）负责 CI 自愈与空闲脑洞这类定时推进。  
+也可在 **Actions → gitbot → Run workflow** 手动触发，并指定本次推进的阶段步数。
+
+默认 `policy.autonomy: plan-gate`（计划门）：设计 + 评审完成后**等你 `/gitbot approve` 才开始写代码**，小 bug 修复保持全自动；`full` 为全程无人值守。
+
+---
+
+## 配置说明
+
+非敏感配置在 `gitbot/config.yml`（不存在时自动使用 `gitbot/config.example.yml`）。**切勿把 API Key 写进 YAML**——敏感项一律通过 Actions Secrets 注入环境变量。
+
+```yaml
+workflow:
+  steps_per_run: 1            # 每次运行推进几步
+  brainstorm_every_n_runs: 4  # 空闲多少次后开脑洞
+  max_run_seconds: 1500       # 内置循环软超时（秒）
+
+context:
+  token_budget: 3000          # 上下文装箱预算（估算 token），替代硬截断
+
+budget:
+  max_tokens_per_issue: 400000 # issue 级预算熔断（0=不启用）
+  max_usd_per_issue: 5.0        # issue 级金额熔断（估算，0=不启用）
+  usd_per_1m_tokens: 2.0        # 金额估算单价
+
+review:
+  max_rounds: 5               # 审核最多讨论几轮（问题单跨轮 resolve/reopen）
+  require_all_approvals: true # true=三人全票；false=两票可通过
+  skip_for_bugs: true         # bug issue 跳过多轮审核，直接实施
+
+policy:
+  autonomy: plan-gate         # full=全自动 | plan-gate=计划门（等 /gitbot approve，bug 除外）| manual=全部人工批
+  auto_file_bugs: true        # 测试失败自动开 bug issue（修复后联动关闭）
+  redteam_auto_file: true     # 红队发现自动开 bug issue（只开一次）
+  auto_create_pr: true
+  auto_merge: false           # 谨慎：PR 自动合并（默认关闭）
+  max_fix_cycles: 3           # 修复轮数上限，超限移交人工
+  pr_self_heal: true          # gitbot PR 的 CI 失败自动进修复循环
+
+implementation:
+  mode: codex                 # codex | builtin | cli
+  codex_sandbox: danger-full-access  # Actions 隔离环境；本机请用 workspace-write
+  codex_wire_api: chat        # chat=Chat Completions；responses=Responses API
+  codex_timeout_seconds: 1500
+  codex_extra_flags: ""
+  cli_command: ""             # mode=cli 时的命令模板，{task} 替换为任务文件路径
+  max_agent_turns: 40         # 内置循环兜底
+  turn_timeout: 120
+
+labels:
+  target: "gitbot:target"
+  idea: "gitbot:idea"
+  bug: "gitbot:bug"
+  subtask: "gitbot:subtask"
+  parent: "gitbot:parent"
+  in_progress: "gitbot:working"
+  done: "gitbot:done"
+  needs_human: "gitbot:needs-human"
+```
+
+### 开发/测试执行器
+
+| `implementation.mode` | 适用场景 |
+|----------------------|----------|
+| `codex`（默认） | Codex CLI 无头执行，对接任意 OpenAI 兼容端点 |
+| `builtin` | 零依赖内置工具循环（`list_files` / `read_file` / `write_file` / `run_command` / `finish`） |
+| `cli` | 任意外部 agent 命令；`{task}` 会被替换为任务说明文件路径 |
+
+Codex 运行在**隔离的 `CODEX_HOME`**（`gitbot/.run-cache/codex-home/`）：
+
+- 不碰你本机的 `~/.codex`。
+- API Key 通过 `env_key = "GITBOT_API_KEY"` 引用环境变量，**不落盘**。
+- `approval_policy = "never"` 保证 CI 无人值守。
+
+自动生成的 `config.toml` 示例：
+
+```toml
+model = "你的模型名"
+model_provider = "gitbot"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+[model_providers.gitbot]
+base_url = "https://你的第三方端点/v1"
+env_key = "GITBOT_API_KEY"
+wire_api = "chat"
+```
+
+若网关只支持 Responses API，把 `codex_wire_api` 改为 `responses`。
+
+> **为什么选 Codex 而不是 Claude Code？**  
+> 本模板面向任意 OpenAI 兼容端点。Codex 原生支持自定义 `model_providers`（`base_url` + `env_key` + `wire_api`），直接复用 `GITBOT_BASE_URL` / `GITBOT_API_KEY`。Claude Code 只讲 Anthropic Messages 协议，接 OpenAI 兼容端点还需要再套一层协议转换代理——多一个组件、多一层排错。
+
+---
+
+## 工作流状态机
+
+每次运行推进若干步（默认 1，可配置）。状态持久化在 `gitbot/state/state.json`，过程文档落在 `gitbot/docs/issue-<n>/`。
+
+| 阶段 | 动作 | 下一步 |
+|------|------|--------|
+| `waiting_issue` | 选中 `gitbot:target`（或 `gitbot:bug`）issue | 有 → `analyze`；空转达阈值 → `brainstorm` |
+| `brainstorm` | 多人格头脑风暴，开 `gitbot:idea` issue | `waiting_issue` |
+| `analyze` | 产出需求文档 `01-requirements.md` | `design` |
+| `design` | 候选方案对比 + 详细设计 `02-design.md` | `review` |
+| `review` | 三审核人表态，每轮写 `03-review-round-N.md` | 全票通过 → `implement`；否则修订设计再审 |
+| `implement` | 开发 bot 编码，推分支 + 开 PR | `test` |
+| `test` | 测试 bot 验收，写 `05-test-report.md` | PASS → `ops`；FAIL → `fix` |
+| `ops` | 发布清单 `06-release-checklist.md` | `redteam` |
+| `redteam` | 红队报告 `07-redteam-report.md` | 无高危 → 关闭 issue；有 → 开 bug issue 进 `fix` |
+| `fix` | 修复问题 | `test`（回归） |
+
+**并发与恢复**
+
+- Job `timeout-minutes` 与 `workflow.max_run_seconds` 双重限制单次消耗；退出前先保存状态。
+- `concurrency: group: gitbot` + `cancel-in-progress: false`：同一仓库任意时刻只有一个编排在跑，排队而非互踩。
+- 自动修复超过 `policy.max_fix_cycles` 后，issue 打上 `gitbot:needs-human` 并释放流水线，处理下一 issue。
+
+---
+
+## 人工指令
+
+在**正在处理的 issue 评论**中发送：
+
+| 指令 | 作用 |
+|------|------|
+| `/gitbot approve` | 审核阶段强制通过，进入实施 |
+| `/gitbot revise <意见>` | 按你的意见修订设计，进入下一轮审核 |
+| `/gitbot stop` | 停止本 issue 的自动流程 |
+
+**标签控制**
+
+| 操作 | 效果 |
+|------|------|
+| 去掉 `gitbot:target` / `gitbot:bug` | bot 不再选中该 issue |
+| 打上 `gitbot:done` | 标记完成，选题时跳过 |
+| 去掉 `gitbot:needs-human` | 人工处理完毕后恢复自动流程 |
+
+---
+
+## 目录结构
+
+```text
+.github/workflows/gitbot.yml   # 定时编排入口
+gitbot/
+  config.example.yml           # 非敏感配置模板
+  requirements.txt             # Python 依赖
+  prompts/                     # 各角色提示词（可自行改写）
+    analyst.md  architect.md  brainstorm.md  developer.md
+    ops.md  redteam.md  tester.md
+    reviewer_arch.md  reviewer_security.md  reviewer_dx.md
+  templates/                   # 产出文档模板
+    requirements.md  design.md  review-round.md
+    test-report.md  release-checklist.md  redteam-report.md
+  orchestrator/                # 状态机 + LLM + agent 循环 + GitHub 操作
+    machine.py  state.py  bots.py  llm.py
+    agent_loop.py  github_ops.py  config.py  __main__.py
+  docs/issue-<n>/              # 每个 issue 的过程文档（自动生成，入库）
+  state/state.json             # 工作流状态（自动生成，入库）
+  .run-cache/                  # 运行时缓存（gitignore）
+docs/DESIGN.md                 # 架构深度设计
+docs/assets/gitbot-banner.svg  # README 封面横幅
+LICENSE                        # MIT 许可证
+README.md / README.zh-CN.md    # 本文档（英 / 中）
+```
+
+**入库 vs. 忽略**
+
+| 路径 | 是否入库 | 原因 |
+|------|----------|------|
+| 源码、提示词、模板、workflow | ✅ | 项目本体 |
+| `gitbot/state/`、`gitbot/docs/` | ✅ | 审计与可回放历史 |
+| `gitbot/config.yml` | ❌ | 可能含本地覆盖；密钥在 Actions Secrets |
+| `gitbot/.run-cache/` | ❌ | Codex 隔离 HOME / 运行时缓存 |
+
+---
+
+## 定制扩展
+
+| 想做的事 | 改哪里 |
+|----------|--------|
+| 调整角色性格 / 评审标准 | 编辑 `gitbot/prompts/*.md` |
+| 调整产出文档格式 | 编辑 `gitbot/templates/*.md` |
+| 增删审核人 | `gitbot/orchestrator/bots.py` 中的 `REVIEWERS` |
+| 新增阶段（性能压测、依赖审计等） | `state.Phase` + `machine` 对应 `_xxx` 方法 + `bots` 对应函数 |
+| 换其他执行 agent | `implementation.mode: cli` + `cli_command`（或继续用 codex，调 `codex_*`） |
+| 接入自建模型网关 | `GITBOT_BASE_URL` 指向网关即可 |
+| 只跑部分流程 | `steps_per_run: 1` + 手动 `workflow_dispatch` 精确推进 |
+| 调整节奏 | `cron` 表达式 + `steps_per_run` + `brainstorm_every_n_runs` |
+
+---
+
+## 安全与成本
+
+**成本**
+
+- 每次运行会调用数次到数十次 LLM（审核多轮、agent 执行时更多）。
+- 请在模型服务商侧设置消费上限；合理调节 `steps_per_run`、`review.max_rounds`、`implementation.max_agent_turns`、`workflow.max_run_seconds`。
+
+**安全**
+
+- 开发/测试 bot 在 GitHub Actions 隔离环境运行。Codex 在此使用 `danger-full-access`（适用于一次性 runner）；**本机手动跑请改为 `workspace-write`**。
+- 模型生成的命令**会被真实执行**——不要在持有生产凭据的环境中运行。
+- API Key 只存放在 Secrets，经环境变量注入（Codex 侧用 `env_key` 引用，不写入配置文件）。
+- 内置兜底 agent 对危险命令有黑名单（`rm -rf /`、`mkfs`、fork bomb 等）与超时；文件读写限制在 `GITHUB_WORKSPACE` 内。
+- 红队检查项包含日志/文档中的敏感信息泄露；提示词层禁止输出真实密钥。
+- `auto_merge` 默认关闭——合并 PR 请显式开启并充分信任流水线。
+
+**最小权限**
+
+Workflow 仅申请 `contents: write`、`issues: write`、`pull-requests: write`——满足提交状态/文档、issue 评论、创建 PR 的最小需要。
+
+---
+
+## 架构设计
+
+分层原则、状态持久化取舍、审核轮次协议与关键设计决策记录，见：
+
+- **[docs/DESIGN.md](docs/DESIGN.md)** — 面向要二次开发或审计 GitBot 的工程师。
+
+三层摘要：
+
+| 层 | 职责 | 不包含 |
+|----|------|--------|
+| 触发层（Actions） | 决定「什么时候跑」 | 业务逻辑 |
+| 编排层（`gitbot/orchestrator/`） | 决定「现在该做什么」 | 各角色话术 |
+| 知识层（`prompts/`、`templates/`、`docs/`） | 决定「bot 怎么说、产出长什么样」 | 执行逻辑 |
+
+改性格改提示词，改流程改状态机，互不干扰。
+
+---
+
+## 参与贡献
+
+欢迎 Issue 与 Pull Request。
+
+1. Fork 并创建特性分支。
+2. 提示词/模板请保持自包含；优先改 `prompts/`，避免在 Python 里硬编码话术。
+3. 若改动状态转移，请同步更新 `docs/DESIGN.md` 与本文档中的阶段表。
+4. 请勿提交密钥、含凭据的 `config.yml` 或 `.run-cache/`。
+
+---
+
+## 许可证
+
+基于 [MIT License](LICENSE) 开源。
+
+```
+Copyright (c) 2026 lispking
+```

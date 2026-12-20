@@ -1,0 +1,416 @@
+# GitBot
+
+**English** | [简体中文](README.zh-CN.md) | [Architecture Design](docs/DESIGN.md)
+
+![GitBot — automated software factory pipeline](docs/assets/gitbot-banner.svg)
+
+<p align="center">
+  <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg">
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white">
+  <img alt="GitHub Actions" src="https://img.shields.io/badge/GitHub%20Actions-Orchestration-2088FF?logo=githubactions&logoColor=white">
+  <img alt="OpenAI Compatible" src="https://img.shields.io/badge/OpenAI-Compatible-412991?logo=openai&logoColor=white">
+  <img alt="Multi-Agent" src="https://img.shields.io/badge/Multi--Agent-Pipeline-3dd68c">
+  <img alt="Codex CLI" src="https://img.shields.io/badge/Executor-Codex%20CLI-1a1f2e">
+  <img alt="PRs Welcome" src="https://img.shields.io/badge/PRs-Welcome-brightgreen.svg">
+</p>
+
+> **Turn a GitHub repository into a full software factory.**  
+> Open an issue — a team of specialized bots takes it from requirements to a reviewed PR.
+
+GitBot is an **open-source, GitHub-native multi-agent software engineering pipeline**. A GitHub Actions cron job drives a resumable state machine that runs a complete engineering workflow: requirements analysis → multi-option design → multi-round technical review → implementation → testing → release preparation → red-team security review — with human oversight at every gate.
+
+---
+
+## Table of Contents
+
+- [Why GitBot](#why-gitbot)
+- [Features](#features)
+- [How It Works](#how-it-works)
+- [The Bot Team](#the-bot-team)
+- [Quick Start](#quick-start)
+- [Configuration](#configuration)
+- [Workflow State Machine](#workflow-state-machine)
+- [Human-in-the-Loop Commands](#human-in-the-loop-commands)
+- [Directory Structure](#directory-structure)
+- [Customization](#customization)
+- [Security & Cost Considerations](#security--cost-considerations)
+- [Architecture](#architecture)
+- [Contributing](#contributing)
+
+---
+
+## Why GitBot
+
+Most “AI coding” tools stop at generating a diff. Real software engineering is a **pipeline of accountable decisions**:
+
+| Problem | GitBot’s answer |
+|---------|-----------------|
+| Single-shot generation has no design, no review, no tests | Full state machine with multi-role review and independent QA |
+| Agent runs are opaque and hard to audit | Every artifact is a git document; every decision is an issue comment |
+| “Vibe coding” drifts without constraints | Prompt + template + policy gates; humans keep the final say |
+| Idle repos never improve themselves | Idle brainstorming produces `gitbot:idea` issues you can accept or reject |
+| Vendor lock-in on model APIs | Any OpenAI-compatible endpoint works out of the box |
+
+**Design goals**
+
+1. Configure `base_url` + API key once, get a self-running engineering pipeline.
+2. Issues are the unit of work; bots communicate through issue labels and comments.
+3. No issue ≠ no progress: the brainstorm team keeps producing product ideas.
+4. Fully auditable: process docs and state live in git, decisions land on issues.
+
+**Non-goals**
+
+- Not a replacement for human product judgment (PR merge and release remain human-gated by default).
+- Not “one shot, ship everything” — each run has a time budget; the state machine is interruptible and resumable.
+- Not bound to a single LLM vendor.
+
+---
+
+## Features
+
+- **GitHub-native orchestration** — no external server, no daemon; Actions cron + `workflow_dispatch`.
+- **Resumable state machine** — progress survives timeouts; concurrency group prevents overlapping runs.
+- **Hybrid bot execution** — planning roles use prompt-driven LLM calls; implement/test roles run headless coding agents (Codex CLI, with built-in fallback).
+- **Multi-reviewer design gate** — architecture, security, and DX reviewers debate across rounds with `approve / revise / reject` verdicts.
+- **Independent testing** — a separate test agent verifies the PR, writes a test report, and returns PASS/FAIL.
+- **Red-team security pass** — automated vulnerability and logic-flaw hunting; findings auto-file `gitbot:bug` issues.
+- **Self-healing bugs** — test failures and red-team hits re-enter the fix → test loop (bounded by `max_fix_cycles`).
+- **Idea factory when idle** — multi-persona brainstorm team files product ideas as issues.
+- **Human control plane** — `/gitbot approve | revise | stop` in issue comments; remove labels to pause; `needs-human` label when the pipeline stalls.
+- **Pluggable executors** — `mode: codex | builtin | cli` with isolated `CODEX_HOME` so your local Codex config is never touched.
+
+---
+
+## How It Works
+
+```mermaid
+flowchart LR
+    A[Monitor Issues] -->|has target issue| B[Requirements]
+    B --> C[Design<br/>multi-option]
+    C --> D[Technical Review<br/>multi-round]
+    D -->|approve| E[Implement]
+    D -->|revise| C
+    E --> F[Test]
+    F -->|FAIL| G[Fix]
+    G --> F
+    F -->|PASS| H[Release Ops]
+    H --> I[Red Team]
+    I -->|finding| J[Bug Issue]
+    J --> G
+    I -->|pass| K[Done]
+    A -->|no issue| L[Brainstorm<br/>product ideas]
+    L -->|idea issue| A
+```
+
+**What happens on each scheduled run**
+
+1. Load `gitbot/state/state.json` (or start fresh).
+2. Advance the current phase by `workflow.steps_per_run` steps (default: 1).
+3. Write process docs under `gitbot/docs/issue-<n>/` and post progress comments on the issue.
+4. Commit state + docs back to the base branch (`[gitbot]` suffix for easy filtering).
+
+Every phase is idempotent: re-running the same step may re-emit documents or comments, but it does not advance the machine twice.
+
+---
+
+## The Bot Team
+
+| Role | Responsibility | Execution |
+|------|----------------|-----------|
+| Requirements Analyst | Turn issues into testable acceptance criteria | LLM prompt |
+| Solution Architect | ≥2 candidate designs, trade-offs, selected plan | LLM prompt |
+| Technical Reviewers | Architecture / Security / DX multi-round review | LLM prompts |
+| Developer | Real coding, tests, branch + PR | Codex CLI (built-in loop fallback) |
+| Tester | Independent verification, extra cases, PASS/FAIL | Codex CLI (built-in loop fallback) |
+| Ops | Release checklist, rollback plan, monitoring notes | LLM prompt |
+| Red Team | Hunt security/logic flaws; file bug issues | LLM prompt |
+| Brainstorm Team | Multi-persona product ideation when idle | LLM prompts |
+
+> Planning roles produce documents and judgments.  
+> Implement/test roles actually read, write, and execute code — that is why they run as agents with tools, not pure chat.
+
+---
+
+## Quick Start
+
+### 1. Create your repository
+
+Either:
+
+- **Use the GitHub template**: `Use this template` → `Create a new repository`, or
+- **Copy manually**: bring `.github/`, `gitbot/`, and `gitbot/config.example.yml` into a new repo.
+
+### 2. Configure the model (OpenAI-compatible)
+
+Repository **Settings → Secrets and variables → Actions**:
+
+| Secret | Required | Description | Example |
+|--------|----------|-------------|---------|
+| `GITBOT_BASE_URL` | ✅ | OpenAI-compatible API base URL | `https://api.openai.com/v1` |
+| `GITBOT_API_KEY` | ✅ | API key | `sk-...` |
+| `GITBOT_MODEL` | optional | Model id (default `deepseek-flash`) | `deepseek-flash` |
+
+Works with any OpenAI-compatible service: OpenAI, DeepSeek, Moonshot, Qwen, Xiaomi LLM, third-party gateways, vLLM/Ollama, etc.
+
+Implementation and test bots use **Codex CLI** by default. Codex speaks the OpenAI protocol natively — same `base_url` + key, no protocol proxy. If secrets are missing, the workflow fails fast with a clear setup hint.
+
+### 3. Enable Actions write permissions
+
+**Settings → Actions → General → Workflow permissions** → **Read and write permissions**.  
+Allow Actions to create pull requests if your repo exposes that option.
+
+### 4. Start the pipeline
+
+- **Have a clear requirement**: open an issue and add the `gitbot:target` label (bots can also infer intent from the description).
+- **No ideas yet**: do nothing. After enough idle runs, the brainstorm team files `gitbot:idea` issues for you to pick.
+
+The pipeline is **event-driven with a scheduled fallback**: opening/labelling a `gitbot:target` or `gitbot:bug` issue, or posting a `/gitbot …` comment, triggers a run in seconds; the cron (`7,37 * * * *`) keeps things moving for CI self-healing and idle brainstorming.
+You can also trigger manually: **Actions → gitbot → Run workflow**, and choose how many steps to advance.
+
+By default (`policy.autonomy: plan-gate`), after design + review the pipeline **waits for your `/gitbot approve`** before writing code — small bug fixes stay fully automatic. Use `full` for hands-off mode.
+
+---
+
+## Configuration
+
+Non-sensitive settings live in `gitbot/config.yml` (copy from `gitbot/config.example.yml`; the example is used if `config.yml` is absent). **Never put API keys in YAML** — they come from Actions Secrets via environment variables.
+
+```yaml
+workflow:
+  steps_per_run: 1            # state-machine steps per scheduled run
+  brainstorm_every_n_runs: 4  # idle runs before brainstorming
+  max_run_seconds: 1500       # soft time budget for the built-in loop
+
+context:
+  token_budget: 3000          # context boxing budget (est. tokens) for prompts
+
+budget:
+  max_tokens_per_issue: 400000 # circuit breaker per issue (0 = off)
+  max_usd_per_issue: 5.0        # estimated USD cap per issue (0 = off)
+  usd_per_1m_tokens: 2.0        # rate used for the USD estimate
+
+review:
+  max_rounds: 5               # max debate rounds (findings tracked across rounds)
+  require_all_approvals: true # true = unanimous; false = 2-of-3 is enough
+  skip_for_bugs: true         # bug issues skip multi-round review
+
+policy:
+  autonomy: plan-gate         # full | plan-gate (wait for /gitbot approve; bugs pass) | manual
+  auto_file_bugs: true        # file bug issue on test FAIL (closed when fixed)
+  redteam_auto_file: true     # file bug issue on red-team finding (once)
+  auto_create_pr: true
+  auto_merge: false           # keep false unless you fully trust the loop
+  max_fix_cycles: 3           # then escalate to needs-human
+  pr_self_heal: true          # failing CI on a gitbot PR auto-triggers the fix loop
+
+implementation:
+  mode: codex                 # codex | builtin | cli
+  codex_sandbox: danger-full-access  # safe in Actions; use workspace-write locally
+  codex_wire_api: chat        # chat = Chat Completions; responses = Responses API
+  codex_timeout_seconds: 1500
+  codex_extra_flags: ""
+  cli_command: ""             # mode=cli template; {task} = task file path
+  max_agent_turns: 40         # built-in loop fallback
+  turn_timeout: 120
+
+labels:
+  target: "gitbot:target"
+  idea: "gitbot:idea"
+  bug: "gitbot:bug"
+  subtask: "gitbot:subtask"
+  parent: "gitbot:parent"
+  in_progress: "gitbot:working"
+  done: "gitbot:done"
+  needs_human: "gitbot:needs-human"
+```
+
+### Implementation executors
+
+| `implementation.mode` | When to use |
+|----------------------|-------------|
+| `codex` (default) | Headless Codex CLI against any OpenAI-compatible endpoint |
+| `builtin` | Zero-dependency fallback tool loop (`list_files` / `read_file` / `write_file` / `run_command` / `finish`) |
+| `cli` | Any external agent command; `{task}` is replaced with the task file path |
+
+Codex runs with an **isolated `CODEX_HOME`** under `gitbot/.run-cache/codex-home/`:
+
+- Your machine’s `~/.codex` is never modified.
+- API key is referenced via `env_key = "GITBOT_API_KEY"` — never written to disk.
+- `approval_policy = "never"` keeps CI unattended.
+
+Example generated `config.toml`:
+
+```toml
+model = "your-model-id"
+model_provider = "gitbot"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+[model_providers.gitbot]
+base_url = "https://your-endpoint/v1"
+env_key = "GITBOT_API_KEY"
+wire_api = "chat"
+```
+
+If your gateway only speaks the Responses API, set `codex_wire_api: responses`.
+
+> **Why Codex, not Claude Code?**  
+> This template targets any OpenAI-compatible endpoint. Codex natively supports custom `model_providers` (`base_url` + `env_key` + `wire_api`). Claude Code speaks the Anthropic Messages API only — integrating OpenAI-compatible backends requires an extra protocol proxy, adding a component and a failure mode.
+
+---
+
+## Workflow State Machine
+
+Phases advance one step per run (configurable). State persists in `gitbot/state/state.json`; process documents land in `gitbot/docs/issue-<n>/`.
+
+| Phase | What it does | Next |
+|-------|--------------|------|
+| `waiting_issue` | Pick next `gitbot:target` (or `gitbot:bug`) issue | issue found → `analyze`; idle threshold → `brainstorm` |
+| `brainstorm` | Multi-persona ideation; file `gitbot:idea` issue | `waiting_issue` |
+| `analyze` | Produce `01-requirements.md` | `design` |
+| `design` | Candidate comparison + detailed design `02-design.md` | `review` |
+| `review` | Three reviewers vote; each round writes `03-review-round-N.md` | unanimous → `implement`; else revise design |
+| `implement` | Developer agent codes; push branch + open PR | `test` |
+| `test` | Tester verifies; writes `05-test-report.md` | PASS → `ops`; FAIL → `fix` |
+| `ops` | Release checklist `06-release-checklist.md` | `redteam` |
+| `redteam` | Security report `07-redteam-report.md` | clean → close issue; finding → file bug → `fix` |
+| `fix` | Repair issues | `test` (regression) |
+
+**Concurrency & recovery**
+
+- Job `timeout-minutes` and `workflow.max_run_seconds` bound each run; state is saved before exit.
+- `concurrency: group: gitbot` + `cancel-in-progress: false` — one orchestrator at a time, queue instead of stomping.
+- If auto-fix exceeds `policy.max_fix_cycles`, the issue gets `gitbot:needs-human` and the pipeline releases for the next issue.
+
+---
+
+## Human-in-the-Loop Commands
+
+Post as a **comment on the issue** being processed:
+
+| Command | Effect |
+|---------|--------|
+| `/gitbot approve` | Force-approve the review gate and enter implementation |
+| `/gitbot revise <feedback>` | Revise the design with your feedback; next review round |
+| `/gitbot stop` | Halt the automated pipeline for this issue |
+
+**Label controls**
+
+| Action | Result |
+|--------|--------|
+| Remove `gitbot:target` / `gitbot:bug` | Bot no longer selects this issue |
+| Add `gitbot:done` | Mark finished; skipped by the picker |
+| Remove `gitbot:needs-human` | Resume automation after manual intervention |
+
+---
+
+## Directory Structure
+
+```text
+.github/workflows/gitbot.yml   # Scheduled orchestration entry
+gitbot/
+  config.example.yml           # Non-sensitive config template
+  requirements.txt             # Python dependencies
+  prompts/                     # Role prompts (edit freely)
+    analyst.md  architect.md  brainstorm.md  developer.md
+    ops.md  redteam.md  tester.md
+    reviewer_arch.md  reviewer_security.md  reviewer_dx.md
+  templates/                   # Output document templates
+    requirements.md  design.md  review-round.md
+    test-report.md  release-checklist.md  redteam-report.md
+  orchestrator/                # State machine + LLM + agents + GitHub ops
+    machine.py  state.py  bots.py  llm.py
+    agent_loop.py  github_ops.py  config.py  __main__.py
+  docs/issue-<n>/              # Per-issue process docs (auto-generated, committed)
+  state/state.json             # Workflow state (auto-generated, committed)
+  .run-cache/                  # Runtime cache (gitignored)
+docs/DESIGN.md                 # Architecture deep-dive
+docs/assets/gitbot-banner.svg  # README cover banner
+LICENSE                        # MIT License
+README.md / README.zh-CN.md    # This documentation (EN / 中文)
+```
+
+**What is committed vs. ignored**
+
+| Path | Tracked? | Why |
+|------|----------|-----|
+| Source, prompts, templates, workflow | ✅ | The product |
+| `gitbot/state/`, `gitbot/docs/` | ✅ | Audit trail; replayable history |
+| `gitbot/config.yml` | ❌ | May contain local overrides; secrets live in Actions |
+| `gitbot/.run-cache/` | ❌ | Isolated Codex HOME / runtime cache |
+
+---
+
+## Customization
+
+| You want to… | Change |
+|--------------|--------|
+| Adjust bot personality or review standards | Edit `gitbot/prompts/*.md` |
+| Change output document formats | Edit `gitbot/templates/*.md` |
+| Add / remove reviewers | `REVIEWERS` dict in `gitbot/orchestrator/bots.py` |
+| Add a new phase (e.g. perf test, dependency audit) | `state.Phase` + `machine` `_xxx` method + `bots` function |
+| Swap the coding agent | `implementation.mode: cli` + `cli_command` (or tune `codex_*`) |
+| Point at a custom model gateway | Set `GITBOT_BASE_URL` to the gateway |
+| Run only part of the pipeline | `steps_per_run: 1` + manual `workflow_dispatch` |
+| Change cadence | `cron` expression + `steps_per_run` + `brainstorm_every_n_runs` |
+
+---
+
+## Security & Cost Considerations
+
+**Cost**
+
+- Each run issues several to dozens of LLM calls (more with multi-round review and agent turns).
+- Set provider-side spend limits; tune `steps_per_run`, `review.max_rounds`, `implementation.max_agent_turns`, and `workflow.max_run_seconds`.
+
+**Security**
+
+- Implement/test bots run inside GitHub Actions isolation. Codex uses `danger-full-access` there (appropriate for the ephemeral runner); when running locally, prefer `workspace-write`.
+- Model-generated commands **will execute** — do not run this in environments that hold production credentials.
+- API keys live only in Actions Secrets and are injected as environment variables (`env_key` for Codex — never written to config files).
+- Built-in fallback agent has a dangerous-command denylist (`rm -rf /`, `mkfs`, fork bombs, …) and command timeouts; path access is confined to `GITHUB_WORKSPACE`.
+- Red-team checks include accidental secret leakage in logs and documents; prompts forbid emitting real credentials.
+- `auto_merge` defaults to **false** — merge PRs deliberately.
+
+**Minimal permissions**
+
+The workflow requests `contents: write`, `issues: write`, `pull-requests: write` only — the minimum needed to commit docs/state, comment on issues, and open PRs.
+
+---
+
+## Architecture
+
+For layered design, state persistence rationale, review-round protocol, and decision records, see:
+
+- **[docs/DESIGN.md](docs/DESIGN.md)** — architecture for engineers who will extend or audit GitBot.
+
+Summary of the three layers:
+
+| Layer | Responsibility | Does not contain |
+|-------|----------------|------------------|
+| Trigger (Actions) | *When* to run | Business logic |
+| Orchestration (`gitbot/orchestrator/`) | *What* to do next | Role voice / prompts |
+| Knowledge (`prompts/`, `templates/`, `docs/`) | *How* bots speak and what they emit | Execution logic |
+
+Change personality → prompts. Change flow → state machine. They stay decoupled.
+
+---
+
+## Contributing
+
+Issues and pull requests are welcome.
+
+1. Fork and create a feature branch.
+2. Keep prompts/templates self-contained; prefer editing `prompts/` over hard-coding strings in Python.
+3. If you change state transitions, update `docs/DESIGN.md` and the phase table in this README.
+4. Do not commit secrets, `config.yml` with credentials, or `.run-cache/`.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
+
+```
+Copyright (c) 2026 lispking
+```
