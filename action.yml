@@ -24,6 +24,10 @@ inputs:
     description: "GitHub token with contents/issues/pull-requests write (defaults to github.token)"
     required: false
     default: ""
+  codex_version:
+    description: "Pin the Codex CLI version (recommended for supply-chain control)"
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -36,6 +40,21 @@ runs:
     - name: Install GitBot orchestrator
       shell: bash
       run: python -m pip install -q -r "$GITHUB_ACTION_PATH/gitbot/requirements.txt"
+
+    - name: Install Codex CLI
+      continue-on-error: true   # 安装失败自动回退内置 agent 循环
+      shell: bash
+      env:
+        CODEX_VERSION: ${{ inputs.codex_version }}
+      run: |
+        if [ -n "$CODEX_VERSION" ]; then
+          npm install -g "@openai/codex@$CODEX_VERSION"
+        else
+          curl -fsSL https://chatgpt.com/codex/install.sh | sh
+        fi
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        echo "$HOME/.codex/bin" >> "$GITHUB_PATH"
+        codex --version || true
 
     - name: Run pipeline
       shell: bash
@@ -56,22 +75,25 @@ runs:
       shell: bash
       env:
         GITBOT_GIT_TOKEN: ${{ inputs.token || github.token }}
-        GITBOT_BASE_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}  # schedule 无 payload，回退 ref_name（即默认分支）
+        GITBOT_BASE_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}  # schedule 无 payload，回退 ref_name
       run: |
         cd "$GITHUB_WORKSPACE"
         git config user.name "gitbot[bot]"
         git config user.email "gitbot@users.noreply.github.com"
         printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*) echo "${GITBOT_GIT_TOKEN}" ;;\nesac\n' > "$RUNNER_TEMP/askpass.sh"
         chmod 700 "$RUNNER_TEMP/askpass.sh"
-            export GIT_ASKPASS="$RUNNER_TEMP/askpass.sh"
+        export GIT_ASKPASS="$RUNNER_TEMP/askpass.sh"
         # 快照抢救：无论 HEAD 在哪、工作区多脏，经 --detach worktree 把 state/docs 落回基线
-        git worktree prune 2>/dev/null || true
         rm -rf "$RUNNER_TEMP/snap"
+        git worktree prune 2>/dev/null || true
         git fetch origin "$GITBOT_BASE_BRANCH"
         git worktree add --detach "$RUNNER_TEMP/snap" "origin/$GITBOT_BASE_BRANCH"
+        # 镜像拷贝：先清目标再拷，防止已删除文件（如 corrupt 留证）在快照复活
+        rm -rf "$RUNNER_TEMP/snap/gitbot/state" "$RUNNER_TEMP/snap/gitbot/docs"
         mkdir -p "$RUNNER_TEMP/snap/gitbot"
         cp -R gitbot/state "$RUNNER_TEMP/snap/gitbot/" 2>/dev/null || true
         cp -R gitbot/docs "$RUNNER_TEMP/snap/gitbot/" 2>/dev/null || true
+        rm -f "$RUNNER_TEMP/snap/gitbot/state"/state.json.corrupt-* 2>/dev/null || true
         cd "$RUNNER_TEMP/snap"
         git config user.name "gitbot[bot]"
         git config user.email "gitbot@users.noreply.github.com"
@@ -79,7 +101,7 @@ runs:
         if ! git diff --cached --quiet; then
           git commit -m "chore: gitbot run snapshot [gitbot]"
           git push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH" || {
-          git fetch origin "$GITBOT_BASE_BRANCH" && git rebase "origin/$GITBOT_BASE_BRANCH" &&
-          git push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH";
+            git fetch origin "$GITBOT_BASE_BRANCH" && git rebase "origin/$GITBOT_BASE_BRANCH" &&
+            git push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH";
           }
         fi

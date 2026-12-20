@@ -113,3 +113,22 @@ def test_commit_is_role_signed(tmp_path):
     assert author == "GitBot Developer"
     assert "Bot-Role: developer" in body
     assert "Co-Authored-By" not in body
+
+
+def test_paths_commit_discards_staged_wip(tmp_path):
+    """限定路径提交前清暂存区：agent 暂存的 WIP 不得混入。"""
+    work, gh = _mk_repo_with_origin(tmp_path)
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    _git(work, "push", "origin", "main")
+
+    (work / "gitbot" / "state").mkdir(parents=True)
+    (work / "gitbot" / "state" / "state.json").write_text("{}")
+    (work / "wip_code.py").write_text("半成品")
+    _git(work, "add", "wip_code.py")  # agent 把 WIP 暂存了
+    assert gh.commit_and_push("chore: state", paths=["gitbot/state", "gitbot/docs"]) is True
+    files = _git(work, "show", "--name-only", "--format=", "HEAD").stdout
+    assert "state.json" in files and "wip_code.py" not in files
+    staged = _git(work, "diff", "--cached", "--name-only").stdout
+    assert "wip_code.py" not in staged, "暂存区应被清理"

@@ -153,3 +153,20 @@ def test_stop_closes_issue(machine_factory, fake_gh, settings, stub_agents):
     fake_gh.add_comment(7, "/gitbot stop", cid=602)
     m.run(st, steps=2)
     assert 7 in fake_gh.closed and fake_gh.issues[7]["state"] == "closed"
+
+
+def test_commands_run_chronologically_latest_wins(machine_factory, fake_gh, settings, monkeypatch, make_state):
+    """同批指令按时间正序执行，最新指令生效（旧 revise 不再推翻新 approve）。"""
+    from gitbot.orchestrator import bots
+
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open",
+                         "labels": [{"name": "gitbot:target"}]}
+    monkeypatch.setattr(bots, "revise_design", lambda *a, **k: "修订版")
+    m = machine_factory()
+    st = make_state(num=7, phase=Phase.REVIEW)
+    st.artifacts["review_status"] = "stuck"
+    fake_gh.add_comment(7, "/gitbot revise 加缓存", cid=801)   # 旧
+    fake_gh.add_comment(7, "/gitbot approve", cid=802)        # 新
+    assert m._dispatch_commands(st) == "handled"
+    assert st.phase is Phase.IMPLEMENT, "最新指令 approve 应生效"
+    assert "7:801" in st.consumed_comments and "7:802" in st.consumed_comments

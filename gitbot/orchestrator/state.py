@@ -98,6 +98,13 @@ def load_state() -> BotState:
     try:
         data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
         phase = Phase(data.get("phase", Phase.WAITING_ISSUE.value))
+        # 语义校验：类型失配（如 artifacts 为数组）同样按损坏处理
+        for key, typ in (("artifacts", dict), ("review_log", list), ("review_findings", list),
+                         ("redteam_metrics", dict), ("consumed_comments", list),
+                         ("heal_attempts", dict), ("checkpoints", dict), ("history", list)):
+            val = data.get(key)
+            if val is not None and not isinstance(val, typ):
+                raise TypeError(f"state 字段 {key} 类型错误: {type(val).__name__}")
         return BotState(
             phase=phase,
             issue_number=data.get("issue_number"),

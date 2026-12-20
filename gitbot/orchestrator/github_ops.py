@@ -190,6 +190,7 @@ class Github:
         """
         if paths:
             base = os.environ.get("GITHUB_WORKSPACE", ".")
+            self._git("reset", check=False)  # 清掉 agent 暂存的 WIP，只提交限定路径
             existing = [p for p in paths if os.path.exists(os.path.join(base, p))]
             if existing:
                 self._git("add", "--", *existing)

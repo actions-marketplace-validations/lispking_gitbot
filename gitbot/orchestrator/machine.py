@@ -579,8 +579,9 @@ class Machine:
                         labels=[self.labels["bug"]],
                     )
                     state.artifacts.setdefault("linked_bug_issues", []).append(num)
+                    save_state(state)  # 每单即时落盘，防硬杀后重复开单
                 state.artifacts["redteam_filed"] = True
-                save_state(state)  # 开单标志即时落盘，防硬杀后重复开单
+                save_state(state)
             state.phase = Phase.FIX
             state.note(Phase.REDTEAM, f"红蓝发现 {len(findings)} 个问题，转修复")
         else:
@@ -794,7 +795,8 @@ class Machine:
         if not state.issue_number:
             return None
         num = state.issue_number
-        for c in reversed(self.gh.get_comments(num)):
+        changed = False
+        for c in self.gh.get_comments(num):  # 正序（旧→新）：同批指令最新者生效
             cid = int(c.get("id", 0))
             if f"{num}:{cid}" in state.consumed_comments:
                 continue
@@ -817,11 +819,11 @@ class Machine:
                 state.note(state.phase, "人工 stop")
                 state.phase = Phase.DONE  # 先置 DONE 再消费，崩溃窗口不留旧阶段
                 self._consume(state, num, cid)
-                return "handled"
+                return "handled"  # stop 终局，后续指令不再处理
             if cmd == "status":
                 self.gh.comment(num, self._status_report(state))
                 self._consume(state, num, cid)
-                return None  # 非阻塞：继续本阶段工作
+                continue  # 非阻塞：继续处理同批其余指令
             if cmd == "retry":
                 self.gh.remove_label(num, self.labels["needs_human"])
                 state.fix_attempts = 0
@@ -829,7 +831,7 @@ class Machine:
                 self.gh.comment(num, "🔁 已清除 needs-human 并重置修复计数，自动流程恢复。")
                 self._consume(state, num, cid)
                 state.note(state.phase, "人工 retry")
-                return None
+                continue
             if cmd == "approve":
                 if state.phase is Phase.REVIEW:
                     state.artifacts.pop("review_status", None)
@@ -837,10 +839,11 @@ class Machine:
                     state.note(Phase.REVIEW, "人工 approve")
                     state.phase = Phase.IMPLEMENT  # 先改阶段再消费，崩溃窗口不留旧阶段
                     self._consume(state, num, cid)
-                    return "handled"
+                    changed = True
+                    continue
                 self.gh.comment(num, "ℹ️ `/gitbot approve` 仅在评审/计划门阶段有效（`/gitbot status` 查看当前阶段）。")
                 self._consume(state, num, cid)
-                return None
+                continue
             if cmd == "revise":
                 if state.phase is Phase.REVIEW and rest:
                     state.artifacts["human_feedback"] = rest
@@ -851,16 +854,17 @@ class Machine:
                     self.gh.comment(num, "🔁 已按人工意见修订设计，进入新一轮审核。")
                     self._consume(state, num, cid)
                     state.note(Phase.REVIEW, "人工 revise")
-                    return "handled"
+                    changed = True
+                    continue
                 self.gh.comment(num, "ℹ️ `/gitbot revise <意见>` 需在评审阶段并附上意见。")
                 self._consume(state, num, cid)
-                return None
+                continue
             self.gh.comment(
                 num,
                 f"❓ 无法识别指令：`{body[:80]}`（支持：`/gitbot status|approve|revise <意见>|retry|stop`）",
             )
             self._consume(state, num, cid)
-        return None
+        return "handled" if changed else None
 
     def _sweep_parked_commands(self, state: BotState) -> bool:
         """空闲时响应 needs-human（挂起）issue 上的指令；retry 会恢复其自动流程。"""
@@ -868,9 +872,10 @@ class Machine:
             parked = self.gh.list_issues(labels=[self.labels["needs_human"]])
         except Exception:  # noqa: BLE001
             return False
+        acted = False
         for issue in parked:
             num = issue["number"]
-            for c in reversed(self.gh.get_comments(num)):
+            for c in self.gh.get_comments(num):  # 正序（旧→新）
                 cid = int(c.get("id", 0))
                 if f"{num}:{cid}" in state.consumed_comments:
                     continue
@@ -888,7 +893,8 @@ class Machine:
                     state.heal_attempts[str(num)] = 0
                     self.gh.comment(num, "🔁 已恢复自动流程（needs-human 已移除），将重新接管本 issue。")
                     self._consume(state, num, cid)
-                    return True
+                    acted = True
+                    continue
                 if cmd == "status":
                     self.gh.comment(num, self._status_report(state, issue))
                     self._consume(state, num, cid)
@@ -899,13 +905,14 @@ class Machine:
                     self.gh.close_issue(num, "🛑 已按指令停止并关闭。")
                     state.checkpoints.pop(str(num), None)
                     self._consume(state, num, cid)
-                    return True
+                    acted = True
+                    continue
                 self.gh.comment(
                     num,
                     f"❓ 挂起中的 issue 支持：`/gitbot status|retry|stop`（收到：`{body[:60]}`）",
                 )
                 self._consume(state, num, cid)
-        return False
+        return acted
 
     def finish(self, state: BotState) -> None:
         if state.phase is Phase.DONE:

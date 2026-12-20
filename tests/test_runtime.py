@@ -210,3 +210,34 @@ def test_snapshot_cleanup_order_and_mirror_copy():
     assert run.index("rm -rf \"$RUNNER_TEMP/snap\"") < run.index("git worktree prune"), "先 rm 再 prune"
     assert "rm -rf \"$RUNNER_TEMP/snap/gitbot/state\"" in run, "镜像拷贝须先清目标"
     assert "state.json.corrupt-" in run, "corrupt 留证不进快照"
+
+
+def test_deep_merge_none_inherits_defaults():
+    from gitbot.orchestrator.config import _deep_merge
+
+    merged = _deep_merge({"a": {"b": 1, "c": 2}}, {"a": {"b": None, "c": 3}, "d": 4})
+    assert merged == {"a": {"b": 1, "c": 3}, "d": 4}, "None 应继承默认，其余正常覆盖"
+
+
+def test_state_type_corruption_recovers(monkeypatch, tmp_path):
+    from gitbot.orchestrator import state as sm
+
+    sp = tmp_path / "state.json"
+    monkeypatch.setattr(sm, "STATE_PATH", sp)
+    sp.write_text('{"phase": "analyze", "artifacts": []}')  # 合法 JSON、类型错
+    st = sm.load_state()
+    assert st.phase.value == "waiting_issue"
+    assert list(tmp_path.glob("state.json.corrupt-*"))
+
+
+def test_action_installs_codex_before_run():
+    import yaml
+
+    d = yaml.safe_load((Path(__file__).resolve().parents[1] / "action.yml").read_text())
+    names = [s.get("name", "") for s in d["runs"]["steps"]]
+    assert any("Codex" in n for n in names), "依赖式接入也须安装 Codex"
+    assert names.index(next(n for n in names if "Codex" in n)) < names.index(next(n for n in names if "Run pipeline" in n))
+    snap = next(s for s in d["runs"]["steps"] if "Snapshot" in s.get("name", ""))
+    run = snap["run"]
+    assert run.index('rm -rf "$RUNNER_TEMP/snap"') < run.index("git worktree prune")
+    assert "state.json.corrupt-" in run and 'rm -rf "$RUNNER_TEMP/snap/gitbot/state"' in run

@@ -65,6 +65,8 @@ def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]
     """用户配置覆盖示例默认值：缺键继承示例（避免部分 config.yml 静默丢默认值）。"""
     out = dict(base)
     for key, val in (overlay or {}).items():
+        if val is None:
+            continue  # 显式空值视为缺省，继承示例默认（避免 steps_per_run: 空导致启动崩溃）
         if isinstance(val, dict) and isinstance(out.get(key), dict):
             out[key] = _deep_merge(out[key], val)
         else:
