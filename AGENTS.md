@@ -6,17 +6,14 @@
 ## 构建与测试命令
 
 ```bash
-# 安装依赖
-pip install -r requirements.txt   # 或 npm install / make install
+# 安装依赖（与 CI 完全一致）
+pip install -r gitbot/requirements.txt -r gitbot/requirements-dev.txt
 
-# 运行全部测试（测试 bot 的验收硬判据）
-pytest                            # 或 npm test / make test
+# 静态检查 / lint（与 CI 完全一致）
+ruff check gitbot scripts tests
 
-# 静态检查 / lint
-ruff check .                      # 或 npm run lint
-
-# 构建（如有）
-# make build
+# 运行全部测试（测试 bot 的验收硬判据，与 CI 完全一致）
+python -m pytest tests/ -q
 ```
 
 ## 验收标准要求
@@ -26,15 +23,15 @@ ruff check .                      # 或 npm run lint
 
 ## 代码约定
 
-- 语言/框架：（填写，如 Python 3.12 / React 18）
-- 目录结构：（填写关键目录职责）
+- 语言/框架：Python 3.10+（编排器/脚本）；GitHub Actions（运行时）
+- 目录结构：`gitbot/` 编排器与提示词；`scripts/` 发布工具；`tests/` pytest 套件；`.github/workflows/` CI/发布/编排
 - 提交信息：Conventional Commits（feat/fix/docs/...）
 - 不要提交密钥、凭证、`.env`。
 
 ## 测试策略
 
 - 新增行为必须附带测试；修复 bug 必须先有复现测试。
-- 测试文件位置：（如 `tests/` 或 `__tests__/`）
+- 测试文件位置：`tests/`（pytest，命名 `test_*.py`）
 
 ## 禁止事项
 

@@ -82,10 +82,10 @@ def _extract_payload(text: str) -> dict[str, Any] | None:
         if isinstance(data, dict) and any(k in data for k in keys):
             parsed.append(data)
     if parsed:
-        for data in parsed:
+        for data in reversed(parsed):
             if "findings" in data:
-                return data  # 判定以 findings 为准，防止前置示例块抢先
-        return parsed[0]
+                return data  # 判定取最后一个 findings 块：正文示例不抢先，收尾结论优先
+        return parsed[-1]
     for key in keys:
         idx = text.find('{"' + key + '"')
         while idx != -1:

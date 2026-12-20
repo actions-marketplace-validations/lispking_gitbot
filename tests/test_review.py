@@ -116,3 +116,11 @@ def test_extract_payload_prefers_findings_block():
     )
     data = bots._extract_payload(text)
     assert data["findings"] == [{"title": "真问题"}]
+
+
+def test_extract_payload_prefers_last_findings_block():
+    text = (
+        '正文示例：\n```json\n{"findings": [{"title": "示例不要用"}]}\n```\n'
+        '收尾结论：\n```json\n{"findings": []}\n```'
+    )
+    assert bots._extract_payload(text)["findings"] == []

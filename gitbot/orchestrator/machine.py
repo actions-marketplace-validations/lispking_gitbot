@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from typing import Any
+from typing import Any, ClassVar
 
 from . import bots
 from .agent_loop import _scrub_env, drain_external_usage
@@ -188,10 +188,15 @@ class Machine:
             key = str(num)
             state.heal_attempts[key] = state.heal_attempts.get(key, 0) + 1
             if state.heal_attempts[key] > max_cycles:
+                state.artifacts["fix_context"] = (
+                    f"PR #{pr.get('number')} CI 失败：{', '.join(failures)}\n请修复实现使 CI 通过。"
+                )
+                state.phase = Phase.FIX  # 断点落在修复阶段，续跑直接修
                 self._park(state, issue, f"PR CI 自愈 {max_cycles} 轮仍未通过（{', '.join(failures)}）")
                 continue
             reset_for_new_issue(state, num, issue["title"])
-            state.fix_attempts = state.heal_attempts[key]
+            # _fix 入口会 +1，预置 N-1 使第 N 轮真正执行（否则第 max 轮宣告后即 park）
+            state.fix_attempts = max(0, state.heal_attempts[key] - 1)
             state.artifacts["is_bug"] = self.labels["bug"] in names
             state.artifacts["fix_context"] = (
                 f"PR #{pr.get('number')} CI 失败：{', '.join(failures)}\n请修复实现使 CI 通过。"
@@ -221,7 +226,10 @@ class Machine:
                 state.artifacts = dict(ck.get("artifacts") or {})
                 state.review_round = int(ck.get("review_round", 0))
                 state.review_findings = list(ck.get("review_findings") or [])
+                state.review_log = list(ck.get("review_log") or [])
+                state.redteam_metrics = dict(ck.get("redteam_metrics") or {})
                 state.fix_attempts = 0
+                state.heal_attempts[str(issue["number"])] = 0  # 续跑视为重新开始自愈预算
                 state.cost_tokens_in = state.cost_tokens_out = 0
                 state.cost_usd = 0.0
                 self.gh.add_labels(issue["number"], [self.labels["in_progress"]])
@@ -693,6 +701,8 @@ class Machine:
             "artifacts": dict(state.artifacts),
             "review_round": state.review_round,
             "review_findings": list(state.review_findings),
+            "review_log": list(state.review_log),
+            "redteam_metrics": dict(state.redteam_metrics),
         }
         self.gh.add_labels(issue["number"], [self.labels["needs_human"]])
         self.gh.remove_label(issue["number"], self.labels["in_progress"])
@@ -715,6 +725,12 @@ class Machine:
     # ---------- 人工指令（issue 评论） ----------
 
     # ---------- /gitbot 指令（全阶段生效） ----------
+
+    _AUTHORIZED_ASSOCIATIONS: ClassVar[set[str]] = {"OWNER", "MEMBER", "COLLABORATOR"}
+
+    def _is_authorized(self, comment: dict[str, Any]) -> bool:
+        """指令权限：只有仓库所有者/成员/协作者可驱动流水线。"""
+        return comment.get("author_association") in self._AUTHORIZED_ASSOCIATIONS
 
     def _consume(self, state: BotState, issue_num: int, cid: int) -> None:
         key = f"{issue_num}:{cid}"
@@ -756,6 +772,10 @@ class Machine:
             body = (c.get("body") or "").strip()
             if not body.startswith("/gitbot"):
                 continue
+            if not self._is_authorized(c):
+                self.gh.comment(num, "🔒 该指令仅限仓库所有者/成员/协作者执行，已忽略。")
+                self._consume(state, num, cid)
+                continue
             m = re.match(r"/gitbot\s+(\S+)\s*(.*)", body, re.DOTALL)
             cmd = (m.group(1).lower() if m else "")
             rest = (m.group(2) or "").strip()
@@ -764,6 +784,7 @@ class Machine:
                 self.gh.remove_label(num, self.labels["in_progress"])
                 self.gh.add_labels(num, [self.labels["done"]])
                 self.gh.close_issue(num, "🛑 人工停止本 issue 的自动流程（已标记完成并关闭）。")
+                state.checkpoints.pop(str(num), None)
                 self._consume(state, num, cid)
                 state.note(state.phase, "人工 stop")
                 state.phase = Phase.DONE
@@ -827,6 +848,10 @@ class Machine:
                 body = (c.get("body") or "").strip()
                 if not body.startswith("/gitbot"):
                     continue
+                if not self._is_authorized(c):
+                    self.gh.comment(num, "🔒 该指令仅限仓库所有者/成员/协作者执行，已忽略。")
+                    self._consume(state, num, cid)
+                    continue
                 m = re.match(r"/gitbot\s+(\S+)\s*(.*)", body, re.DOTALL)
                 cmd = (m.group(1).lower() if m else "")
                 if cmd == "retry":
@@ -843,6 +868,7 @@ class Machine:
                     self.gh.remove_label(num, self.labels["needs_human"])
                     self.gh.add_labels(num, [self.labels["done"]])
                     self.gh.close_issue(num, "🛑 已按指令停止并关闭。")
+                    state.checkpoints.pop(str(num), None)
                     self._consume(state, num, cid)
                     return True
                 self.gh.comment(
@@ -860,6 +886,7 @@ class Machine:
             state.artifacts = {}
             state.review_log = []
             state.review_round = 0
+            state.redteam_metrics = {}
             state.implement_progress = ""
             state.fix_attempts = 0
             state.note(Phase.DONE, "回到等待新 issue")

@@ -52,9 +52,11 @@ runs:
       run: PYTHONPATH="$GITHUB_ACTION_PATH" python -m gitbot.orchestrator
 
     - name: Snapshot state and docs
+      if: always()   # 流程失败/被杀时正是最需要兜底的时刻，绝不能跳过
       shell: bash
       env:
         GITBOT_GIT_TOKEN: ${{ inputs.token || github.token }}
+        GITBOT_BASE_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         cd "$GITHUB_WORKSPACE"
         git config user.name "gitbot[bot]"
@@ -62,8 +64,8 @@ runs:
         printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*) echo "${GITBOT_GIT_TOKEN}" ;;\nesac\n' > "$RUNNER_TEMP/askpass.sh"
         chmod 700 "$RUNNER_TEMP/askpass.sh"
         export GIT_ASKPASS="$RUNNER_TEMP/askpass.sh"
-        BRANCH="${GITBOT_BASE_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}"
-        [ "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" ] || { echo "::error::快照前不在基线分支，中止"; exit 1; }
+        [ -n "$GITBOT_BASE_BRANCH" ] || { echo "::error::未注入基线分支名，中止"; exit 1; }
+        [ "$(git rev-parse --abbrev-ref HEAD)" = "$GITBOT_BASE_BRANCH" ] || { echo "::error::快照前不在基线分支 $GITBOT_BASE_BRANCH（当前 $(git rev-parse --abbrev-ref HEAD)），中止"; exit 1; }
         git add gitbot/state gitbot/docs 2>/dev/null || true
         if ! git diff --cached --quiet; then
           git commit -m "chore: gitbot run snapshot [gitbot]"

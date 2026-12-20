@@ -299,14 +299,18 @@ def run_codex_agent(settings: Settings, task: str) -> str:
     env["CODEX_HOME"] = str(home)
     started = time.time()
 
-    proc = subprocess.run(
-        cmd,
-        input=task,
-        cwd=WORKSPACE,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=timeout, check=False)
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=task,
+            cwd=WORKSPACE,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        _record_external(task, "（超时中断）", time.time() - started)  # 超时成本也入账
+        raise
 
     summary = out_file.read_text(encoding="utf-8") if out_file.exists() else (proc.stdout or "").strip()
     _record_external(task, summary, time.time() - started)
@@ -324,9 +328,14 @@ def run_external_cli(settings: Settings, task_file: Path) -> str:
     cmd = tmpl.replace("{task}", shlex.quote(str(task_file)))
     env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
     started = time.time()
-    proc = subprocess.run(cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True, timeout=3000, env=env, check=False)
+    task_text = task_file.read_text(encoding="utf-8")[:2000]
+    try:
+        proc = subprocess.run(cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True, timeout=3000, env=env, check=False)
+    except subprocess.TimeoutExpired:
+        _record_external(task_text, "（超时中断）", time.time() - started)
+        return "外部 CLI 执行超时（3000s），任务未完成。"
     out = (proc.stdout or "")[-8000:]
     err = (proc.stderr or "")[-4000:]
     result = f"exit={proc.returncode}\n{out}\n{err}"
-    _record_external(task_file.read_text(encoding="utf-8")[:2000], result, time.time() - started)
+    _record_external(task_text, result, time.time() - started)
     return result

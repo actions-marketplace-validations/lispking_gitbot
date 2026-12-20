@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 import traceback
 
 from .config import ensure_workspace, load_settings
@@ -36,17 +37,25 @@ def main() -> None:
     finally:
         machine.finish(state)
         save_state(state)
-        try:
-            gh.configure_git()
-            gh.checkout_base()
-            # 只提交状态与文档，防止 agent 半成品 WIP 混入基线
-            gh.commit_and_push(
-                "chore: gitbot state update [gitbot]",
-                paths=["gitbot/state", "gitbot/docs"],
-                role="orchestrator",
-            )
-        except Exception as exc:  # noqa: BLE001 - 状态推送失败仅上报
-            print(f"[gitbot] state commit 失败: {exc}")
+        pushed = False
+        for attempt in range(3):
+            try:
+                gh.configure_git()
+                gh.checkout_base()
+                # 只提交状态与文档，防止 agent 半成品 WIP 混入基线
+                gh.commit_and_push(
+                    "chore: gitbot state update [gitbot]",
+                    paths=["gitbot/state", "gitbot/docs"],
+                    role="orchestrator",
+                )
+                pushed = True
+                break
+            except Exception as exc:  # noqa: BLE001 - 状态推送失败重试后上报
+                print(f"[gitbot] state commit 失败（第 {attempt + 1} 次）: {exc}")
+                time.sleep(2 * (attempt + 1))
+        if not pushed:
+            # 状态丢失会导致指令重放/阶段回退，必须显式报错给 Actions
+            print("::error::gitbot 状态推送失败（已重试 3 次），consumed/checkpoints/phase 可能回退")
         print(f"[gitbot] done phase={state.phase.value}")
 
     if failed:

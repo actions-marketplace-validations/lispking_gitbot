@@ -142,7 +142,8 @@ def test_pr_self_heal_resumes_and_parks_after_cap(machine_factory, fake_gh, sett
     st = BotState()
     assert m._pr_self_heal(st) is True
     assert st.issue_number == 30 and st.phase is Phase.FIX
-    assert "ci/test" in st.artifacts["fix_context"] and st.fix_attempts == 1
+    assert "ci/test" in st.artifacts["fix_context"]
+    assert st.heal_attempts["30"] == 1 and st.fix_attempts == 0  # _fix 入口 +1 后恰为第 1 轮
     for _ in range(3):
         st.phase = Phase.WAITING_ISSUE
         st.issue_number = None
@@ -509,3 +510,73 @@ def test_parent_closes_when_subtask_done_but_not_closed(machine_factory, fake_gh
                            "labels": [{"name": "gitbot:subtask"}, {"name": "gitbot:done"}]}
     m._close_finished_parents()
     assert 2 in fake_gh.closed, "done 标签的子任务应视为已完成"
+
+
+def test_heal_rounds_run_to_max_then_park(machine_factory, fake_gh, settings, stub_agents):
+    """自愈轮次不 off-by-one：max_cycles=2 应真实跑满 2 轮再 park。"""
+    settings.raw["policy"] = {"autonomy": "full", "pr_self_heal": True, "max_fix_cycles": 2, "auto_file_bugs": False}
+    stub_agents["test_pass"] = True
+    fake_gh.issues[32] = {"number": 32, "title": "f", "body": "y", "state": "closed",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-32", "sha": "abc"}}]
+    fake_gh.ci_failures = ["ci/test"]
+    m = machine_factory()
+    st = BotState()
+    dev_before = stub_agents["dev"]
+    for _ in range(3):
+        m._pr_self_heal(st)
+        if st.phase is Phase.FIX:
+            m.run(st, steps=3)  # 走完 fix→test→ops→redteam→再次合并失败
+        st.phase = Phase.WAITING_ISSUE
+        st.issue_number = None
+    assert stub_agents["dev"] - dev_before == 2, "应真实执行 2 轮修复"
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(32, [])
+
+
+def test_checkpoint_resume_restores_context_and_clears_heals(machine_factory, fake_gh, settings, stub_agents):
+    m = machine_factory()
+    fake_gh.issues[40] = {"number": 40, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 40, "x")
+    st.phase = Phase.FIX
+    st.artifacts = {"fix_context": "CI 失败: ci/test"}
+    st.review_findings = [{"id": 1, "reviewer": "架构师", "issue": "i", "evidence": "e", "severity": "high", "status": "open"}]
+    st.review_log = [{"round": 1}]
+    st.redteam_metrics = {"escaped": 1}
+    st.heal_attempts["40"] = 5
+    m._park(st, fake_gh.issues[40], "测试挂起")
+    ck = st.checkpoints["40"]
+    assert ck["phase"] == "fix" and ck["redteam_metrics"] == {"escaped": 1} and ck["review_log"]
+    m.finish(st)  # 模拟收尾复位（checkpoints 必须存活）
+    assert "40" in st.checkpoints
+    fake_gh.remove_label(40, "gitbot:needs-human")
+    m.run(st, steps=1)  # 重新接管 → 断点续跑
+    assert st.phase is Phase.FIX
+    assert st.artifacts.get("fix_context") == "CI 失败: ci/test"
+    assert st.redteam_metrics == {"escaped": 1} and st.review_log
+    assert st.heal_attempts["40"] == 0, "续跑须重置自愈预算"
+
+
+def test_unauthorized_command_is_rejected(machine_factory, fake_gh, settings, make_state):
+    m = machine_factory()
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open",
+                         "labels": [{"name": "gitbot:target"}]}
+    st = make_state(num=7, phase=Phase.IMPLEMENT)
+    fake_gh.add_comment(7, "/gitbot stop", cid=701, association="NONE")
+    assert m._dispatch_commands(st) is None
+    assert st.phase is Phase.IMPLEMENT
+    assert any("仅限仓库所有者" in c["body"] for c in fake_gh.comments[7])
+
+
+def test_stop_clears_checkpoint(machine_factory, fake_gh, settings, make_state):
+    m = machine_factory()
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open",
+                         "labels": [{"name": "gitbot:target"}]}
+    st = make_state(num=7, phase=Phase.IMPLEMENT)
+    st.checkpoints["7"] = {"phase": "fix", "artifacts": {}}
+    fake_gh.add_comment(7, "/gitbot stop", cid=702)
+    m.run(st, steps=2)
+    assert "7" not in st.checkpoints, "stop 须清断点，防止复活"

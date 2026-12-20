@@ -87,3 +87,34 @@ def test_template_mode_defaults():
     # 未设置 GITBOT_CODE_ROOT / GITHUB_WORKSPACE 时，代码与工作区同仓
     assert (CODE_ROOT / "gitbot" / "prompts").exists()
     assert WORKSPACE == CODE_ROOT
+
+
+def test_action_snapshot_is_always_and_branch_checked():
+    import yaml
+
+    d = yaml.safe_load((Path(__file__).resolve().parents[1] / "action.yml").read_text())
+    step = next(s for s in d["runs"]["steps"] if "Snapshot" in s.get("name", ""))
+    assert "always" in str(step.get("if", "")), "快照必须 if: always()"
+    assert "GITBOT_BASE_BRANCH" in (step.get("env") or {}), "必须注入基线分支名"
+    assert "GITBOT_BASE_BRANCH" in step["run"], "必须比对基线分支"
+
+
+def test_cli_timeout_is_caught_and_accounted(monkeypatch, settings):
+    import subprocess as sp
+
+    from gitbot.orchestrator import agent_loop
+
+    def boom(*a, **k):
+        raise sp.TimeoutExpired(cmd="x", timeout=1)
+
+    monkeypatch.setattr(agent_loop.subprocess, "run", boom)
+    task = Path(agent_loop.WORKSPACE / "gitbot" / ".run-cache")
+    task.mkdir(parents=True, exist_ok=True)
+    tf = task / "cli-task.md"
+    tf.write_text("task")
+    s = settings
+    s.raw.setdefault("implementation", {})["cli_command"] = "echo hi"
+    out = agent_loop.run_external_cli(s, tf)
+    assert "超时" in out
+    usage = agent_loop.drain_external_usage()
+    assert usage["seconds"] >= 0 and usage["out"] > 0

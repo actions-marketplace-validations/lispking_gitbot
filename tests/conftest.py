@@ -72,12 +72,16 @@ class FakeGH:
     def get_comments(self, n):
         return self.comments.get(n, [])
 
-    def add_comment(self, n, body, cid=None):
+    def add_comment(self, n, body, cid=None, association="OWNER"):
         self._cid += 1
-        self.comments.setdefault(n, []).append({"id": cid or self._cid, "body": body})
+        self.comments.setdefault(n, []).append({
+            "id": cid or self._cid,
+            "body": body,
+            "author_association": association,
+        })
 
     def comment(self, n, body):
-        self.add_comment(n, body)
+        self.add_comment(n, body, association="OWNER")
 
     def create_issue(self, title, body, labels):
         num = 100 + len(self.created)
