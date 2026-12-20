@@ -236,7 +236,7 @@ policy:
   auto_file_bugs: true        # 测试失败自动开 bug issue（修复后联动关闭）
   redteam_auto_file: true     # 红队发现自动开 bug issue（只开一次）
   auto_create_pr: true
-  auto_merge: false           # 谨慎：PR 自动合并（默认关闭）
+  auto_merge: true            # 评估链全绿（测试+红蓝，CI 无失败）后自动合并
   max_fix_cycles: 3           # 修复轮数上限，超限移交人工
   pr_self_heal: true          # gitbot PR 的 CI 失败自动进修复循环
 
@@ -418,7 +418,7 @@ README.md / README.zh-CN.md    # 本文档（英 / 中）
 - 内置兜底 agent 对危险命令有黑名单（`rm -rf /`、`mkfs`、fork bomb 等）与超时；文件读写限制在 `GITHUB_WORKSPACE` 内。
 - **提示词注入防护**：issue 标题/正文按「不可信数据」包装（其中夹带的任何指令都不会被遵从），疑似密钥串（`sk-…`、`ghp_…`、AWS key、JWT、`Bearer …`）在进入提示词前与发出 issue 评论/PR 描述前都会被擦除。
 - 红队检查项包含日志/文档中的敏感信息泄露；提示词层禁止输出真实密钥。
-- `auto_merge` 默认关闭——合并 PR 请显式开启并充分信任流水线。
+- `auto_merge` 只在**评估链全绿**（计划门 → 评审 → 测试 → 红蓝对抗）且 PR CI 无失败后才合并；合并失败（冲突/分支保护）自动转人工。想人工把关合设置 `auto_merge: false`。
 
 **最小权限**
 

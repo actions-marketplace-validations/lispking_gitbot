@@ -53,6 +53,8 @@ class FakeGH:
         self.closed: list[int] = []
         self.prs: list[dict] = []
         self.ci_failures: list[str] = []
+        self.merged: list[int] = []
+        self.merge_result = True
         self._cid = 1000
 
     def list_issues(self, labels=None, state="open"):
@@ -100,13 +102,20 @@ class FakeGH:
         self.issues.pop(n, None)
 
     def create_pr(self, title=None, body=None, head=None, base=None):
-        return {"number": 7, "html_url": "http://pr/7"}
+        pr = {"number": 7, "html_url": "http://pr/7", "head": {"ref": (head or "").split(":")[-1], "sha": "sha1"}}
+        self.prs.append(pr)
+        return pr
 
     def find_pr(self, head=None, base=None):
+        ref = (head or "").split(":")[-1]
+        for pr in self.prs:
+            if ref in (pr.get("head") or {}).get("ref", ""):
+                return pr
         return None
 
     def merge_pr(self, n):
-        return True
+        self.merged.append(n)
+        return self.merge_result
 
     def configure_git(self):
         pass

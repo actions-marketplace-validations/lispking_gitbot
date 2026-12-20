@@ -155,3 +155,66 @@ def test_labels_partial_merge(machine_factory, settings):
     m = machine_factory()
     assert m.labels["target"] == "custom:target"
     assert m.labels["needs_human"] == "gitbot:needs-human"
+
+
+def test_auto_merge_after_full_evaluation(machine_factory, fake_gh, settings, stub_agents):
+    """评估链全绿后才合并 PR（不是实施完就合）。"""
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}
+    fake_gh.issues[50] = {
+        "number": 50, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1, )  # 第一步：waiting → 接管
+    m.run(st, steps=10)
+    assert fake_gh.merged, "评估通过后应合并 PR"
+    assert 50 in fake_gh.closed
+
+
+def test_auto_merge_false_leaves_pr_to_human(machine_factory, fake_gh, settings, stub_agents):
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": False, "auto_create_pr": True}
+    fake_gh.issues[51] = {
+        "number": 51, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=15)
+    assert not fake_gh.merged
+    assert 51 in fake_gh.closed  # 流水线照常收尾，PR 留人工
+
+
+def test_merge_failure_parks_for_manual_merge(machine_factory, fake_gh, settings, stub_agents):
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}
+    fake_gh.merge_result = False
+    fake_gh.issues[52] = {
+        "number": 52, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=15)
+    assert fake_gh.merged  # 尝试过合并
+    assert 52 not in fake_gh.closed  # 合并失败不关 issue
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(52, [])
+
+
+def test_red_ci_blocks_merge_and_routes_to_fix(machine_factory, fake_gh, settings, stub_agents):
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}
+    fake_gh.issues[53] = {
+        "number": 53, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)
+    fake_gh.ci_failures = ["ci/test"]  # 评估通过时 PR CI 红
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-53", "sha": "abc"}}]
+    for _ in range(12):
+        m.run(st, steps=1)
+        if st.phase is Phase.FIX:
+            break
+    assert st.phase is Phase.FIX and not fake_gh.merged
+    assert "ci/test" in st.artifacts.get("fix_context", "")
+    assert 53 not in fake_gh.closed

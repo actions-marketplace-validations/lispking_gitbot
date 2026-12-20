@@ -42,8 +42,8 @@ policy:
   redteam_auto_file: true
   # 实施完成后是否自动创建 PR（false 则只推分支）
   auto_create_pr: true
-  # PR 是否自动合并（谨慎开启）
-  auto_merge: false
+  # 评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后自动合并 PR；false 则留人工合并
+  auto_merge: true
   # 每个 issue 的自动修复轮数上限（含红蓝对抗回流的修复），超限移交人工
   max_fix_cycles: 3
   # PR 阻塞自愈：空闲时检查 gitbot PR 的 CI 状态，失败自动进修复循环（Agent Merge 模式）

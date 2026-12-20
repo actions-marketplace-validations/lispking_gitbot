@@ -379,6 +379,8 @@ class Machine:
 
         if bool(self.settings.get("policy.auto_create_pr", True)):
             pr = self.gh.find_pr(f"{self.gh.repo.split('/')[0]}:{branch}", self.gh.branch)
+            auto_merge = bool(self.settings.get("policy.auto_merge", True))
+            merge_note = "评估（测试 + 红蓝对抗）全绿后将自动合并。" if auto_merge else "请人工评审合并。"
             if not pr:
                 pr = self.gh.create_pr(
                     title=f"[gitbot] {issue['title']} (#{issue['number']})",
@@ -386,15 +388,9 @@ class Machine:
                     head=branch,
                     base=self.gh.branch,
                 )
-                self.gh.comment(issue["number"], f"🔨 **开发实施完成**，PR: {pr.get('html_url', '')}")
+                self.gh.comment(issue["number"], f"🔨 **开发实施完成**，PR: {pr.get('html_url', '')}\n\n🔀 {merge_note}")
             else:
-                self.gh.comment(issue["number"], f"🔨 **开发实施完成**，已推送到 `{branch}`。")
-            if bool(self.settings.get("policy.auto_merge", False)) and pr:
-                merged = self.gh.merge_pr(int(pr["number"]))
-                self.gh.comment(
-                    issue["number"],
-                    "🔀 PR 已自动合并。" if merged else "⚠️ 自动合并失败，请人工合并 PR。",
-                )
+                self.gh.comment(issue["number"], f"🔨 **开发实施完成**，已推送到 `{branch}`。\n\n🔀 {merge_note}")
 
         state.note(Phase.IMPLEMENT, "实施完成")
         state.phase = Phase.TEST
@@ -477,6 +473,9 @@ class Machine:
             state.phase = Phase.FIX
             state.note(Phase.REDTEAM, f"红蓝发现 {len(findings)} 个问题，转修复")
         else:
+            # 评估链全绿（评审 + 测试 + 红蓝对抗）→ 按策略合并 PR 后收尾
+            if not self._merge_pr_after_evaluation(state, issue):
+                return
             self._close_linked_bugs(state, issue, "红蓝对抗通过，相关问题已修复")
             self.gh.remove_label(issue["number"], self.labels["in_progress"])
             self.gh.close_issue(issue["number"], "🎉 全流程完成：需求 → 设计 → 审核 → 实施 → 测试 → 发布准备 → 红蓝对抗通过。")
@@ -506,6 +505,37 @@ class Machine:
         )
         state.note(Phase.FIX, f"第 {state.fix_attempts} 轮修复完成")
         state.phase = Phase.TEST
+
+    def _merge_pr_after_evaluation(self, state: BotState, issue: dict[str, Any]) -> bool:
+        """评估全绿后的 PR 合并门。返回 False 表示本次不收尾（转自愈/转人工）。"""
+        if not bool(self.settings.get("policy.auto_merge", True)):
+            return True  # 未开自动合并：PR 留人工合并，流水线照常收尾
+        if not bool(self.settings.get("policy.auto_create_pr", True)):
+            return True  # 无 PR 可合
+        branch = f"gitbot/issue-{issue['number']}"
+        pr = self.gh.find_pr(f"{self.gh.repo.split('/')[0]}:{branch}", self.gh.branch)
+        if not pr:
+            self.gh.comment(issue["number"], "ℹ️ 未找到可合并的 PR（可能已合并或仅推了分支）。")
+            return True
+        sha = (pr.get("head") or {}).get("sha", "")
+        failures = self.gh.get_ci_failures(sha) if sha else []
+        if failures:
+            state.artifacts["fix_context"] = (
+                f"PR #{pr.get('number')} CI 失败：{', '.join(failures)}\n请修复实现使 CI 通过。"
+            )
+            self.gh.comment(
+                issue["number"],
+                f"⚠️ 评估已通过，但 PR CI 仍有失败（{', '.join(failures)}），暂不合并；转修复循环。",
+            )
+            state.phase = Phase.FIX
+            return False
+        merged = self.gh.merge_pr(int(pr["number"]))
+        if not merged:
+            self._park(state, issue, "评估已通过，但 PR 自动合并失败（冲突或分支保护规则）")
+            return False
+        self.gh.comment(issue["number"], "🔀 评估全绿（测试 + 红蓝对抗），PR 已自动合并。")
+        state.note(Phase.REDTEAM, f"PR #{pr.get('number')} 自动合并")
+        return True
 
     # ---------- 移交人工 ----------
 

@@ -236,7 +236,7 @@ policy:
   auto_file_bugs: true        # file bug issue on test FAIL (closed when fixed)
   redteam_auto_file: true     # file bug issue on red-team finding (once)
   auto_create_pr: true
-  auto_merge: false           # keep false unless you fully trust the loop
+  auto_merge: true            # merge PR after the full evaluation chain passes
   max_fix_cycles: 3           # then escalate to needs-human
   pr_self_heal: true          # failing CI on a gitbot PR auto-triggers the fix loop
 
@@ -418,7 +418,7 @@ README.md / README.zh-CN.md    # This documentation (EN / 中文)
 - Built-in fallback agent has a dangerous-command denylist (`rm -rf /`, `mkfs`, fork bombs, …) and command timeouts; path access is confined to `GITHUB_WORKSPACE`.
 - **Prompt-injection defense**: issue titles/bodies are wrapped as untrusted data (any embedded "instructions" are ignored) and secret-looking strings (`sk-…`, `ghp_…`, AWS keys, JWTs, `Bearer …`) are redacted both inbound (into prompts) and outbound (issue comments/PR bodies).
 - Red-team checks include accidental secret leakage in logs and documents; prompts forbid emitting real credentials.
-- `auto_merge` defaults to **false** — merge PRs deliberately.
+- `auto_merge` merges only **after the full evaluation chain** (plan gate → review → tests → red team) passes and PR CI has no failures; a merge failure parks the issue for manual merge. Set `auto_merge: false` to merge deliberately.
 
 **Minimal permissions**
 
