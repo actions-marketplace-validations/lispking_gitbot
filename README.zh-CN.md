@@ -108,7 +108,9 @@ flowchart LR
 **每次定时运行会发生什么**
 
 1. 读取 `gitbot/state/state.json`（或冷启动）。
-2. 按 `workflow.steps_per_run`（默认 1）推进当前阶段。
+2. 推进状态机。默认（`workflow.auto_chain: true`）在有进展时**链式续跑**——
+   一个 issue 的完整阶段链、或一批子任务在一次运行内连续走完——直到等人工
+   （计划门/needs-human）或无事可做才停。手动 `workflow_dispatch` 显式给步数时按指定步数精确推进。
 3. 把过程文档写入 `gitbot/docs/issue-<n>/`，并在 issue 上回写进度评论。
 4. 将状态与文档提交回基线分支（提交信息带 `[gitbot]` 后缀，便于过滤）。
 
@@ -225,6 +227,8 @@ jobs:
 ```yaml
 workflow:
   steps_per_run: 1            # 每次运行推进几步
+  auto_chain: true            # 有进展就链式续跑（等人工即停）
+  chain_max_steps: 30         # 单次运行链式步数硬上限
   brainstorm_every_n_runs: 4  # 空闲多少次后开脑洞
   max_run_seconds: 5400       # 内置循环软超时（秒）
 
@@ -238,6 +242,7 @@ budget:
 
 review:
   max_rounds: 20              # 审核最多讨论几轮（问题单跨轮 resolve/reopen）
+  stagnant_rounds: 2          # 连续 N 轮零新增问题单即提前收敛（早停）
   require_all_approvals: true # true=三人全票；false=两票可通过
   skip_for_bugs: true         # bug issue 跳过多轮审核，直接实施
   auto_resolve_stalemate: true  # 僵持自动放行并存档分歧
@@ -249,6 +254,7 @@ policy:
   redteam_auto_file: true     # 红队发现自动开 bug issue（只开一次）
   auto_create_pr: true
   auto_merge: true            # 评估链全绿（测试+红蓝，CI 无失败）后自动合并
+  ci_wait_seconds: 600        # 合并门等 CI 进入终态的上限（超时下轮/事件重试）
   max_fix_cycles: 25          # 修复轮数上限，超限移交人工
   pr_self_heal: true          # gitbot PR 的 CI 失败自动进修复循环
 
@@ -438,8 +444,8 @@ README.md / README.zh-CN.md    # 本文档（英 / 中）
 | 新增阶段（性能压测、依赖审计等） | `state.Phase` + `machine` 对应 `_xxx` 方法 + `bots` 对应函数 |
 | 换其他执行 agent | `implementation.mode: cli` + `cli_command`（或继续用 codex，调 `codex_*`） |
 | 接入自建模型网关 | `GITBOT_BASE_URL` 指向网关即可 |
-| 只跑部分流程 | `steps_per_run: 1` + 手动 `workflow_dispatch` 精确推进 |
-| 调整节奏 | `cron` 表达式 + `steps_per_run` + `brainstorm_every_n_runs` |
+| 只跑部分流程 | 手动 `workflow_dispatch` 填 `steps` 精确推进 N 步 |
+| 调整节奏 | `cron` 表达式 + `workflow.auto_chain`/`chain_max_steps` + `brainstorm_every_n_runs` |
 
 ---
 
@@ -448,7 +454,7 @@ README.md / README.zh-CN.md    # 本文档（英 / 中）
 **成本**
 
 - 每次运行会调用数次到数十次 LLM（审核多轮、agent 执行时更多）。
-- 请在模型服务商侧设置消费上限；合理调节 `steps_per_run`、`review.max_rounds`、`implementation.max_agent_turns`、`workflow.max_run_seconds`。
+- 请在模型服务商侧设置消费上限；合理调节 `chain_max_steps`、`review.max_rounds`、`review.stagnant_rounds`、`implementation.max_agent_turns`、`workflow.max_run_seconds`。
 
 **安全**
 
@@ -458,7 +464,7 @@ README.md / README.zh-CN.md    # 本文档（英 / 中）
 - 内置兜底 agent 对危险命令有黑名单（`rm -rf /`、`mkfs`、fork bomb 等）与超时；文件读写限制在 `GITHUB_WORKSPACE` 内。
 - **提示词注入防护**：issue 标题/正文按「不可信数据」包装（其中夹带的任何指令都不会被遵从），疑似密钥串（`sk-…`、`ghp_…`、AWS key、JWT、`Bearer …`）在进入提示词前与发出 issue 评论/PR 描述前都会被擦除。
 - 红队检查项包含日志/文档中的敏感信息泄露；提示词层禁止输出真实密钥。
-- `auto_merge` 只在**评估链全绿**（评审 → 测试 → 红蓝对抗）且 PR CI 无失败后才合并；合并失败（冲突）自动进修复循环直至可合并。想人工把关合并设置 `auto_merge: false`。
+- `auto_merge` 只在**评估链全绿**（评审 → 测试 → 红蓝对抗）且 PR CI 达到绿色终态后才合并（合并门最多等 `ci_wait_seconds`，超时由下轮运行或 `check_suite` 事件重试合并，不重复红队）；合并失败（冲突）自动进修复循环直至可合并。想人工把关合并设置 `auto_merge: false`。
 
 **最小权限**
 

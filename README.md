@@ -108,7 +108,10 @@ flowchart LR
 **What happens on each scheduled run**
 
 1. Load `gitbot/state/state.json` (or start fresh).
-2. Advance the current phase by `workflow.steps_per_run` steps (default: 1).
+2. Advance the state machine. By default (`workflow.auto_chain: true`) the run keeps stepping
+   while it makes progress — a whole issue chain, or a batch of subtasks, finishes in one run —
+   and stops as soon as the machine is waiting for a human or has nothing to do. Explicit
+   `steps` input on manual dispatch advances exactly that many phases.
 3. Write process docs under `gitbot/docs/issue-<n>/` and post progress comments on the issue.
 4. Commit state + docs back to the base branch (`[gitbot]` suffix for easy filtering).
 
@@ -227,6 +230,8 @@ Non-sensitive settings live in `gitbot/config.yml` (copy from `gitbot/config.exa
 ```yaml
 workflow:
   steps_per_run: 1            # state-machine steps per scheduled run
+  auto_chain: true            # keep stepping while making progress (stops at human gates)
+  chain_max_steps: 30         # hard cap of chained steps per run
   brainstorm_every_n_runs: 4  # idle runs before brainstorming
   max_run_seconds: 5400       # soft time budget for the built-in loop
 
@@ -240,6 +245,7 @@ budget:
 
 review:
   max_rounds: 20              # max debate rounds (findings tracked across rounds)
+  stagnant_rounds: 2          # early-stop after N rounds with zero new findings
   require_all_approvals: true # true = unanimous; false = 2-of-3 is enough
   skip_for_bugs: true         # bug issues skip multi-round review
   auto_resolve_stalemate: true  # stalemate auto-proceeds, dissent archived
@@ -251,6 +257,7 @@ policy:
   redteam_auto_file: true     # file bug issue on red-team finding (once)
   auto_create_pr: true
   auto_merge: true            # merge PR after the full evaluation chain passes
+  ci_wait_seconds: 600        # merge gate waits for CI to reach a terminal state
   max_fix_cycles: 25          # then escalate to needs-human
   pr_self_heal: true          # failing CI on a gitbot PR auto-triggers the fix loop
 
@@ -442,8 +449,8 @@ README.md / README.zh-CN.md    # This documentation (EN / 中文)
 | Add a new phase (e.g. perf test, dependency audit) | `state.Phase` + `machine` `_xxx` method + `bots` function |
 | Swap the coding agent | `implementation.mode: cli` + `cli_command` (or tune `codex_*`) |
 | Point at a custom model gateway | Set `GITBOT_BASE_URL` to the gateway |
-| Run only part of the pipeline | `steps_per_run: 1` + manual `workflow_dispatch` |
-| Change cadence | `cron` expression + `steps_per_run` + `brainstorm_every_n_runs` |
+| Run only part of the pipeline | manual `workflow_dispatch` with an explicit `steps` value |
+| Change cadence | `cron` expression + `workflow.auto_chain`/`chain_max_steps` + `brainstorm_every_n_runs` |
 
 ---
 
@@ -452,7 +459,7 @@ README.md / README.zh-CN.md    # This documentation (EN / 中文)
 **Cost**
 
 - Each run issues several to dozens of LLM calls (more with multi-round review and agent turns).
-- Set provider-side spend limits; tune `steps_per_run`, `review.max_rounds`, `implementation.max_agent_turns`, and `workflow.max_run_seconds`.
+- Set provider-side spend limits; tune `chain_max_steps`, `review.max_rounds`, `review.stagnant_rounds`, `implementation.max_agent_turns`, and `workflow.max_run_seconds`.
 
 **Security**
 
@@ -462,7 +469,7 @@ README.md / README.zh-CN.md    # This documentation (EN / 中文)
 - Built-in fallback agent has a dangerous-command denylist (`rm -rf /`, `mkfs`, fork bombs, …) and command timeouts; path access is confined to `GITHUB_WORKSPACE`.
 - **Prompt-injection defense**: issue titles/bodies are wrapped as untrusted data (any embedded "instructions" are ignored) and secret-looking strings (`sk-…`, `ghp_…`, AWS keys, JWTs, `Bearer …`) are redacted both inbound (into prompts) and outbound (issue comments/PR bodies).
 - Red-team checks include accidental secret leakage in logs and documents; prompts forbid emitting real credentials.
-- `auto_merge` merges only **after the full evaluation chain** (review → tests → red team) passes and PR CI has no failures; a merge failure (conflicts) auto-loops into the fix stage until mergeable. Set `auto_merge: false` to merge deliberately.
+- `auto_merge` merges only **after the full evaluation chain** (review → tests → red team) passes and PR CI reaches a green terminal state (the gate waits up to `ci_wait_seconds`, then retries on the next run or the `check_suite` event without re-running the red team); a merge failure (conflicts) auto-loops into the fix stage until mergeable. Set `auto_merge: false` to merge deliberately.
 
 **Minimal permissions**
 

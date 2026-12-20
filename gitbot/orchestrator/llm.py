@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from typing import Any
 
@@ -45,6 +46,7 @@ class LLM:
         self.model = settings.model
         self._usage = {"in": 0, "out": 0}
         self._duration = 0.0
+        self._lock = threading.Lock()  # 评审人并行调用共享用量计数
 
     def load_prompt(self, name: str) -> str:
         path = PROMPTS_DIR / f"{name}.md"
@@ -54,17 +56,20 @@ class LLM:
 
     def drain_usage(self) -> dict[str, float]:
         """取走并清零本次累计用量（machine 按阶段入账 state）。"""
-        usage = {"in": self._usage["in"], "out": self._usage["out"], "seconds": self._duration}
-        self._usage = {"in": 0, "out": 0}
-        self._duration = 0.0
+        with self._lock:
+            usage = {"in": self._usage["in"], "out": self._usage["out"], "seconds": self._duration}
+            self._usage = {"in": 0, "out": 0}
+            self._duration = 0.0
         return usage
 
     def _record(self, resp: Any, started: float) -> None:
-        self._duration += time.time() - started
         u = getattr(resp, "usage", None)
-        if u is not None:
-            self._usage["in"] += int(getattr(u, "prompt_tokens", 0) or 0)
-            self._usage["out"] += int(getattr(u, "completion_tokens", 0) or 0)
+        in_tokens = int(getattr(u, "prompt_tokens", 0) or 0) if u is not None else 0
+        out_tokens = int(getattr(u, "completion_tokens", 0) or 0) if u is not None else 0
+        with self._lock:
+            self._duration += time.time() - started
+            self._usage["in"] += in_tokens
+            self._usage["out"] += out_tokens
 
     def chat(
         self,

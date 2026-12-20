@@ -190,3 +190,28 @@ def test_get_ci_failures_paginates_check_runs(tmp_path):
     failures = gh.get_ci_failures("sha1")
     assert "ci/a" in failures and "ci/b" in failures
     assert any(p.get("page") == 2 for _, path, p in calls if path.endswith("/check-runs"))
+
+
+def test_get_ci_state_and_wait_for_ci(tmp_path):
+    """CI 总态：有未完成= pending、有终态失败= failing、全绿= passing。"""
+    _, gh = _mk_repo_with_origin(tmp_path)
+
+    def fake_req(method, path, **kw):
+        if path.endswith("/check-runs"):
+            return {"check_runs": fake_req.runs}
+        return {"statuses": []}
+
+    gh._req = fake_req
+    fake_req.runs = [
+        {"status": "completed", "conclusion": "success", "name": "a"},
+        {"status": "in_progress", "name": "b"},
+    ]
+    assert gh.get_ci_state("s") == "pending"
+    assert gh.wait_for_ci("s", timeout_seconds=0) == "pending"
+
+    fake_req.runs = [{"status": "completed", "conclusion": "failure", "name": "a"}]
+    assert gh.get_ci_state("s") == "failing"
+
+    fake_req.runs = [{"status": "completed", "conclusion": "success", "name": "a"}]
+    assert gh.get_ci_state("s") == "passing"
+    assert gh.wait_for_ci("s", timeout_seconds=0) == "passing"

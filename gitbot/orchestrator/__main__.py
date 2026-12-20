@@ -19,7 +19,14 @@ def main() -> None:
     llm = LLM(settings)
     state = load_state()
     machine = Machine(settings, gh, llm)
-    steps = int(os.environ.get("GITBOT_STEPS") or settings.get("workflow.steps_per_run", 1))
+    explicit_steps = (os.environ.get("GITBOT_STEPS") or "").strip()
+    if explicit_steps:
+        steps = int(explicit_steps)  # 手动精确推进：严格按指定步数
+    else:
+        steps = int(settings.get("workflow.steps_per_run", 1))
+        if bool(settings.get("workflow.auto_chain", True)):
+            # 链式续跑：一次运行连续推进直到停顿（等人/空转）或达到上限
+            steps = max(steps, int(settings.get("workflow.chain_max_steps", 30) or 30))
 
     print(f"[gitbot] phase={state.phase.value} issue={state.issue_number} model={settings.model} steps={steps}")
     failed = False

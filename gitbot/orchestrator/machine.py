@@ -48,36 +48,39 @@ class Machine:
                 # 复位不消耗步数，使一次运行可连续处理多个 issue
                 self.finish(state)
                 continue
-            if state.phase is Phase.WAITING_ISSUE:
-                self._waiting(state)
-            else:
-                # /gitbot 指令全阶段生效（stop/status/retry，评审阶段另有 approve/revise）
-                if self._dispatch_commands(state) == "handled":
-                    done += 1
-                    self._account(state)
-                    save_state(state)  # handled 也落盘：命令改写的状态立即持久化
-                    continue
-                if state.phase is Phase.BRAINSTORM:
-                    self._brainstorm(state)
-                elif state.phase is Phase.ANALYZE:
-                    self._analyze(state)
-                elif state.phase is Phase.DESIGN:
-                    self._design(state)
-                elif state.phase is Phase.REVIEW:
-                    self._review(state)
-                elif state.phase is Phase.IMPLEMENT:
-                    self._implement(state)
-                elif state.phase is Phase.TEST:
-                    self._test(state)
-                elif state.phase is Phase.OPS:
-                    self._ops(state)
-                elif state.phase is Phase.REDTEAM:
-                    self._redteam(state)
-                elif state.phase is Phase.FIX:
-                    self._fix(state)
+            progressed = self._step(state)
             done += 1
             self._account(state)
             save_state(state)  # 每步落盘：硬超时最多回退一步
+            if not progressed:
+                break  # 停顿（等人/空转）：链式续跑到此为止，不空烧步数
+
+    def _step(self, state: BotState) -> bool:
+        """推进一步。True=有进展可继续链式续跑；False=在等人/空转。"""
+        if state.phase is Phase.WAITING_ISSUE:
+            return self._waiting(state)
+        # /gitbot 指令全阶段生效（stop/status/retry，评审阶段另有 approve/revise）
+        if self._dispatch_commands(state) == "handled":
+            return True
+        if state.phase is Phase.BRAINSTORM:
+            self._brainstorm(state)
+        elif state.phase is Phase.ANALYZE:
+            self._analyze(state)
+        elif state.phase is Phase.DESIGN:
+            self._design(state)
+        elif state.phase is Phase.REVIEW:
+            return self._review(state)
+        elif state.phase is Phase.IMPLEMENT:
+            self._implement(state)
+        elif state.phase is Phase.TEST:
+            self._test(state)
+        elif state.phase is Phase.OPS:
+            self._ops(state)
+        elif state.phase is Phase.REDTEAM:
+            return self._redteam(state)
+        elif state.phase is Phase.FIX:
+            self._fix(state)
+        return True
 
     def _account(self, state: BotState) -> None:
         """成本三元组入账 + issue 级预算熔断（Terminal-Bench 式：tokens/时长/金额）。"""
@@ -221,10 +224,10 @@ class Machine:
             return True
         return False
 
-    def _waiting(self, state: BotState) -> None:
+    def _waiting(self, state: BotState) -> bool:
         self._close_finished_parents()
         if self._sweep_parked_commands(state):
-            return
+            return True
         issue = self._pick_issue(state)
         if issue:
             ck = state.checkpoints.pop(str(issue["number"]), None)
@@ -248,7 +251,7 @@ class Machine:
                     f"🔁 已从断点恢复自动流程（阶段 `{state.phase.value}`），成本/修复计数已重置。",
                 )
                 state.note(state.phase, "断点续跑")
-                return
+                return True
             reset_for_new_issue(state, issue["number"], issue["title"])
             names = {lbl["name"] for lbl in issue.get("labels", [])}
             if self.labels["bug"] in names:
@@ -261,7 +264,7 @@ class Machine:
                     state.phase = Phase.REVIEW
                     self._wait_plan_gate(state, "子任务快速通道已就绪")
                     state.note(Phase.REVIEW, "子任务等待人工批准")
-                    return
+                    return True
                 state.phase = Phase.IMPLEMENT
                 self.gh.comment(
                     issue["number"],
@@ -269,24 +272,25 @@ class Machine:
                     "（跳过需求分析/设计/评审/发布准备，保留测试与红蓝对抗）。",
                 )
                 state.note(Phase.IMPLEMENT, "子任务快速通道：直接实施")
-                return
+                return True
             self.gh.comment(
                 issue["number"],
                 f"🤖 GitBot 已接管本 issue，进入**需求分析**阶段。\n\n"
                 f"（状态机 → `{state.phase.value}`）",
             )
-            return
+            return True
 
         if self._pr_self_heal(state):
-            return
+            return True
 
         state.idle_runs += 1
         every = int(self.settings.get("workflow.brainstorm_every_n_runs", 4))
         if state.idle_runs >= every:
             state.phase = Phase.BRAINSTORM
             state.note(Phase.BRAINSTORM, "空闲触发脑洞讨论")
-        else:
-            state.note(Phase.WAITING_ISSUE, f"暂无待处理 issue（第 {state.idle_runs} 次空转）")
+            return True
+        state.note(Phase.WAITING_ISSUE, f"暂无待处理 issue（第 {state.idle_runs} 次空转）")
+        return False
 
     def _brainstorm(self, state: BotState) -> None:
         ideas = bots.brainstorm_bot(self.llm, state)
@@ -372,6 +376,7 @@ class Machine:
         self._sync_base(f"docs: design for #{state.issue_number} [gitbot]")
         choice = state.artifacts.get("design_choice", {})
         state.review_round = 0
+        state.artifacts.pop("_stagnant_rounds", None)
         state.artifacts["_require_all"] = bool(self.settings.get("review.require_all_approvals", True))
         state.note(Phase.DESIGN, f"设计完成，选定 {choice.get('selected')}")
         self.gh.comment(
@@ -391,17 +396,17 @@ class Machine:
         else:
             state.phase = Phase.REVIEW
 
-    def _review(self, state: BotState) -> None:
+    def _review(self, state: BotState) -> bool:
         issue = self.gh.get_issue(state.issue_number)
         max_rounds = int(self.settings.get("review.max_rounds", 20))
 
         # 已通过（计划门/人工模式等 /gitbot approve）或已僵持（auto_resolve 关闭时）：不再消耗 LLM
         if state.artifacts.get("review_status") in ("approved", "stuck"):
-            return
+            return False
 
         if state.review_round >= max_rounds:
             self._resolve_stalemate(state, issue, max_rounds)
-            return
+            return True
 
         state.review_round += 1
         try:
@@ -420,22 +425,37 @@ class Machine:
             state.artifacts["review_status"] = "approved"
             if not self._gate_allows_autobuild(state):
                 self._wait_plan_gate(state, "技术审核通过")
-                return
+                return True
             self.gh.comment(state.issue_number, "✅ 审核通过，进入**开发实施**。")
             state.phase = Phase.IMPLEMENT
             state.note(Phase.REVIEW, "审核通过")
-            return
+            return True
 
         if state.review_round >= max_rounds:
             self._resolve_stalemate(state, issue, max_rounds)
-            return
+            return True
+
+        # 早停：连续 N 轮零新增 finding、无人 reject、无高危未闭环 —— 意见已收敛，
+        # 再辩只是重复表态，按僵持策略收口（多数意见放行/等人工），省掉尾部轮次的 LLM
+        stagnant = 0
+        if not outcome["new_findings"] and not outcome["rejects"] and not outcome["open_high"]:
+            stagnant = int(state.artifacts.get("_stagnant_rounds", 0) or 0) + 1
+        state.artifacts["_stagnant_rounds"] = stagnant
+        threshold = int(self.settings.get("review.stagnant_rounds", 2) or 2)
+        if stagnant >= threshold:
+            self._resolve_stalemate(state, issue, max_rounds, reason=f"连续 {stagnant} 轮无新发现")
+            return True
 
         bots.revise_design(self.llm, issue, state)
         self._sync_base(f"docs: design revision for #{state.issue_number} [gitbot]")
         state.note(Phase.REVIEW, f"第 {state.review_round} 轮未通过，已修订设计")
+        return True
 
-    def _resolve_stalemate(self, state: BotState, issue: dict[str, Any], max_rounds: int) -> None:
-        """审核僵持处理：默认全自动按多数意见放行（分歧存档）；auto_resolve 关闭时等人工。"""
+    def _resolve_stalemate(
+        self, state: BotState, issue: dict[str, Any], max_rounds: int, reason: str | None = None
+    ) -> None:
+        """审核僵持/收敛处理：默认全自动按多数意见放行（分歧存档）；auto_resolve 关闭时等人工。"""
+        trigger = reason or f"审核已达 {max_rounds} 轮上限"
         open_findings = [
             f for f in state.review_findings if f.get("status") in ("open", "reopened")
         ]
@@ -447,12 +467,12 @@ class Machine:
             state.artifacts["review_status"] = "approved"
             gated = not self._gate_allows_autobuild(state)
             headline = (
-                "🤖 **审核已达 {n} 轮上限，按策略放行**（需人工批准后实施；分歧存档，实施/测试中必须处理）"
+                "🤖 **{trigger}，按策略放行**（需人工批准后实施；分歧存档，实施/测试中必须处理）"
                 if gated
-                else "🤖 **审核已达 {n} 轮上限，按全自动策略放行实施**（分歧存档，实施/测试中必须处理）"
-            ).format(n=max_rounds)
+                else "🤖 **{trigger}，按全自动策略放行实施**（分歧存档，实施/测试中必须处理）"
+            ).format(trigger=trigger)
             self.gh.comment(state.issue_number, f"{headline}：\n\n{dissent}")
-            state.note(Phase.REVIEW, f"审核僵持自动放行，未闭环问题单 {len(open_findings)} 条")
+            state.note(Phase.REVIEW, f"{trigger}自动放行，未闭环问题单 {len(open_findings)} 条")
             if gated:
                 self._wait_plan_gate(state, "审核僵持已自动放行")
                 return
@@ -461,7 +481,7 @@ class Machine:
         state.artifacts["review_status"] = "stuck"
         self.gh.comment(
             state.issue_number,
-            f"⚠️ 已达最大审核轮数（{max_rounds}），仍未通过。请人工介入："
+            f"⚠️ {trigger}，仍未通过。请人工介入："
             f"`/gitbot approve` 强制通过，`/gitbot revise <意见>` 打回修订，或 `/gitbot stop` 停止。\n\n{dissent}",
         )
         state.note(Phase.REVIEW, "审核僵持，等待人工")
@@ -547,8 +567,15 @@ class Machine:
         state.note(Phase.OPS, "发布清单就绪")
         state.phase = Phase.REDTEAM
 
-    def _redteam(self, state: BotState) -> None:
+    def _redteam(self, state: BotState) -> bool:
         issue = self.gh.get_issue(state.issue_number)
+        if state.artifacts.get("redteam_passed"):
+            # 全绿后仅剩合并门（如等 CI 终态）：直接重试合并，不重复烧红队
+            if self._merge_pr_after_evaluation(state, issue):
+                self._finish_issue(state, issue)
+                return True
+            # 合并门暂未放行：已转修复算进展；仍在 REDTEAM 等 CI 则停链（下轮/事件重试）
+            return state.phase is not Phase.REDTEAM
         report, findings = bots.redteam_bot(self.llm, issue, state)
         self._sync_base(f"docs: redteam report for #{issue['number']} [gitbot]")
         metrics_note = (
@@ -564,7 +591,7 @@ class Machine:
         if findings is None:
             # 报告解析失败：不能当作「无问题」放行
             self._park(state, issue, "红队报告无法解析，无法自动裁决")
-            return
+            return True
 
         if findings:
             state.artifacts["fix_context"] = json.dumps(findings, ensure_ascii=False)[:3000]
@@ -584,18 +611,25 @@ class Machine:
                 save_state(state)
             state.phase = Phase.FIX
             state.note(Phase.REDTEAM, f"红蓝发现 {len(findings)} 个问题，转修复")
-        else:
-            # 评估链全绿（评审 + 测试 + 红蓝对抗）→ 按策略合并 PR 后收尾
-            if not self._merge_pr_after_evaluation(state, issue):
-                return
-            self._close_linked_bugs(state, issue, "红蓝对抗通过，相关问题已修复")
-            self.gh.remove_label(issue["number"], self.labels["in_progress"])
-            self.gh.close_issue(issue["number"], "🎉 全流程完成：需求 → 设计 → 审核 → 实施 → 测试 → 发布准备 → 红蓝对抗通过。")
-            state.note(Phase.REDTEAM, "通过，issue 关闭")
-            state.phase = Phase.DONE
+            return True
+        # 评估链全绿（评审 + 测试 + 红蓝对抗）→ 按策略合并 PR 后收尾
+        state.artifacts["redteam_passed"] = True
+        save_state(state)  # 先落盘：合并门等 CI 期间崩溃也无需重跑红队
+        if not self._merge_pr_after_evaluation(state, issue):
+            return state.phase is not Phase.REDTEAM
+        self._finish_issue(state, issue)
+        return True
+
+    def _finish_issue(self, state: BotState, issue: dict[str, Any]) -> None:
+        self._close_linked_bugs(state, issue, "红蓝对抗通过，相关问题已修复")
+        self.gh.remove_label(issue["number"], self.labels["in_progress"])
+        self.gh.close_issue(issue["number"], "🎉 全流程完成：需求 → 设计 → 审核 → 实施 → 测试 → 发布准备 → 红蓝对抗通过。")
+        state.note(Phase.REDTEAM, "通过，issue 关闭")
+        state.phase = Phase.DONE
 
     def _fix(self, state: BotState) -> None:
         issue = self.gh.get_issue(state.issue_number)
+        state.artifacts.pop("redteam_passed", None)  # 任何修复都使红队结论失效，须重新对抗
         state.fix_attempts += 1
         max_cycles = int(self.settings.get("policy.max_fix_cycles", 25))
         if state.fix_attempts > max_cycles:
@@ -676,7 +710,7 @@ class Machine:
         return False
 
     def _merge_pr_after_evaluation(self, state: BotState, issue: dict[str, Any]) -> bool:
-        """评估全绿后的 PR 合并门。返回 False 表示本次不收尾（转自愈/转人工）。"""
+        """评估全绿后的 PR 合并门。返回 False 表示本次不收尾（等 CI/转修复/转人工）。"""
         if not bool(self.settings.get("policy.auto_merge", True)):
             return True  # 未开自动合并：PR 留人工合并，流水线照常收尾
         if not bool(self.settings.get("policy.auto_create_pr", True)):
@@ -688,17 +722,28 @@ class Machine:
             return True
         sha = (pr.get("head") or {}).get("sha", "")
         try:
+            # 先等 CI 进终态再裁决：只看瞬间快照会把「还在跑」误当绿灯放行
+            ci_wait = int(self.settings.get("policy.ci_wait_seconds", 600) or 0)
+            ci_state = self.gh.wait_for_ci(sha, ci_wait) if sha else "passing"
             failures = self.gh.get_ci_failures(sha) if sha else []
         except Exception:  # noqa: BLE001 - CI 状态不可读时降级放行并留痕
             self.gh.comment(issue["number"], "ℹ️ 无法读取 PR CI 状态（权限或网络），本次跳过 CI 门。")
-            failures = []
-        if failures:
+            ci_state, failures = "passing", []
+        if ci_state == "pending":
+            self.gh.comment(
+                issue["number"],
+                "⏳ PR CI 仍在运行，暂不合并；CI 出结果后（check_suite 事件）或下轮运行将直接重试合并，不重复红队。",
+            )
+            state.note(Phase.REDTEAM, "等待 CI 终态")
+            return False
+        if failures or ci_state == "failing":
+            names = ", ".join(failures) or "（未知检查）"
             state.artifacts["fix_context"] = (
-                f"PR #{pr.get('number')} CI 失败：{', '.join(failures)}\n请修复实现使 CI 通过。"
+                f"PR #{pr.get('number')} CI 失败：{names}\n请修复实现使 CI 通过。"
             )
             self.gh.comment(
                 issue["number"],
-                f"⚠️ 评估已通过，但 PR CI 仍有失败（{', '.join(failures)}），暂不合并；转修复循环。",
+                f"⚠️ 评估已通过，但 PR CI 仍有失败（{names}），暂不合并；转修复循环。",
             )
             state.phase = Phase.FIX
             return False
@@ -849,6 +894,7 @@ class Machine:
                     state.artifacts["human_feedback"] = rest
                     state.artifacts.pop("review_status", None)
                     state.review_round = 0
+                    state.artifacts.pop("_stagnant_rounds", None)
                     bots.revise_design(self.llm, self.gh.get_issue(num), state)
                     self._sync_base(f"docs: human revision for #{num} [gitbot]")
                     self.gh.comment(num, "🔁 已按人工意见修订设计，进入新一轮审核。")

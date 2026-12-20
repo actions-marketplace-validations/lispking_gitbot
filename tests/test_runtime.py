@@ -241,3 +241,15 @@ def test_action_installs_codex_before_run():
     run = snap["run"]
     assert run.index('rm -rf "$RUNNER_TEMP/snap"') < run.index("git worktree prune")
     assert "state.json.corrupt-" in run and 'rm -rf "$RUNNER_TEMP/snap/gitbot/state"' in run
+
+
+def test_workflow_wakes_on_check_suite_for_gitbot_branches():
+    """check_suite 事件驱动自愈/合并重试：CI 一出结果即唤醒，不等 30 分钟 cron。"""
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    wf = yaml.safe_load((root / ".github" / "workflows" / "gitbot.yml").read_text())
+    on = wf.get("on", wf.get(True))
+    assert "check_suite" in on and "completed" in on["check_suite"].get("types", []), on
+    cond = wf["jobs"]["orchestrate"]["if"]
+    assert "check_suite" in cond and "gitbot/" in cond

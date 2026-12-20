@@ -690,6 +690,7 @@ def test_counters_roll_back_on_transient_failure(machine_factory, fake_gh, setti
 
 
 def test_tool_loop_rethrows_timeout():
+    import threading
     from types import SimpleNamespace
 
     from gitbot.orchestrator.config import load_settings
@@ -713,6 +714,7 @@ def test_tool_loop_rethrows_timeout():
     llm.client = client
     llm._usage = {"in": 0, "out": 0}
     llm._duration = 0.0
+    llm._lock = threading.Lock()
 
     def guard():
         raise TimeoutError("超时守卫")
@@ -751,6 +753,7 @@ def test_note_records_stable_phase_value():
 
 
 def _llm_reply(content: str):
+    import threading
     from types import SimpleNamespace
 
     from gitbot.orchestrator.config import load_settings
@@ -769,6 +772,7 @@ def _llm_reply(content: str):
     llm.client = client
     llm._usage = {"in": 0, "out": 0}
     llm._duration = 0.0
+    llm._lock = threading.Lock()
     return llm
 
 
@@ -785,3 +789,118 @@ def test_chat_json_raises_clear_error_without_json():
         assert "JSON" in str(exc)
     else:
         raise AssertionError("无 JSON 返回须抛 ValueError 而非误导性解析错误")
+
+
+def test_auto_chain_stops_at_plan_gate_without_burning_llm(machine_factory, fake_gh, settings, stub_agents):
+    """链式续跑到计划门即停（等人）：后续运行零 LLM 消耗。"""
+    settings.raw["policy"] = {"autonomy": "plan-gate", "max_fix_cycles": 3}
+    fake_gh.issues[8] = {
+        "number": 8, "title": "功能", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=30)  # 链式推进直到停顿
+    assert st.phase is Phase.REVIEW
+    assert st.artifacts.get("review_status") == "approved"
+    calls = m.llm.calls
+    m.run(st, steps=30)  # 再跑一轮必须立即停在等待
+    assert m.llm.calls == calls, "计划门等待期间不得消耗 LLM"
+
+
+def test_subtasks_batch_consumed_in_one_run(machine_factory, fake_gh, settings, stub_agents):
+    """链式续跑一次运行连续消费多个子任务（墙钟优化的核心收益）。"""
+    settings.raw["policy"] = {
+        "autonomy": "full", "max_fix_cycles": 3,
+        "fast_track_subtasks": True, "auto_file_bugs": False,
+    }
+    for num, title in ((81, "子A"), (82, "子B")):
+        fake_gh.issues[num] = {
+            "number": num, "title": title, "body": "goal + acceptance\n\nparent: #80（父任务）",
+            "state": "open",
+            "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+        }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=40)
+    assert 81 in fake_gh.closed and 82 in fake_gh.closed
+    assert stub_agents["dev"] == 2, "两个子任务都应进入实施"
+    assert st.phase is Phase.WAITING_ISSUE
+
+
+def test_redteam_passed_retries_merge_without_rerun(machine_factory, fake_gh, settings, fake_llm):
+    """合并门等 CI 期间不重复红队；CI 过了直接重试合并收尾。"""
+    settings.raw["policy"] = {
+        "autonomy": "full", "auto_merge": True, "auto_create_pr": True, "max_fix_cycles": 3,
+    }
+    fake_gh.issues[61] = {
+        "number": 61, "title": "x", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-61", "sha": "abc"}}]
+    fake_gh.ci_state = "pending"
+    m = machine_factory(llm=fake_llm)
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 61, "x")
+    st.phase = Phase.REDTEAM
+
+    progressed = m._redteam(st)
+    assert progressed is False, "等 CI 不算进展，不得链式空转"
+    assert st.phase is Phase.REDTEAM and not fake_gh.merged
+    assert st.artifacts.get("redteam_passed") is True
+    assert fake_llm.calls == 1
+    assert any("CI 仍在运行" in c["body"] for c in fake_gh.comments[61])
+
+    fake_gh.ci_state = "passing"
+    progressed = m._redteam(st)
+    assert progressed is True
+    assert fake_llm.calls == 1, "合并门重试不得重跑红队"
+    assert 61 in fake_gh.closed and fake_gh.merged
+
+
+def test_review_early_stops_on_stagnant_rounds(machine_factory, fake_gh, settings, fake_llm):
+    """连续 N 轮零新增 finding 且无高危 → 提前收敛，不烧满 max_rounds。"""
+    settings.raw["review"] = {
+        "max_rounds": 20, "require_all_approvals": True,
+        "auto_resolve_stalemate": True, "stagnant_rounds": 2,
+    }
+    settings.raw["policy"] = {"autonomy": "full"}
+    fake_llm.mode = "revise_soft"  # 只有纯意见，无 finding、无 reject、无高危
+    fake_gh.issues[71] = {
+        "number": 71, "title": "x", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory(llm=fake_llm)
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 71, "x")
+    st.phase = Phase.REVIEW
+    for _ in range(8):
+        m.run(st, steps=1)
+        if st.phase is not Phase.REVIEW:
+            break
+    assert st.phase is Phase.IMPLEMENT
+    assert st.review_round == 2, f"应在第 2 轮收敛，实际 {st.review_round}"
+    bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
+    assert any("无新发现" in b and "分歧存档" in b for b in bodies)
+
+
+def test_redteam_fix_invalidates_pass_flag(machine_factory, fake_gh, settings, stub_agents, fake_llm):
+    """进入修复循环后 redteam_passed 必须失效，修复完要重新红队。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3}
+    fake_gh.issues[62] = {
+        "number": 62, "title": "x", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory(llm=fake_llm)
+    st = BotState()
+    reset_for_new_issue(st, 62, "x")
+    st.artifacts["redteam_passed"] = True
+    st.phase = Phase.FIX
+    m.run(st, steps=1)
+    assert not st.artifacts.get("redteam_passed"), "修复入口必须清掉红队通过标记"

@@ -168,6 +168,44 @@ class Github:
                 failures.append(s.get("context", "unnamed-status"))
         return failures
 
+    def get_ci_state(self, ref: str) -> str:
+        """CI 总态：failing（有终态失败）/ pending（有未完成检查）/ passing。"""
+        pending = False
+        page = 1
+        while True:
+            runs = self._req(
+                "GET",
+                f"/repos/{self.repo}/commits/{ref}/check-runs",
+                params={"per_page": 100, "page": page},
+            ) or {}
+            batch = runs.get("check_runs", [])
+            for run in batch:
+                if run.get("status") != "completed":
+                    pending = True
+                elif run.get("conclusion") in {"failure", "timed_out", "cancelled", "action_required"}:
+                    return "failing"
+            if len(batch) < 100:
+                break
+            page += 1
+        statuses = self._req("GET", f"/repos/{self.repo}/commits/{ref}/status") or {}
+        for s in statuses.get("statuses", []):
+            if s.get("state") in {"failure", "error"}:
+                return "failing"
+            if s.get("state") == "pending":
+                pending = True
+        return "pending" if pending else "passing"
+
+    def wait_for_ci(self, ref: str, timeout_seconds: int, interval: int = 25) -> str:
+        """轮询 CI 直到终态或超时。返回 failing / passing / pending（超时未终态）。"""
+        deadline = time.time() + max(0, timeout_seconds)
+        while True:
+            state = self.get_ci_state(ref)
+            if state != "pending":
+                return state
+            if time.time() + interval > deadline:
+                return "pending"
+            time.sleep(interval)
+
     # ---------- git ----------
 
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:

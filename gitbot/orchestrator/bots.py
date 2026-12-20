@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -119,8 +120,12 @@ def parse_review_response(text: str) -> tuple[str, list[dict[str, str]]]:
 
 def _register_findings(
     state: Any, reviewer: str, round_no: int, findings: list[dict[str, str]]
-) -> None:
-    """finding 跨轮持久化：同一问题再现 → reopen；评审人 approve → 其问题单自动 resolve。"""
+) -> int:
+    """finding 跨轮持久化：同一问题再现 → reopen；评审人 approve → 其问题单自动 resolve。
+
+    返回本轮「新增」问题单数（re-open 不计）：评审早停的依据。
+    """
+    new_count = 0
     for f in findings:
         key = f["issue"][:30]
         existing = next(
@@ -138,6 +143,7 @@ def _register_findings(
             if f["evidence"] and not f["evidence"].startswith("（未提供"):
                 existing["evidence"] = f["evidence"]
         else:
+            new_count += 1
             state.review_findings.append(
                 {
                     "id": len(state.review_findings) + 1,
@@ -150,6 +156,7 @@ def _register_findings(
                     "last_seen_round": round_no,
                 }
             )
+    return new_count
 
 
 # ---------- 需求分析 ----------
@@ -209,15 +216,15 @@ REVIEWERS = {
 
 
 def reviewer_round(llm: LLM, issue: dict[str, Any], state: Any) -> dict[str, Any]:
-    """跑一轮审核：三位审核人各自表态 + 彼此可见上一轮意见；finding 进持久化状态。"""
+    """跑一轮审核：三位审核人并行表态 + 彼此可见上一轮意见；finding 进持久化状态。"""
     design = state.artifacts.get("design_summary", "（缺设计文档）")
     open_findings = _open_findings(state)
     prior = box(
         [(json.dumps(r, ensure_ascii=False), 40) for r in state.review_log[-6:]], 800
     )
-    verdicts: list[dict[str, str]] = []
 
-    for name, prompt_name in REVIEWERS.items():
+    def _review_one(item: tuple[str, str]) -> tuple[str, str]:
+        name, prompt_name = item
         system = llm.load_prompt(prompt_name)
         user = (
             f"{_issue_context(issue, state)}\n\n"
@@ -229,9 +236,17 @@ def reviewer_round(llm: LLM, issue: dict[str, Any], state: Any) -> dict[str, Any
             f"若非 approve，必须输出 JSON findings（每条含 issue/evidence/severity，"
             f"evidence 必须是测试名、复现步骤或 file:line 级证据，纯意见不算问题单）。"
         )
-        text = llm.chat(system, user, temperature=0.4)
+        return name, llm.chat(system, user, temperature=0.4)
+
+    # 三位审核人并行发言（LLM 用量计数已加锁）；map 保序，结论/日志仍按固定顺序落盘
+    with ThreadPoolExecutor(max_workers=len(REVIEWERS)) as pool:
+        speeches = list(pool.map(_review_one, REVIEWERS.items()))
+
+    verdicts: list[dict[str, str]] = []
+    new_findings = 0
+    for name, text in speeches:
         verdict, findings = parse_review_response(text)
-        _register_findings(state, name, state.review_round, findings)
+        new_findings += _register_findings(state, name, state.review_round, findings)
         if verdict == "approve":
             for f in state.review_findings:
                 if f.get("reviewer") == name and f.get("status") in ("open", "reopened"):
@@ -263,7 +278,15 @@ def reviewer_round(llm: LLM, issue: dict[str, Any], state: Any) -> dict[str, Any
         summary += f"### {v['reviewer']}（{v['verdict']}）\n{v['comments']}\n\n"
 
     save_doc(issue["number"], f"03-review-round-{state.review_round}.md", summary)
-    return {"result": result, "approvals": approvals, "total": len(verdicts), "summary": summary}
+    return {
+        "result": result,
+        "approvals": approvals,
+        "total": len(verdicts),
+        "summary": summary,
+        "new_findings": new_findings,
+        "rejects": rejects,
+        "open_high": len(open_high),
+    }
 
 
 def revise_design(llm: LLM, issue: dict[str, Any], state: Any) -> str:

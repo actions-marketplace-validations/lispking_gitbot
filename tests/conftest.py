@@ -146,6 +146,14 @@ class FakeGH:
     def get_ci_failures(self, ref):
         return list(self.ci_failures)
 
+    def get_ci_state(self, ref):
+        if self.ci_failures:
+            return "failing"
+        return getattr(self, "ci_state", "passing")
+
+    def wait_for_ci(self, ref, timeout_seconds, interval=25):
+        return self.get_ci_state(ref)
+
 
 class FakeLLM:
     """可控评审口径的 LLM 替身；usage 可驱动预算熔断。"""
@@ -182,6 +190,8 @@ class FakeLLM:
                     mode = m
             if mode == "approve":
                 return "verdict: approve\n无问题。"
+            if mode == "revise_soft":
+                return "verdict: revise\n风格上还有改进空间，无证据级问题。"
             return (
                 "verdict: revise\n有问题。\n```json\n"
                 '{"findings": [{"issue": "缺缓存层", "evidence": "tests/t.py::x", "severity": "high"}]}\n```'

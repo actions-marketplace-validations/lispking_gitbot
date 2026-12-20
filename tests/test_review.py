@@ -204,3 +204,42 @@ def test_extract_payload_nested_fragment_not_preferred_over_outer():
     text = '{"findings": [{"title": "real"}], "note": {"metrics": {"attempted": 1}}}'
     data = bots._extract_payload(text)
     assert data["findings"] == [{"title": "real"}]
+
+
+def test_reviewers_speak_in_parallel():
+    """三位审核人必须并发发言：串行执行会卡在 Barrier 上超时。"""
+    import threading
+
+    from gitbot.orchestrator.state import BotState
+
+    st = BotState()
+    st.artifacts["design_summary"] = "设计"
+    st.review_round = 1
+
+    barrier = threading.Barrier(3, timeout=10)
+
+    class ParallelLLM:
+        def __init__(self):
+            self.mode = "approve"
+
+        def load_prompt(self, name):
+            return f"[prompt:{name}]"
+
+        def chat(self, system, user, **kw):
+            barrier.wait()  # 三方到齐才放行；串行必然 BrokenBarrierError
+            return "verdict: approve\n无问题。"
+
+        def drain_usage(self):
+            return {"in": 0, "out": 0, "seconds": 0.0}
+
+    outcome = bots.reviewer_round(ParallelLLM(), {"number": 7, "title": "t", "body": "b"}, st)
+    assert outcome["total"] == 3 and outcome["result"] == "approve"
+    assert [r["reviewer"] for r in st.review_log] == list(bots.REVIEWERS)
+
+
+def test_register_findings_counts_only_new():
+    st = BotState()
+    n1 = bots._register_findings(st, "架构师", 1, [{"issue": "a", "evidence": "e", "severity": "low"}])
+    n2 = bots._register_findings(st, "架构师", 2, [{"issue": "a", "evidence": "e2", "severity": "low"}])
+    n3 = bots._register_findings(st, "架构师", 2, [{"issue": "b", "evidence": "e", "severity": "low"}])
+    assert (n1, n2, n3) == (1, 0, 1), "reopen 不计新增，早停判据只看新问题"
