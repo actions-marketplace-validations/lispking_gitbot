@@ -50,6 +50,9 @@ class FakeGH:
         self.labels_removed: list[tuple] = []
         self.closed: list[int] = []
         self.prs: list[dict] = []
+        self.commits: list[dict] = []
+        self.reverts: list[str] = []
+        self.revert_result = True
         self.ci_failures: list[str] = []
         self.merged: list[int] = []
         self.merge_result = True
@@ -142,6 +145,13 @@ class FakeGH:
 
     def list_open_prs(self):
         return list(self.prs)
+
+    def list_commits(self, ref, limit=8):
+        return list(getattr(self, "commits", []))[:limit]
+
+    def revert_commit(self, sha):
+        self.reverts.append(sha)
+        return getattr(self, "revert_result", True)
 
     def get_ci_failures(self, ref):
         return list(self.ci_failures)

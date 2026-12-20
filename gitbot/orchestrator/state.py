@@ -52,6 +52,8 @@ class BotState:
     cost_usd: float = 0.0
     # PR 自愈轮数（按 issue 号累计，跨运行生效，防止无限自愈）
     heal_attempts: dict[str, int] = field(default_factory=dict)
+    # 已被安全网回滚的合并提交 sha（幂等：同一合并只回滚一次）
+    reverted_merges: list[str] = field(default_factory=list)
     # park 时的断点快照（issue号 → phase/artifacts 等），供 retry 续跑而非全流程重来
     checkpoints: dict[str, Any] = field(default_factory=dict)
     history: list[dict[str, Any]] = field(default_factory=list)
@@ -101,7 +103,8 @@ def load_state() -> BotState:
         # 语义校验：类型失配（如 artifacts 为数组）同样按损坏处理
         for key, typ in (("artifacts", dict), ("review_log", list), ("review_findings", list),
                          ("redteam_metrics", dict), ("consumed_comments", list),
-                         ("heal_attempts", dict), ("checkpoints", dict), ("history", list)):
+                         ("heal_attempts", dict), ("checkpoints", dict), ("history", list),
+                         ("reverted_merges", list)):
             val = data.get(key)
             if val is not None and not isinstance(val, typ):
                 raise TypeError(f"state 字段 {key} 类型错误: {type(val).__name__}")
@@ -122,6 +125,7 @@ def load_state() -> BotState:
             cost_tokens_out=int(data.get("cost_tokens_out", 0)),
             cost_usd=float(data.get("cost_usd", 0.0)),
             heal_attempts=dict(data.get("heal_attempts", {})),
+            reverted_merges=list(data.get("reverted_merges", [])),
             checkpoints=dict(data.get("checkpoints", {})),
             history=list(data.get("history", [])),
         )

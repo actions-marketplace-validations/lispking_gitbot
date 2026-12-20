@@ -164,6 +164,23 @@ class Github:
     def list_open_prs(self) -> list[dict[str, Any]]:
         return self._req("GET", f"/repos/{self.repo}/pulls", params={"state": "open", "per_page": 50})
 
+    def list_commits(self, ref: str, limit: int = 8) -> list[dict[str, Any]]:
+        """基线分支最近提交（sha + 完整 message），合并后安全网定位肇事提交用。"""
+        data = self._req("GET", f"/repos/{self.repo}/commits", params={"sha": ref, "per_page": limit}) or []
+        return [
+            {"sha": c.get("sha", ""), "message": (c.get("commit") or {}).get("message", "")}
+            for c in data
+        ]
+
+    def revert_commit(self, sha: str) -> bool:
+        """在基线分支回滚指定提交并推送；冲突时放弃还原现场并返回 False。"""
+        proc = self._git("revert", "--no-edit", sha, check=False)
+        if proc.returncode != 0:
+            self._git("revert", "--abort", check=False)
+            return False
+        self._git("push", "origin", f"HEAD:{self.branch}")
+        return True
+
     def get_ci_failures(self, ref: str) -> list[str]:
         """返回某 commit 上失败的检查名（check-runs + commit status），PR 自愈依据。"""
         failures: list[str] = []

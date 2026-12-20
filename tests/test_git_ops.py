@@ -215,3 +215,23 @@ def test_get_ci_state_and_wait_for_ci(tmp_path):
     fake_req.runs = [{"status": "completed", "conclusion": "success", "name": "a"}]
     assert gh.get_ci_state("s") == "passing"
     assert gh.wait_for_ci("s", timeout_seconds=0) == "passing"
+
+
+def test_revert_commit_rolls_back_and_pushes(tmp_path):
+    """真实 git revert：撤销提交并推送；失败时现场还原。"""
+    work, gh = _mk_repo_with_origin(tmp_path)
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    (work / "feature.py").write_text("f")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "[gitbot] 功能 (#1) (#2)")
+    sha = _git(work, "rev-parse", "HEAD").stdout.strip()
+    _git(work, "push", "origin", "main")
+
+    assert gh.revert_commit(sha) is True
+    assert not (work / "feature.py").exists(), "回滚后变更应消失"
+
+    assert gh.revert_commit("deadbeef" * 5) is False
+    status = _git(work, "status", "--porcelain").stdout
+    assert not status, "失败的 revert 必须还原现场（无未提交残留）"

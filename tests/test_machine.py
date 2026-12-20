@@ -1021,3 +1021,48 @@ def test_fix_clears_diff_review_pass_flag(machine_factory, fake_gh, settings, st
     st.phase = Phase.FIX
     m.run(st, steps=1)
     assert not st.artifacts.get("diff_review_passed")
+
+
+def test_safety_net_reverts_red_gitbot_merge(machine_factory, fake_gh, settings, fake_llm):
+    """主干因 gitbot 合并变红：自动回滚 + 开 bug + 记录防重。"""
+    fake_gh.commits = [
+        {"sha": "c3", "message": "chore: gitbot run snapshot [gitbot]"},  # 状态提交绝不回滚
+        {"sha": "c2", "message": "[gitbot] 实现登录 (#66) (#12)"},
+        {"sha": "c1", "message": "feat: human work"},
+    ]
+    fake_gh.ci_state = "failing"
+    fake_gh.ci_failures = ["ci/test"]
+    m = machine_factory()
+    st = BotState()
+    assert m._safety_net_check(st) is True
+    assert fake_gh.reverts == ["c2"], "只回滚 [gitbot] 合并，状态/人工提交不动"
+    assert "c2" in st.reverted_merges
+    bug_nums = [n for n, _t, labels in fake_gh.created if "gitbot:bug" in labels]
+    assert bug_nums, "必须开 bug 单进入修复流程"
+    assert any("回滚" in c["body"] for c in fake_gh.comments.get(66, []))
+
+    # 幂等：同一合并不得二次回滚
+    assert m._safety_net_check(st) is False
+    assert fake_gh.reverts == ["c2"]
+
+
+def test_safety_net_idle_when_main_green(machine_factory, fake_gh, settings):
+    fake_gh.commits = [{"sha": "c1", "message": "[gitbot] x (#5) (#9)"}]
+    fake_gh.ci_state = "passing"
+    m = machine_factory()
+    st = BotState()
+    assert m._safety_net_check(st) is False
+    assert not fake_gh.reverts
+
+
+def test_safety_net_files_bug_even_when_revert_fails(machine_factory, fake_gh, settings):
+    """回滚冲突也要开单请人工，不得静默吞掉。"""
+    fake_gh.commits = [{"sha": "c1", "message": "[gitbot] x (#5) (#9)"}]
+    fake_gh.ci_state = "failing"
+    fake_gh.revert_result = False
+    m = machine_factory()
+    st = BotState()
+    assert m._safety_net_check(st) is True
+    titles = [t for _n, t, labels in fake_gh.created if "gitbot:bug" in labels]
+    assert titles and "回滚失败" in titles[0]
+    assert "c1" in st.reverted_merges

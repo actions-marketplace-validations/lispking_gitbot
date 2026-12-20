@@ -230,6 +230,7 @@ class Machine:
         self._close_finished_parents()
         if self._sweep_parked_commands(state):
             return True
+        safety = self._safety_net_check(state)
         triaged = self._triage_new_issues(state)
         issue = self._pick_issue(state)
         if issue:
@@ -293,7 +294,72 @@ class Machine:
             state.note(Phase.BRAINSTORM, "空闲触发脑洞讨论")
             return True
         state.note(Phase.WAITING_ISSUE, f"暂无待处理 issue（第 {state.idle_runs} 次空转）")
-        return triaged
+        return triaged or safety
+
+    def _safety_net_check(self, state: BotState) -> bool:
+        """合并后安全网：主干因 gitbot 合并变红 → 自动回滚肇事合并并开 bug。"""
+        if not bool(self.settings.get("policy.auto_revert_on_red_main", True)):
+            return False
+        try:
+            commits = self.gh.list_commits(self.gh.branch, limit=int(self.settings.get("policy.revert_lookback", 8) or 8))
+        except Exception:  # noqa: BLE001
+            return False
+        if not commits:
+            return False
+        tip = commits[0]
+        try:
+            if self.gh.get_ci_state(tip.get("sha", "")) != "failing":
+                return False  # 主干绿（或未终态）：无事可做
+        except Exception:  # noqa: BLE001
+            return False
+        reverted = set(state.reverted_merges)
+        for c in commits:
+            sha = c.get("sha", "")
+            subject = (c.get("message") or "").splitlines()[0] if c.get("message") else ""
+            # 只回滚我们自己的 PR 合并（标题以 [gitbot] 开头），状态/文档提交绝不回滚
+            if not subject.startswith("[gitbot]") or sha in reverted:
+                continue
+            m = re.search(r"\(#(\d+)\)", subject)
+            self._revert_merge(state, sha, subject, int(m.group(1)) if m else None)
+            return True
+        return False
+
+    def _revert_merge(self, state: BotState, sha: str, subject: str, issue_num: int | None) -> None:
+        state.reverted_merges.append(sha)
+        state.reverted_merges = state.reverted_merges[-50:]
+        save_state(state)  # 先落盘防重：硬杀后不得对同一合并二次回滚
+        try:
+            self.gh.configure_git()
+            self.gh.checkout_base()
+            ok = self.gh.revert_commit(sha)
+        except Exception:  # noqa: BLE001
+            ok = False
+        try:
+            failures = self.gh.get_ci_failures(sha)
+        except Exception:  # noqa: BLE001 - 失败名单只是佐证
+            failures = []
+        fail_note = f"失败检查：{', '.join(failures)}" if failures else "（失败检查名单不可读）"
+        ref = f"#{issue_num}" if issue_num else sha[:7]
+        if ok:
+            title = f"🚨 主干回滚：{subject[:60]}"
+            body = (
+                f"主干 CI 因合并 `{ref}` 变红，已自动回滚 `{sha[:7]}`。\n\n"
+                f"- 合并提交：`{subject}`\n- {fail_note}\n\n"
+                f"请修复后重新交付；本单按 bug 流程自动处理。"
+            )
+        else:
+            title = f"🚨 主干回滚失败：{subject[:50]}"
+            body = (
+                f"主干 CI 因合并 `{ref}` 变红，自动回滚 `{sha[:7]}` 失败（冲突或分支保护），请人工回滚。\n\n"
+                f"- 合并提交：`{subject}`\n- {fail_note}"
+            )
+        num = self.gh.create_issue(title=title, body=body, labels=[self.labels["bug"]])
+        if issue_num:
+            try:
+                self.gh.comment(issue_num, f"🚨 合并后主干 CI 变红，已{'自动回滚' if ok else '尝试回滚（失败，需人工）'}；跟踪 issue `#{num}`。")
+            except Exception:  # noqa: BLE001, S110
+                pass
+        state.note(Phase.WAITING_ISSUE, f"安全网：回滚 {'成功' if ok else '失败'} {sha[:7]}，开单 #{num}")
 
     def _triage_new_issues(self, state: BotState) -> bool:
         """自动分诊：未打任何 gitbot 标签的新 issue 由 LLM 分类，高置信自动打标接管。"""

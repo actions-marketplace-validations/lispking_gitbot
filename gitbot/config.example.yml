@@ -65,6 +65,10 @@ policy:
   # 合并门等待 PR CI 进入终态的上限（秒）；超时先不合并，
   # 由 check_suite 事件或下轮运行直接重试合并（不重复红队）
   ci_wait_seconds: 600
+  # 合并后安全网：主干 CI 因 gitbot 合并变红 → 自动回滚该合并并开 bug（走 bug 流程修复）
+  auto_revert_on_red_main: true
+  # 安全网在最近多少个主干提交内寻找肇事 gitbot 合并
+  revert_lookback: 8
   # 每个 issue 的自动修复轮数上限（含红蓝对抗/合并冲突回流），业界量级给足迭代空间，超限才止损
   max_fix_cycles: 25
   # PR 阻塞自愈：空闲时检查 gitbot PR 的 CI 状态，失败自动进修复循环（Agent Merge 模式）
