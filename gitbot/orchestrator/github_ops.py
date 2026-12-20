@@ -10,6 +10,8 @@ from typing import Any
 
 import requests
 
+from .safety import redact_secrets
+
 API = "https://api.github.com"
 RETRY_STATUS = {429, 500, 502, 503, 504}
 
@@ -66,13 +68,13 @@ class Github:
             page += 1
 
     def comment(self, number: int, body: str) -> None:
-        self._req("POST", f"/repos/{self.repo}/issues/{number}/comments", json={"body": body})
+        self._req("POST", f"/repos/{self.repo}/issues/{number}/comments", json={"body": redact_secrets(body)})
 
     def create_issue(self, title: str, body: str, labels: list[str]) -> int:
         data = self._req(
             "POST",
             f"/repos/{self.repo}/issues",
-            json={"title": title, "body": body, "labels": labels},
+            json={"title": redact_secrets(title), "body": redact_secrets(body), "labels": labels},
         )
         return int(data["number"])
 
@@ -94,7 +96,7 @@ class Github:
         return self._req(
             "POST",
             f"/repos/{self.repo}/pulls",
-            json={"title": title, "body": body, "head": head, "base": base},
+            json={"title": redact_secrets(title), "body": redact_secrets(body), "head": head, "base": base},
         )
 
     def find_pr(self, head: str, base: str) -> dict[str, Any] | None:
