@@ -1,0 +1,104 @@
+# GitBot 定时/事件编排工作流
+# 事件（issue 开/标签/评论）即时触发 + 定时兜底：等待 issue → 需求 → 设计 → 审核 → 实施 → 测试 → 发布准备 → 红蓝对抗
+name: gitbot
+
+on:
+  schedule:
+    # 兜底节拍：事件没覆盖到时（如 PR CI 变红、定时脑洞）以 30 分钟为周期推进
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: "本次推进的阶段步数"
+        required: false
+        default: "1"
+  issues:
+    types: [opened, labeled, unlabeled, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: gitbot
+  cancel-in-progress: false
+
+jobs:
+  orchestrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # 事件触发只在与 gitbot 相关时启动：带 gitbot 标签的 issue 变更，或 /gitbot 指令评论
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && contains(join(github.event.issue.labels.*.name, ','), 'gitbot')) ||
+      (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot'))
+    env:
+      GITBOT_BASE_BRANCH: ${{ github.event.repository.default_branch }}
+      GITBOT_STEPS: ${{ github.event.inputs.steps }}
+
+    steps:
+      - name: 检查配置
+        env:
+          GITBOT_BASE_URL: ${{ secrets.GITBOT_BASE_URL }}
+          GITBOT_API_KEY: ${{ secrets.GITBOT_API_KEY }}
+        run: |
+          if [ -z "$GITBOT_BASE_URL" ] || [ -z "$GITBOT_API_KEY" ]; then
+            echo "::error::未配置 GITBOT_BASE_URL / GITBOT_API_KEY。请到 Settings → Secrets and variables → Actions 添加。详见 README.md。"
+            exit 1
+          fi
+
+      - name: 检出仓库
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 配置 Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      - name: 安装依赖
+        run: pip install -r gitbot/requirements.txt
+
+      # 开发/测试 bot 默认走 Codex CLI。供应链防护：设置仓库变量 CODEX_VERSION 可钉版本；
+      # 安装失败不影响运行（编排器自动回退内置 agent 循环）
+      - name: 安装 Codex CLI
+        continue-on-error: true
+        env:
+          CODEX_VERSION: ${{ vars.CODEX_VERSION }}
+        run: |
+          if [ -n "$CODEX_VERSION" ]; then
+            npm install -g "@openai/codex@$CODEX_VERSION"
+          else
+            curl -fsSL https://chatgpt.com/codex/install.sh | sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.codex/bin" >> "$GITHUB_PATH"
+          codex --version || true
+
+      - name: 推进工作流状态机
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITBOT_BASE_URL: ${{ secrets.GITBOT_BASE_URL }}
+          GITBOT_API_KEY: ${{ secrets.GITBOT_API_KEY }}
+          GITBOT_MODEL: ${{ secrets.GITBOT_MODEL }}
+        run: python -m gitbot.orchestrator
+
+      - name: 兜底保存状态与文档
+        if: always()
+        run: |
+          git config user.name "gitbot[bot]"
+          git config user.email "gitbot@users.noreply.github.com"
+          git checkout "$GITBOT_BASE_BRANCH" || true
+          # 只暂存状态与过程文档，防止 agent 半成品 WIP 混入基线
+          git add gitbot/state gitbot/docs
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: gitbot run snapshot [gitbot]"
+            git push origin "HEAD:$GITBOT_BASE_BRANCH"
+          fi
