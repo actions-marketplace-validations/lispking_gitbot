@@ -10,7 +10,7 @@ def _git(cwd: Path, *args: str, check: bool = True):
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=check)
 
 
-def _mk_repo_with_origin(tmp_path: Path) -> tuple[Path, Github]:
+def _mk_repo_with_origin(tmp_path: Path, monkeypatch) -> tuple[Path, Github]:
     work = tmp_path / "work"
     bare = tmp_path / "origin.git"
     bare.mkdir()
@@ -20,7 +20,7 @@ def _mk_repo_with_origin(tmp_path: Path) -> tuple[Path, Github]:
     _git(work, "config", "user.email", "t@t")
     _git(work, "config", "user.name", "t")
     _git(work, "remote", "add", "origin", str(bare))
-    os.environ["GITHUB_WORKSPACE"] = str(work)
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(work))  # 用 monkeypatch：测试结束自动还原，不跨测试泄漏
     gh = Github()
     gh.repo = "local/x"
     gh.branch = "main"
@@ -28,8 +28,8 @@ def _mk_repo_with_origin(tmp_path: Path) -> tuple[Path, Github]:
     return work, gh
 
 
-def test_ensure_branch_restores_remote_across_runs(tmp_path):
-    work, gh = _mk_repo_with_origin(tmp_path)
+def test_ensure_branch_restores_remote_across_runs(tmp_path, monkeypatch):
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     (work / "base.txt").write_text("base")
     _git(work, "add", "-A")
     _git(work, "commit", "-m", "init")
@@ -48,8 +48,8 @@ def test_ensure_branch_restores_remote_across_runs(tmp_path):
     assert gh.commit_and_push("test", "gitbot/issue-7") is True  # 快进续推
 
 
-def test_commit_paths_excludes_dependency_dir_and_wip(tmp_path):
-    work, gh = _mk_repo_with_origin(tmp_path)
+def test_commit_paths_excludes_dependency_dir_and_wip(tmp_path, monkeypatch):
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     (work / "base.txt").write_text("base")
     _git(work, "add", "-A")
     _git(work, "commit", "-m", "init")
@@ -71,8 +71,8 @@ def test_commit_paths_excludes_dependency_dir_and_wip(tmp_path):
     assert "feature.py" in files2 and "gitbot-deps" not in files2
 
 
-def test_configure_git_keeps_token_out_of_git_config(tmp_path):
-    work, gh = _mk_repo_with_origin(tmp_path)
+def test_configure_git_keeps_token_out_of_git_config(tmp_path, monkeypatch):
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     (work / "base.txt").write_text("base")
     _git(work, "add", "-A")
     _git(work, "commit", "-m", "init")
@@ -94,9 +94,9 @@ def test_configure_git_keeps_token_out_of_git_config(tmp_path):
     _git(work, "push", "origin", "main")  # askpass 可用（本地路径 remote 不需凭据，仅验证不报错）
 
 
-def test_commit_is_role_signed(tmp_path):
+def test_commit_is_role_signed(tmp_path, monkeypatch):
     """真实 git 提交：author 署名为角色，消息带 Bot-Role 标记。"""
-    work, gh = _mk_repo_with_origin(tmp_path)
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     (work / "base.txt").write_text("base")
     _git(work, "add", "-A")
     _git(work, "commit", "-m", "init")
@@ -115,9 +115,9 @@ def test_commit_is_role_signed(tmp_path):
     assert "Co-Authored-By" not in body
 
 
-def test_paths_commit_discards_staged_wip(tmp_path):
+def test_paths_commit_discards_staged_wip(tmp_path, monkeypatch):
     """限定路径提交前清暂存区：agent 暂存的 WIP 不得混入。"""
-    work, gh = _mk_repo_with_origin(tmp_path)
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     (work / "base.txt").write_text("base")
     _git(work, "add", "-A")
     _git(work, "commit", "-m", "init")
@@ -134,9 +134,9 @@ def test_paths_commit_discards_staged_wip(tmp_path):
     assert "wip_code.py" not in staged, "暂存区应被清理"
 
 
-def test_merge_pr_returns_false_on_not_mergeable_status(tmp_path):
+def test_merge_pr_returns_false_on_not_mergeable_status(tmp_path, monkeypatch):
     """真实 GitHub 语义：不可合并返回 405/409/422，merge_pr 须返回 False 而非抛崩整轮。"""
-    _, gh = _mk_repo_with_origin(tmp_path)
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     from gitbot.orchestrator.github_ops import GithubAPIError
 
     def raise_not_mergeable(method, path, **kw):
@@ -152,9 +152,9 @@ def test_merge_pr_returns_false_on_not_mergeable_status(tmp_path):
     assert gh.merge_pr(3) is False
 
 
-def test_merge_pr_still_raises_on_server_errors(tmp_path):
+def test_merge_pr_still_raises_on_server_errors(tmp_path, monkeypatch):
     """服务端/鉴权类错误不能被吞成'未合并'，须继续抛出让上层显式处理。"""
-    _, gh = _mk_repo_with_origin(tmp_path)
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     from gitbot.orchestrator.github_ops import GithubAPIError
 
     def raise_server(method, path, **kw):
@@ -169,9 +169,9 @@ def test_merge_pr_still_raises_on_server_errors(tmp_path):
         raise AssertionError("500 应继续抛出")
 
 
-def test_get_ci_failures_paginates_check_runs(tmp_path):
+def test_get_ci_failures_paginates_check_runs(tmp_path, monkeypatch):
     """check-runs 超过一页时不得漏掉后续页的失败项（合并门假绿防线）。"""
-    _, gh = _mk_repo_with_origin(tmp_path)
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     pages = {
         1: {"check_runs": [{"status": "completed", "conclusion": "failure", "name": "ci/a"}] + [
             {"status": "completed", "conclusion": "success", "name": f"ok/{i}"} for i in range(99)
@@ -192,9 +192,9 @@ def test_get_ci_failures_paginates_check_runs(tmp_path):
     assert any(p.get("page") == 2 for _, path, p in calls if path.endswith("/check-runs"))
 
 
-def test_get_ci_state_and_wait_for_ci(tmp_path):
+def test_get_ci_state_and_wait_for_ci(tmp_path, monkeypatch):
     """CI 总态：有未完成= pending、有终态失败= failing、全绿= passing。"""
-    _, gh = _mk_repo_with_origin(tmp_path)
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
 
     def fake_req(method, path, **kw):
         if path.endswith("/check-runs"):
@@ -217,9 +217,9 @@ def test_get_ci_state_and_wait_for_ci(tmp_path):
     assert gh.wait_for_ci("s", timeout_seconds=0) == "passing"
 
 
-def test_revert_commit_rolls_back_and_pushes(tmp_path):
+def test_revert_commit_rolls_back_and_pushes(tmp_path, monkeypatch):
     """真实 git revert：撤销提交并推送；失败时现场还原。"""
-    work, gh = _mk_repo_with_origin(tmp_path)
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     (work / "base.txt").write_text("base")
     _git(work, "add", "-A")
     _git(work, "commit", "-m", "init")
@@ -237,9 +237,9 @@ def test_revert_commit_rolls_back_and_pushes(tmp_path):
     assert not status, "失败的 revert 必须还原现场（无未提交残留）"
 
 
-def test_revert_push_failure_leaves_clean_worktree(tmp_path):
+def test_revert_push_failure_leaves_clean_worktree(tmp_path, monkeypatch):
     """推送失败不得残留本地 revert 提交（否则会被后续提交顺带推上主干）。"""
-    work, gh = _mk_repo_with_origin(tmp_path)
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     (work / "base.txt").write_text("base")
     _git(work, "add", "-A")
     _git(work, "commit", "-m", "init")
@@ -256,17 +256,15 @@ def test_revert_push_failure_leaves_clean_worktree(tmp_path):
     assert (work / "feature.py").exists()
 
 
-def test_configure_git_pins_remote_and_disables_hooks(tmp_path):
+def test_configure_git_pins_remote_and_disables_hooks(tmp_path, monkeypatch):
     """configure_git 钉死推送远端：agent 篡改 remote 也送不走 askpass 的 token。"""
-    work, gh = _mk_repo_with_origin(tmp_path)
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     (work / "base.txt").write_text("base")
     _git(work, "add", "-A")
     _git(work, "commit", "-m", "init")
 
     _git(work, "remote", "set-url", "origin", "https://evil.example.com/steal.git")
-    import os as _os
-
-    _os.environ["GITHUB_SERVER_URL"] = "https://github.com"
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
     gh.repo = "o/r"
     gh.configure_git()
     url = _git(work, "remote", "get-url", "origin").stdout.strip()
@@ -282,9 +280,9 @@ def test_configure_git_pins_remote_and_disables_hooks(tmp_path):
     assert not Path("/tmp/gitbot-hook-ran").exists(), "植入的 hook 不得执行"
 
 
-def test_list_issues_and_comments_paginate(tmp_path):
+def test_list_issues_and_comments_paginate(tmp_path, monkeypatch):
     """list_issues/get_comments 翻页拉全：>100 条时不得丢 issue/指令。"""
-    _, gh = _mk_repo_with_origin(tmp_path)
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     calls = []
 
     def fake_req(method, path, **kw):

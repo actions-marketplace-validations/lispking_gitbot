@@ -1583,7 +1583,7 @@ def test_merged_pr_by_human_still_finishes(machine_factory, fake_gh, settings):
 
 
 def test_bug_filed_claim_survives_crash_replay(machine_factory, fake_gh, settings, stub_agents, monkeypatch):
-    """bug_filed 先认领：开单失败/崩溃后重放不得重复开 bug 单。"""
+    """bug_filed 先认领：开单后无论怎么重放，跟踪 bug 有且只有一单。"""
     from gitbot.orchestrator.state import reset_for_new_issue
 
     settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_file_bugs": True}
@@ -1593,6 +1593,26 @@ def test_bug_filed_claim_survives_crash_replay(machine_factory, fake_gh, setting
     m = machine_factory()
     st = BotState()
     reset_for_new_issue(st, 76, "x")
+    st.phase = Phase.TEST
+    m.run(st, steps=1)  # 测试 FAIL → 开单
+    assert st.artifacts.get("bug_filed") is True
+    st.phase = Phase.TEST
+    m.run(st, steps=1)  # 重放（模拟崩溃后再跑）
+    filed = [n for n, _t, labels in fake_gh.created if "gitbot:bug" in labels]
+    assert len(filed) == 1, f"重放后跟踪单必须恰好一单，实际 {len(filed)}"
+
+
+def test_bug_filed_claim_drops_duplicate_even_if_create_failed(machine_factory, fake_gh, settings, stub_agents, monkeypatch):
+    """开单 API 失败也已认领：重放不补开（宁丢跟踪单不重复实施——文档化的取舍）。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_file_bugs": True}
+    stub_agents["test_pass"] = False
+    fake_gh.issues[79] = {"number": 79, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 79, "x")
     st.phase = Phase.TEST
 
     def boom(*a, **k):
@@ -1604,10 +1624,34 @@ def test_bug_filed_claim_survives_crash_replay(machine_factory, fake_gh, setting
     assert st.artifacts.get("bug_filed") is True
     st.phase = Phase.TEST
     monkeypatch.setattr(fake_gh, "create_issue", orig_create)  # 恢复后重放（勿用 undo：会撤销 autouse 夹具）
-    m.run(st, steps=1)  # 重放
+    m.run(st, steps=1)
     filed = [n for n, _t, labels in fake_gh.created if "gitbot:bug" in labels]
-    assert len(filed) == 0 or len(filed) == 1
-    assert len(filed) <= 1, "重放不得重复开 bug 单"
+    assert len(filed) == 0, "认领后不补开：跟踪单丢失可接受，重复实施不可接受"
+
+
+def test_merge_pr_api_error_does_not_lose_state(machine_factory, fake_gh, settings, fake_llm):
+    """merge_pr 抛 API 错误：异常上抛但状态/用量已落盘，下轮可续跑（不静默吞、不丢账）。"""
+    from gitbot.orchestrator.github_ops import GithubAPIError
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    settings.raw["policy"] = {"autonomy": "full", "auto_merge": True, "auto_create_pr": True, "max_fix_cycles": 3}
+    fake_gh.issues[81] = {"number": 81, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-81", "sha": "abc"}, "title": "t", "base": "main"}]
+    fake_gh.merge_error = GithubAPIError("-> 500: boom", 500)
+    m = machine_factory(llm=fake_llm)
+    st = BotState()
+    reset_for_new_issue(st, 81, "x")
+    st.phase = Phase.REDTEAM
+    before_usage = fake_llm.calls
+    try:
+        m.run(st, steps=1)
+    except GithubAPIError:
+        pass
+    else:
+        raise AssertionError("API 错误应继续抛出（显式失败优于静默）")
+    assert st.phase is Phase.REDTEAM, "状态不得丢：下轮从红队重试"
+    assert fake_llm.calls > before_usage, "抛错前的 LLM 消耗已入账"
 
 
 def test_step_exception_still_accounts_usage(machine_factory, fake_gh, settings, fake_llm, monkeypatch):
@@ -1654,3 +1698,49 @@ def test_diff_unreadable_parks_fail_closed(machine_factory, fake_gh, settings, m
     assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(78)) is False
     assert "gitbot:needs-human" in fake_gh.labels_added.get(78, [])
     assert not fake_gh.merged
+
+
+def test_full_session_integration(machine_factory, fake_gh, settings, fake_llm, stub_agents, monkeypatch):
+    """全链路演练：一次链式运行里走完 分诊→拆分(带依赖)→双子任务→评估合并→父任务收尾→周期报表。"""
+    from datetime import UTC, datetime, timedelta
+
+    from gitbot.orchestrator import bots
+    from gitbot.orchestrator.state import BotState
+
+    settings.raw.setdefault("workflow", {})["brainstorm_every_n_runs"] = 999
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "fast_track_subtasks": True}
+    fake_llm.triage_response = {"kind": "feature", "confidence": "high", "reason": "正文有验收标准"}
+    fake_gh.issues[200] = {"number": 200, "title": "大需求", "body": "要做 A 和 B", "state": "open", "labels": []}
+
+    def analyst_with_split(llm, issue, st):
+        st.artifacts["subtasks"] = [
+            {"title": "底层", "goal": "g1", "acceptance": "a1", "depends_on": [], "parallel": True},
+            {"title": "上层", "goal": "g2", "acceptance": "a2", "depends_on": [0], "parallel": False},
+        ]
+        st.artifacts["requirements_summary"] = "需求"
+        return "req"
+
+    monkeypatch.setattr(bots, "analyst_bot", analyst_with_split)
+    m = machine_factory()
+    st = BotState()
+    st.last_digest_at = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    m.run(st, steps=40)
+
+    # 分诊接管
+    labels200 = {lbl["name"] for lbl in fake_gh.issues[200]["labels"]}
+    assert {"gitbot:triaged", "gitbot:parent"} <= labels200, labels200
+    # 两个子任务全部走完并关闭，依赖行写进了 issue 号
+    subs = [i for i in fake_gh.issues.values() if "parent: #200" in i.get("body", "")]
+    assert len(subs) == 2
+    assert all(s["state"] == "closed" for s in subs), f"子任务未全部完成: {[(s['number'], s['state']) for s in subs]}"
+    dep_line = next(s["body"] for s in subs if "上层" in s["title"])
+    first_num = next(s["number"] for s in subs if "底层" in s["title"])
+    assert f"**依赖**: #{first_num}" in dep_line
+    # 父任务被联动收尾
+    assert fake_gh.issues[200]["state"] == "closed"
+    # 评估链全绿后合并了两个 PR
+    assert len(fake_gh.merged) == 2, fake_gh.merged
+    # 周期报表出了一期
+    reports = [(n, t) for n, t, labels in fake_gh.created if "gitbot:report" in labels]
+    assert len(reports) == 1, reports
+    assert st.phase is Phase.WAITING_ISSUE

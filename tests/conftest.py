@@ -1,15 +1,31 @@
 """共享测试假件：FakeGH / FakeLLM 与环境隔离。"""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from gitbot.orchestrator.config import load_settings
 from gitbot.orchestrator.state import BotState
 
 
+def _dir_fingerprint(root: Path) -> dict[str, tuple[int, int]]:
+    out: dict[str, tuple[int, int]] = {}
+    if root.exists():
+        for f in sorted(root.rglob("*")):
+            if f.is_file():
+                st = f.stat()
+                out[str(f)] = (st.st_mtime_ns, st.st_size)
+    return out
+
+
 @pytest.fixture(autouse=True)
 def _env(monkeypatch, tmp_path):
-    """每个测试一套干净的凭据环境与落盘目录。"""
+    """每个测试一套干净的凭据环境与落盘目录；护栏：写穿仓库真实目录直接判失败。"""
+    repo_root = Path(__file__).resolve().parents[1]
+    real_dirs = [repo_root / "gitbot" / "state", repo_root / "gitbot" / "docs"]
+    before = {d: _dir_fingerprint(d) for d in real_dirs}
+
     monkeypatch.setenv("GITBOT_BASE_URL", "https://gw.example.com/v1")
     monkeypatch.setenv("GITBOT_API_KEY", "sk-test-key")
     monkeypatch.setenv("GITBOT_MODEL", "test-model")
@@ -32,7 +48,22 @@ def _env(monkeypatch, tmp_path):
     docs_dir = tmp_path / "docs"
     docs_dir.mkdir()
     monkeypatch.setattr(bots_mod, "DOCS_DIR", docs_dir)
+
+    # agent 执行器的工作区也指到临时目录：ensure_codex_config/task 文件不得写真实 gitbot/.run-cache
+    from gitbot.orchestrator import agent_loop as loop_mod
+
+    run_dir = tmp_path / "agent-ws"
+    run_dir.mkdir()
+    monkeypatch.setattr(loop_mod, "WORKSPACE", run_dir)
+
     yield
+
+    # 结构性护栏（两轮 review 都栽过写穿事故）：任何补丁被撤销/绕过后写进真实目录都当场判失败
+    for d in real_dirs:
+        leaked = {
+            k: v for k, v in _dir_fingerprint(d).items() if before[d].get(k) != v
+        }
+        assert not leaked, f"测试把数据写穿进仓库真实目录 {d}: {sorted(leaked)}"
 
 
 class FakeGH:
@@ -57,6 +88,7 @@ class FakeGH:
         self.ci_failures: list[str] = []
         self.merged: list[int] = []
         self.merge_result = True
+        self.merge_error: Exception | None = None  # 注入后 merge_pr 按真实 5xx 语义抛出
         self.merge_commit_titles: list = []
         self.commit_messages: list[str] = []  # commit_and_push 的消息记录（勿与 list_commits 混用）
         self.commit_roles: list = []
@@ -111,12 +143,15 @@ class FakeGH:
 
     def close_issue(self, n, comment=None):
         self.closed.append(n)
+        if comment:  # 与真实 Github.close_issue 一致：关闭前留痕，断言才看得见收尾留言
+            self.add_comment(n, comment, association="OWNER")
         if n in self.issues:
             self.issues[n]["state"] = "closed"
 
     def create_pr(self, title=None, body=None, head=None, base=None):
         num = 7 + len(self.prs)  # 每个 PR 唯一编号
-        pr = {"number": num, "html_url": f"http://pr/{num}", "head": {"ref": (head or "").split(":")[-1], "sha": "sha1"}}
+        pr = {"number": num, "html_url": f"http://pr/{num}", "head": {"ref": (head or "").split(":")[-1], "sha": "sha1"},
+              "title": title or "", "state": "open", "merged_at": None, "base": base}
         self.prs.append(pr)
         return pr
 
@@ -124,11 +159,16 @@ class FakeGH:
         ref = (head or "").split(":")[-1]
         pool = list(self.prs) + (list(self.closed_prs) if state == "all" else [])
         for pr in pool:
-            if (pr.get("head") or {}).get("ref", "") == ref:  # 精确匹配（issue-1 不命中 issue-10）
-                return pr
+            if (pr.get("head") or {}).get("ref", "") != ref:  # 精确匹配（issue-1 不命中 issue-10）
+                continue
+            if base and pr.get("base") and pr.get("base") != base:
+                continue
+            return pr
         return None
 
     def merge_pr(self, n, commit_title=None):
+        if self.merge_error is not None:
+            raise self.merge_error  # 与真实 5xx/403 行为一致（405/409/422 在真实类返回 False）
         self.merged.append(n)
         self.merge_commit_titles.append(commit_title)
         return self.merge_result
@@ -191,7 +231,9 @@ class FakeLLM:
         from gitbot.orchestrator.config import PROMPTS_DIR
 
         path = PROMPTS_DIR / f"{name}.md"
-        body = path.read_text(encoding="utf-8") if path.exists() else ""
+        if not path.exists():
+            raise FileNotFoundError(f"提示词不存在: {path}")  # 与真实 LLM 一致：笔误当场炸，不返空串
+        body = path.read_text(encoding="utf-8")
         return f"[prompt:{name}]\n{body}"
 
     def drain_usage(self):
@@ -224,7 +266,10 @@ class FakeLLM:
         return "ok"
 
     def chat_json(self, system, user, **kw):
-        self.json_calls += 1  # 分诊等走 chat_json 的路径也要计入消耗，防假绿
+        self.calls += 1  # 任何 LLM 调用都计数：预算断言不得对 chat_json 路径失明
+        self.json_calls += 1
+        self.usage["in"] += 50
+        self.usage["out"] += 50
         if "[prompt:triage]" in system:
             return dict(self.triage_response)
         if "[prompt:brainstorm]" in system:
@@ -233,6 +278,8 @@ class FakeLLM:
 
     def tool_loop(self, *a, **kw):
         self.calls += 1  # 开发/测试内置循环也计入，防「零 LLM 消耗」断言失明
+        self.usage["in"] += 100
+        self.usage["out"] += 200
         return "完成\nVERDICT: PASS"
 
 

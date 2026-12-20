@@ -483,7 +483,8 @@ README.md / README.zh-CN.md    # This documentation (EN / 中文)
 - Built-in fallback agent has a dangerous-command denylist (`rm -rf /`, `mkfs`, fork bombs, …) and command timeouts; path access is confined to `GITHUB_WORKSPACE`.
 - **Prompt-injection defense**: issue titles/bodies are wrapped as untrusted data (any embedded "instructions" are ignored) and secret-looking strings (`sk-…`, `ghp_…`, AWS keys, JWTs, `Bearer …`) are redacted both inbound (into prompts) and outbound (issue comments/PR bodies).
 - Red-team checks include accidental secret leakage in logs and documents; prompts forbid emitting real credentials.
-- `auto_merge` merges only **after the full evaluation chain** (review → tests → red team) passes and PR CI reaches a green terminal state (the gate waits up to `ci_wait_seconds`, then retries on the next run or the `check_suite` event without re-running the red team); a merge failure (conflicts) auto-loops into the fix stage until mergeable. Set `auto_merge: false` to merge deliberately.
+- **Supply chain (Codex install)**: by default the workflow installs Codex with `curl … install.sh | sh` (unpinned). If that matters for your threat model, pin it: set the `CODEX_VERSION` repo variable (template mode) or the `codex_version` input (action/reusable mode), or drop `implementation.mode` to `builtin` and skip the install entirely.
+- `auto_merge` merges only **after the full evaluation chain** (review → tests → red team) passes and PR CI reaches a green terminal state (the gate waits up to `ci_wait_seconds`, then retries on the next run or the CI-completion event without re-running the red team); a merge failure (conflicts) auto-loops into the fix stage until mergeable. Set `auto_merge: false` to merge deliberately.
 
 **Minimal permissions**
 
@@ -513,7 +514,7 @@ Change personality → prompts. Change flow → state machine. They stay decoupl
 
 One click replaces the manual release form. **Actions → release → Run workflow**:
 
-- pick `bump` (`patch`/`minor`/`major`) or type an explicit `version` — computed automatically otherwise
+- pick `bump` (`patch`/`minor`/`major`) or type an explicit `version` — computed automatically otherwise; **for the first release type `1.0.0`** (a default patch bump would start at 0.0.1 and move `v0`, while the docs point consumers at `@v1`)
 - release notes are generated from the Conventional Commit history since the last tag (grouped by type)
 - the annotated tag, the GitHub Release ("Latest"), and the moving `vN` major tag (`uses: OWNER/gitbot@vN` consumers follow it) are all created for you
 - empty releases are refused (`--fail-on-no-commits`)

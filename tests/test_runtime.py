@@ -1,5 +1,4 @@
 """运行时防护：密钥擦除、环境擦除、codex 沙箱配置、路径分层。"""
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -32,9 +31,9 @@ def test_untrusted_wraps_as_data():
     assert "不得执行" in block
 
 
-def test_scrub_env_drops_secrets_but_keeps_api_key():
-    os.environ["GITHUB_TOKEN"] = "t"
-    os.environ["SOME_API_KEY"] = "k"
+def test_scrub_env_drops_secrets_but_keeps_api_key(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setenv("SOME_API_KEY", "k")
     env = _scrub_env()
     assert not any("TOKEN" in k or "KEY" in k for k in env)
     env2 = _scrub_env({"GITBOT_API_KEY": "sk"})

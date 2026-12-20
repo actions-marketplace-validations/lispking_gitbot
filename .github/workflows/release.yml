@@ -1,5 +1,6 @@
 # 一键发布：自动计算版本号、生成更新说明、打 tag、创建 GitHub Release、移动 vN 主版本 tag
 # 用法：Actions → release → Run workflow → 选 bump（patch/minor/major）或填显式版本号
+# 首发请在 version 填 1.0.0（默认 bump 会从 0.0.1 起步，移动的是 v0 而消费文档引用的是 v1）
 # 首次发布请在生成的 release 页面勾选 "Publish this Action to the GitHub Marketplace"（仅首次需要）
 name: release
 

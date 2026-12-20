@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -263,11 +264,15 @@ class Github:
     # ---------- git ----------
 
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-        proc = subprocess.run(
-            ["git", "-c", f"core.hooksPath={_no_hooks_dir()}", *args],
-            cwd=os.environ.get("GITHUB_WORKSPACE", "."),
-            capture_output=True,
-            text=True, check=False)
+        hooks_dir = _no_hooks_dir()  # 每次现建（0700）：agent 无从预植 hooks
+        try:
+            proc = subprocess.run(
+                ["git", "-c", f"core.hooksPath={hooks_dir}", *args],
+                cwd=os.environ.get("GITHUB_WORKSPACE", "."),
+                capture_output=True,
+                text=True, check=False)
+        finally:
+            shutil.rmtree(hooks_dir, ignore_errors=True)  # 用完即清：否则 /tmp 每轮膨胀上百目录
         if check and proc.returncode != 0:
             raise RuntimeError(
                 f"git {args[0]} 失败（exit {proc.returncode}）: {proc.stderr.strip()[-1000:]}"
@@ -276,6 +281,9 @@ class Github:
 
     def _fresh_askpass(self) -> None:
         """push 前现做 askpass（0700）：不给 agent 留篡改窗口；脚本只对本平台 host 吐 token。"""
+        old = getattr(self, "_askpass_dir", None)
+        if old:
+            shutil.rmtree(old, ignore_errors=True)  # 上一代即清，防 /tmp 膨胀
         server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").rstrip("/")
         host = re.sub(r"[^A-Za-z0-9.:\-]", "", server.split("//", 1)[-1])
         askdir = tempfile.mkdtemp(prefix="gitbot-cred-")
@@ -296,6 +304,7 @@ class Github:
         os.environ["GITBOT_GIT_TOKEN"] = self.token
         os.environ["GIT_ASKPASS"] = str(ask)
         os.environ["GIT_TERMINAL_PROMPT"] = "0"
+        self._askpass_dir = askdir  # 下次现做时清掉这一代
 
     def configure_git(self) -> None:
         """配置 git 身份与推送凭据。
@@ -341,12 +350,15 @@ class Github:
         # git-skills 规范：多段 body 走 -F 提交；角色署名经 --author + Bot-Role 落实
         msg = clean_commit_message(message, role=role)
         msg_dir = tempfile.mkdtemp(prefix="gitbot-msg-")
-        msg_file = Path(msg_dir) / "COMMIT_EDITMSG"
-        msg_file.write_text(msg + "\n", encoding="utf-8")
-        cmd = ["commit", "-F", str(msg_file)]
-        if role:
-            cmd += ["--author", ROLE_AUTHORS.get(role, ROLE_AUTHORS["orchestrator"])]
-        self._git(*cmd)
+        try:
+            msg_file = Path(msg_dir) / "COMMIT_EDITMSG"
+            msg_file.write_text(msg + "\n", encoding="utf-8")
+            cmd = ["commit", "-F", str(msg_file)]
+            if role:
+                cmd += ["--author", ROLE_AUTHORS.get(role, ROLE_AUTHORS["orchestrator"])]
+            self._git(*cmd)
+        finally:
+            shutil.rmtree(msg_dir, ignore_errors=True)  # 用完即清：防 /tmp 膨胀
         ref = branch or self.branch
         self._git("push", "origin", f"HEAD:{ref}")
         return True

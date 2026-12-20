@@ -85,9 +85,12 @@ class Machine:
             try:
                 progressed = self._step(state)
             finally:
-                # 抛错也入账落盘：已烧的 tokens 不得随崩溃绕过预算熔断
-                self._account(state)
-                save_state(state)
+                # 抛错也入账落盘：已烧的 tokens 不得随崩溃绕过预算熔断。
+                # 嵌套 try：_account 熔断路径会调 GitHub API，它抛错不得吞掉原始异常、也不得跳过落盘
+                try:
+                    self._account(state)
+                finally:
+                    save_state(state)
             done += 1
             if not progressed:
                 break  # 停顿（等人/空转）：链式续跑到此为止，不空烧步数
@@ -331,6 +334,7 @@ class Machine:
                 state.heal_attempts[str(issue["number"])] = 0  # 续跑视为重新开始自愈预算
                 state.cost_tokens_in = state.cost_tokens_out = 0
                 state.cost_usd = 0.0
+                state.idle_runs = 0  # 与 reset_for_new_issue 对齐：挂起期攒的空转不得提前触发脑洞
                 self.gh.add_labels(issue["number"], [self.labels["in_progress"]])
                 self.gh.comment(
                     issue["number"],
