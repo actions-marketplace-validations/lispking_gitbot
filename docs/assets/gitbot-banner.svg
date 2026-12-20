@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" role="img" aria-label="GitBot — automated software factory">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#121826"/>
+      <stop offset="100%" stop-color="#1a2234"/>
+    </linearGradient>
+    <linearGradient id="flow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3dd68c" stop-opacity="0.25"/>
+      <stop offset="50%" stop-color="#3dd68c" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#3dd68c" stop-opacity="0.35"/>
+    </linearGradient>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+      <path d="M0,0 L6,3 L0,6 Z" fill="#3dd68c"/>
+    </marker>
+  </defs>
+
+  <!-- background -->
+  <rect width="1200" height="400" fill="url(#bg)"/>
+  <!-- subtle grid -->
+  <g stroke="#2a3548" stroke-width="1" opacity="0.45">
+    <path d="M0 80 H1200 M0 160 H1200 M0 240 H1200 M0 320 H1200"/>
+    <path d="M100 0 V400 M200 0 V400 M300 0 V400 M400 0 V400 M500 0 V400 M600 0 V400 M700 0 V400 M800 0 V400 M900 0 V400 M1000 0 V400 M1100 0 V400"/>
+  </g>
+
+  <!-- title block (top calm area) -->
+  <g font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <text x="60" y="78" fill="#f3f6fa" font-size="48" font-weight="700" letter-spacing="-1.5">GitBot</text>
+    <text x="60" y="112" fill="#9aa8bc" font-size="18" font-weight="400">Issue → Requirements → Design → Review → Code → Test → Ship</text>
+    <rect x="60" y="132" width="72" height="4" rx="2" fill="#3dd68c"/>
+  </g>
+
+  <!-- pipeline rail -->
+  <g>
+    <path d="M80 250 H1120" stroke="#3dd68c" stroke-width="3" fill="none" stroke-linecap="round" opacity="0.55" marker-end="url(#arrow)"/>
+    <path d="M80 250 H1120" stroke="#3dd68c" stroke-width="1" fill="none" stroke-linecap="round" opacity="0.95"/>
+  </g>
+
+  <!-- stations -->
+  <g font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#c5d0de" text-anchor="middle">
+
+    <!-- 1 Requirements -->
+    <g transform="translate(140,250)">
+      <rect x="-42" y="-42" width="84" height="84" rx="16" fill="#1e2839" stroke="#3d4f68" stroke-width="1.5"/>
+      <rect x="-22" y="-26" width="44" height="32" rx="3" fill="#e8eef6"/>
+      <rect x="-16" y="-20" width="32" height="3" rx="1.5" fill="#8aa0b8"/>
+      <rect x="-16" y="-12" width="24" height="3" rx="1.5" fill="#8aa0b8"/>
+      <rect x="-16" y="-4" width="28" height="3" rx="1.5" fill="#8aa0b8"/>
+      <circle cx="24" cy="-18" r="5" fill="#3dd68c"/>
+      <text y="64" fill="#8b9bb0">Requirements</text>
+      <circle cy="0" r="4" fill="#3dd68c"/>
+    </g>
+
+    <!-- 2 Design -->
+    <g transform="translate(340,250)">
+      <rect x="-42" y="-42" width="84" height="84" rx="16" fill="#1e2839" stroke="#3d4f68" stroke-width="1.5"/>
+      <rect x="-26" y="-24" width="36" height="28" rx="3" fill="#dce6f2"/>
+      <rect x="-4" y="-16" width="30" height="28" rx="3" fill="#c5d4e6" stroke="#8aa0b8" stroke-width="1"/>
+      <path d="M-18 8 L-18 16 L14 16" fill="none" stroke="#5a7390" stroke-width="1.5"/>
+      <text y="64" fill="#8b9bb0">Design</text>
+      <circle cy="0" r="4" fill="#3dd68c"/>
+    </g>
+
+    <!-- 3 Review (3 eyes) -->
+    <g transform="translate(540,250)">
+      <rect x="-48" y="-42" width="96" height="84" rx="16" fill="#1e2839" stroke="#3d4f68" stroke-width="1.5"/>
+      <g>
+        <circle cx="-24" cy="-4" r="12" fill="#2a3850" stroke="#6ec8ff" stroke-width="1.5"/>
+        <circle cx="-24" cy="-4" r="4" fill="#6ec8ff"/>
+        <circle cx="0" cy="-4" r="12" fill="#2a3850" stroke="#3dd68c" stroke-width="1.5"/>
+        <circle cx="0" cy="-4" r="4" fill="#3dd68c"/>
+        <circle cx="24" cy="-4" r="12" fill="#2a3850" stroke="#f0b429" stroke-width="1.5"/>
+        <circle cx="24" cy="-4" r="4" fill="#f0b429"/>
+      </g>
+      <rect x="-28" y="16" width="56" height="6" rx="3" fill="#3d4f68"/>
+      <text y="64" fill="#8b9bb0">Review ×3</text>
+      <circle cy="0" r="4" fill="#3dd68c"/>
+    </g>
+
+    <!-- 4 Implement terminal -->
+    <g transform="translate(760,250)">
+      <rect x="-48" y="-42" width="96" height="84" rx="16" fill="#1e2839" stroke="#3d4f68" stroke-width="1.5"/>
+      <rect x="-34" y="-26" width="68" height="44" rx="6" fill="#0d1219" stroke="#3d4f68"/>
+      <text x="-26" y="-8" fill="#3dd68c" font-family="ui-monospace, monospace" font-size="11" text-anchor="start">$ git</text>
+      <rect x="-26" y="2" width="40" height="4" rx="1" fill="#3dd68c" opacity="0.85"/>
+      <rect x="-26" y="10" width="28" height="4" rx="1" fill="#4a5d78"/>
+      <text y="64" fill="#8b9bb0">Implement</text>
+      <circle cy="0" r="4" fill="#3dd68c"/>
+    </g>
+
+    <!-- 5 Test checklist -->
+    <g transform="translate(960,250)">
+      <rect x="-42" y="-42" width="84" height="84" rx="16" fill="#1e2839" stroke="#3d4f68" stroke-width="1.5"/>
+      <rect x="-24" y="-26" width="18" height="18" rx="3" fill="#163024" stroke="#3dd68c" stroke-width="1.5"/>
+      <path d="M-20 -17 L-17 -13 L-10 -22" fill="none" stroke="#3dd68c" stroke-width="2" stroke-linecap="round"/>
+      <rect x="-2" y="-26" width="28" height="4" rx="2" fill="#8aa0b8"/>
+      <rect x="-24" y="0" width="18" height="18" rx="3" fill="#163024" stroke="#3dd68c" stroke-width="1.5"/>
+      <path d="M-20 9 L-17 13 L-10 4" fill="none" stroke="#3dd68c" stroke-width="2" stroke-linecap="round"/>
+      <rect x="-2" y="6" width="22" height="4" rx="2" fill="#8aa0b8"/>
+      <text y="64" fill="#8b9bb0">Test</text>
+      <circle cy="0" r="4" fill="#3dd68c"/>
+    </g>
+
+    <!-- 6 Security shield + PR -->
+    <g transform="translate(1120,250)">
+      <rect x="-42" y="-42" width="84" height="84" rx="16" fill="#1e2839" stroke="#3d4f68" stroke-width="1.5"/>
+      <path d="M0 -28 L26 -16 V4 C26 20 14 30 0 36 C-14 30 -26 20 -26 4 V-16 Z" fill="#2a2416" stroke="#f0b429" stroke-width="1.5"/>
+      <path d="M-10 2 L-2 10 L12 -8" fill="none" stroke="#f0b429" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <text y="64" fill="#8b9bb0">Ship</text>
+      <circle cy="0" r="4" fill="#f0b429"/>
+    </g>
+  </g>
+
+  <!-- small bot glyphs above rail -->
+  <g opacity="0.9">
+    <g transform="translate(140,175)">
+      <rect x="-14" y="-10" width="28" height="18" rx="6" fill="#243044" stroke="#4a5d78"/>
+      <rect x="-8" y="-4" width="5" height="5" rx="1" fill="#3dd68c"/>
+      <rect x="3" y="-4" width="5" height="5" rx="1" fill="#3dd68c"/>
+      <line x1="0" y1="-10" x2="0" y2="-16" stroke="#4a5d78" stroke-width="2"/>
+      <circle cy="-18" r="3" fill="#3dd68c"/>
+    </g>
+    <g transform="translate(540,175)">
+      <rect x="-16" y="-10" width="32" height="18" rx="6" fill="#243044" stroke="#4a5d78"/>
+      <rect x="-9" y="-4" width="5" height="5" rx="1" fill="#6ec8ff"/>
+      <rect x="-1" y="-4" width="5" height="5" rx="1" fill="#3dd68c"/>
+      <rect x="7" y="-4" width="5" height="5" rx="1" fill="#f0b429"/>
+      <line x1="0" y1="-10" x2="0" y2="-16" stroke="#4a5d78" stroke-width="2"/>
+      <circle cy="-18" r="3" fill="#6ec8ff"/>
+    </g>
+    <g transform="translate(960,175)">
+      <rect x="-14" y="-10" width="28" height="18" rx="6" fill="#243044" stroke="#4a5d78"/>
+      <rect x="-8" y="-4" width="5" height="5" rx="1" fill="#3dd68c"/>
+      <rect x="3" y="-4" width="5" height="5" rx="1" fill="#3dd68c"/>
+      <line x1="0" y1="-10" x2="0" y2="-16" stroke="#4a5d78" stroke-width="2"/>
+      <circle cy="-18" r="3" fill="#3dd68c"/>
+    </g>
+  </g>
+
+  <!-- bottom legend -->
+  <g font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#6b7c93">
+    <text x="60" y="372">GitHub Actions · Multi-agent · OpenAI-compatible · Resumable state machine</text>
+  </g>
+</svg>
