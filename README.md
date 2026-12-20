@@ -169,6 +169,35 @@ You can also trigger manually: **Actions → gitbot → Run workflow**, and choo
 
 By default (`policy.autonomy: plan-gate`), after design + review the pipeline **waits for your `/gitbot approve`** before writing code — small bug fixes stay fully automatic. Use `full` for hands-off mode.
 
+### 5. Or use it as a git dependency (existing repositories)
+
+Skip the copy entirely: declare this repository in your workflow and keep your repo clean. The orchestrator code lives in the dependency; state (`gitbot/state/`), process docs, and your optional `gitbot/config.yml` live in **your** repository.
+
+**A. Composite action** — copy [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml) to `.github/workflows/gitbot.yml` and replace `OWNER/gitbot`:
+
+```yaml
+- uses: actions/checkout@v7
+  with: {fetch-depth: 0}
+- uses: OWNER/gitbot@v1        # pin a tag, not a branch
+  with:
+    base_url: ${{ secrets.GITBOT_BASE_URL }}
+    api_key: ${{ secrets.GITBOT_API_KEY }}
+    model: ${{ secrets.GITBOT_MODEL }}
+```
+
+**B. Reusable workflow** — even shorter, scheduling lives in the dependency repo:
+
+```yaml
+jobs:
+  gitbot:
+    uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
+    with:
+      gitbot_repo: OWNER/gitbot
+    secrets: inherit
+```
+
+Override prompts/templates by adding `gitbot/prompts/` or `gitbot/templates/` to your repo (bundled versions are used otherwise). When publishing this repository, tick **Template repository** in settings so others can also start from a full copy.
+
 ---
 
 ## Configuration

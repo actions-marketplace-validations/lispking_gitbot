@@ -169,6 +169,35 @@ flowchart LR
 
 默认 `policy.autonomy: plan-gate`（计划门）：设计 + 评审完成后**等你 `/gitbot approve` 才开始写代码**，小 bug 修复保持全自动；`full` 为全程无人值守。
 
+### 5. 或者以 git 依赖方式接入（已有仓库）
+
+不拷贝任何文件：在你的工作流里声明对本仓库的依赖即可。编排器代码放在依赖包里，状态（`gitbot/state/`）、过程文档和可选的 `gitbot/config.yml` 都落在**你的**仓库。
+
+**A. Composite action** —— 把 [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml) 复制为 `.github/workflows/gitbot.yml`，替换 `OWNER/gitbot`：
+
+```yaml
+- uses: actions/checkout@v7
+  with: {fetch-depth: 0}
+- uses: OWNER/gitbot@v1        # 钉 tag 而非分支
+  with:
+    base_url: ${{ secrets.GITBOT_BASE_URL }}
+    api_key: ${{ secrets.GITBOT_API_KEY }}
+    model: ${{ secrets.GITBOT_MODEL }}
+```
+
+**B. Reusable workflow** —— 更短，调度逻辑在依赖仓库里维护：
+
+```yaml
+jobs:
+  gitbot:
+    uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
+    with:
+      gitbot_repo: OWNER/gitbot
+    secrets: inherit
+```
+
+想自定义提示词/模板，在你的仓库加 `gitbot/prompts/` 或 `gitbot/templates/`（否则用依赖包自带的）。发布本仓库时请在设置中勾选 **Template repository**，方便他人一键整仓起步。
+
 ---
 
 ## 配置说明
