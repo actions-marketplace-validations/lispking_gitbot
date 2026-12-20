@@ -72,7 +72,8 @@ policy:
   ci_wait_seconds: 600
   # 合并后安全网：主干 CI 因 gitbot 合并变红 → 自动回滚该合并并开 bug（走 bug 流程修复）
   auto_revert_on_red_main: true
-  # 安全网在最近多少个主干提交内寻找肇事 gitbot 合并
+  # 安全网最多检查几个「自身 CI 变红的 gitbot 合并」候选（在最近 50 个主干提交内扫描，
+  # 状态/文档提交与绿合并不占名额）
   revert_lookback: 8
   # 每个 issue 的自动修复轮数上限（含红蓝对抗/合并冲突回流），业界量级给足迭代空间，超限才止损
   max_fix_cycles: 25

@@ -17,9 +17,9 @@ inputs:
     required: false
     default: "deepseek-flash"
   steps:
-    description: "State-machine steps to advance this run"
+    description: "State-machine steps to advance (empty = auto-chain until stall or chain_max_steps)"
     required: false
-    default: "1"
+    default: ""
   token:
     description: "GitHub token with contents/issues/pull-requests write (defaults to github.token)"
     required: false

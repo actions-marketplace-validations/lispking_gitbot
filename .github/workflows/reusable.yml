@@ -15,10 +15,10 @@ on:
         required: false
         default: "v1"
       steps:
-        description: "本次推进的状态机步数"
+        description: "精确推进的状态机步数（留空 = 自动链式推进到停顿/上限）"
         type: string
         required: false
-        default: "1"
+        default: ""
     secrets:
       GITBOT_BASE_URL:
         required: true

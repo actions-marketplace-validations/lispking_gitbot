@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import signal
 import subprocess
 import time
 from collections.abc import Callable
@@ -36,7 +37,8 @@ def _record_external(task: str, result: str, seconds: float) -> None:
 WORKSPACE = Path(WORKSPACE).resolve()
 
 BLOCKED_PATTERNS = ("rm -rf /", "mkfs", ":(){", "dd if=", "shutdown", "reboot")
-SENSITIVE_ENV = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "ASKPASS")
+# 擦除面宁宽勿漏：凭证/口令/授权类环境变量一律不进 agent 进程
+SENSITIVE_ENV = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "ASKPASS", "PASSPHRASE", "NETRC", "AUTH")
 
 
 def _scrub_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -121,7 +123,33 @@ def _safe_path(rel: str) -> Path:
     p = (WORKSPACE / rel).resolve()
     if not p.is_relative_to(WORKSPACE):
         raise ValueError(f"路径越界: {rel}")
+    # .git 内部（hooks/config 等）绝不给 agent 读写：否则可植入 hook 等编排器 push 时窃取 token
+    if ".git" in p.relative_to(WORKSPACE).parts:
+        raise ValueError(f"禁止访问 .git 内部: {rel}")
     return p
+
+
+def _run_guarded(cmd: Any, *, timeout: int, input_text: str | None = None, **popen_kw: Any) -> Any:
+    """独立进程组执行：超时时连进程组一起杀，防 `cmd &` 孙进程存活到后续 commit/push。"""
+    proc = subprocess.Popen(
+        cmd,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        **popen_kw,
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout, input=input_text)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            proc.kill()
+        proc.wait()
+        raise
+    from types import SimpleNamespace
+
+    return SimpleNamespace(returncode=proc.returncode, stdout=out, stderr=err)
 
 
 class AgentRunner:
@@ -179,14 +207,14 @@ class AgentRunner:
                 return f"命令被拒绝（危险模式 {pat}）"
         cmd_timeout = int(self.settings.get("implementation.turn_timeout", 120))
         try:
-            proc = subprocess.run(
+            proc = _run_guarded(
                 cmd,
+                timeout=cmd_timeout,
                 shell=True,
                 cwd=WORKSPACE,
-                capture_output=True,
                 text=True,
-                timeout=cmd_timeout,
-                env=_scrub_env(), check=False)
+                env=_scrub_env(),
+            )
         except subprocess.TimeoutExpired:
             return f"命令超时（{cmd_timeout}s）"
         out = (proc.stdout or "")[-8000:]
@@ -268,7 +296,12 @@ def ensure_codex_config(settings: Settings) -> Path:
         '"*KEY*" = "exclude"\n'
         '"*TOKEN*" = "exclude"\n'
         '"*SECRET*" = "exclude"\n'
-        '"*ASKPASS*" = "exclude"\n',
+        '"*ASKPASS*" = "exclude"\n'
+        '"*PASSWORD*" = "exclude"\n'
+        '"*CREDENTIAL*" = "exclude"\n'
+        '"*PASSPHRASE*" = "exclude"\n'
+        '"*NETRC*" = "exclude"\n'
+        '"*AUTH*" = "exclude"\n',
         encoding="utf-8",
     )
     return cfg
@@ -300,14 +333,14 @@ def run_codex_agent(settings: Settings, task: str) -> str:
     started = time.time()
 
     try:
-        proc = subprocess.run(
+        proc = _run_guarded(
             cmd,
-            input=task,
+            timeout=timeout,
+            input_text=task,
             cwd=WORKSPACE,
             env=env,
-            capture_output=True,
             text=True,
-            timeout=timeout, check=False)
+        )
     except subprocess.TimeoutExpired:
         _record_external(task, "（超时中断）", time.time() - started)  # 超时成本也入账
         raise
@@ -331,7 +364,7 @@ def run_external_cli(settings: Settings, task_file: Path) -> str:
     task_text = task_file.read_text(encoding="utf-8")[:2000]
     timeout = int(settings.get("implementation.cli_timeout_seconds", 3000) or 3000)
     try:
-        proc = subprocess.run(cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True, timeout=timeout, env=env, check=False)
+        proc = _run_guarded(cmd, timeout=timeout, shell=True, cwd=WORKSPACE, text=True, env=env)
     except subprocess.TimeoutExpired:
         _record_external(task_text, "（超时中断）", time.time() - started)
         return f"外部 CLI 执行超时（{timeout}s），任务未完成。"

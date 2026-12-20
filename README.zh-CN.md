@@ -264,7 +264,7 @@ policy:
   auto_merge: true            # 评估链全绿（测试+红蓝，CI 无失败）后自动合并
   ci_wait_seconds: 600        # 合并门等 CI 进入终态的上限（超时下轮/事件重试）
   auto_revert_on_red_main: true  # 主干因 gitbot 合并变红则自动回滚并开 bug
-  revert_lookback: 8          # 回溯多少个主干提交寻找肇事合并
+  revert_lookback: 8          # 最多检查几个变红的 gitbot 合并（扫描窗 50 个提交）
   max_fix_cycles: 25          # 修复轮数上限，超限移交人工
   pr_self_heal: true          # gitbot PR 的 CI 失败自动进修复循环
 

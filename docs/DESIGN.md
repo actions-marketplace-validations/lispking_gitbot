@@ -94,6 +94,8 @@ stateDiagram-v2
     fix --> test: 回归
 ```
 
+> 注：`redteam → [*]` 之间还有合并门（diff 级评审 → 等 CI 终态 → 合并 PR）；评审发现问题/CI 红/合并冲突均回 `fix`，CI 未终态则留待下轮或事件重试。
+
 ### 3.2 状态持久化
 
 `gitbot/state/state.json` 记录：
@@ -110,7 +112,7 @@ stateDiagram-v2
 
 ### 3.3 中断与并发
 
-- 单次运行受 `workflow.max_run_seconds` 与 job `timeout-minutes` 双重限制；超时后状态已保存，下次续跑。
+- 单次运行受 job `timeout-minutes` 限制；`workflow.max_run_seconds` 限制的是其中内置 agent 单次会话（codex 模式由 `codex_timeout_seconds` 限制）。超时后状态已保存，下次续跑。
 - `concurrency: group: gitbot` + `cancel-in-progress: false` 保证同一仓库任意时刻只有一个编排在跑，排队而非互踩。
 - 状态机每步幂等：重复执行同一步只会重复产出文档/评论，不会把流程推进两次（推进发生在步骤收尾）。
 - **人工接管（park，安全兜底）**：自动修复超过 `max_fix_cycles`、红队报告解析失败、预算超限时，给 issue 打 `gitbot:needs-human` 标签并释放流水线，移除该标签即恢复。审核僵持默认**自动放行并存档分歧**（`auto_resolve_stalemate=false` 才 park）；等 approve/僵持期间**不再消耗 LLM**。

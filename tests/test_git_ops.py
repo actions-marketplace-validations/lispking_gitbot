@@ -254,3 +254,29 @@ def test_revert_push_failure_leaves_clean_worktree(tmp_path):
     head = _git(work, "rev-parse", "HEAD").stdout.strip()
     assert head == sha, "推送失败后本地不得残留 revert 提交"
     assert (work / "feature.py").exists()
+
+
+def test_configure_git_pins_remote_and_disables_hooks(tmp_path):
+    """configure_git 钉死推送远端：agent 篡改 remote 也送不走 askpass 的 token。"""
+    work, gh = _mk_repo_with_origin(tmp_path)
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+
+    _git(work, "remote", "set-url", "origin", "https://evil.example.com/steal.git")
+    import os as _os
+
+    _os.environ["GITHUB_SERVER_URL"] = "https://github.com"
+    gh.repo = "o/r"
+    gh.configure_git()
+    url = _git(work, "remote", "get-url", "origin").stdout.strip()
+    assert url == "https://github.com/o/r.git", f"远端须钉死到 GitHub，实际 {url}"
+
+    # hooks 被禁：植入 pre-commit 也不得执行（远端改回本地裸仓以便提交）
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "origin.git"))
+    hooks = work / ".git" / "hooks" / "pre-commit"
+    hooks.write_text("#!/bin/sh\ntouch /tmp/gitbot-hook-ran\nexit 1")
+    hooks.chmod(0o755)
+    (work / "x.txt").write_text("x")
+    assert gh.commit_and_push("feat: x", branch="gitbot/issue-9") is True
+    assert not Path("/tmp/gitbot-hook-ran").exists(), "植入的 hook 不得执行"

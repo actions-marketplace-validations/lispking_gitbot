@@ -78,9 +78,9 @@ Then confirm all three:
 | User intent | What to do |
 |-------------|------------|
 | Build a feature | Open an issue; label `gitbot:target`; title = outcome, body = constraints + acceptance hints |
-| Report a bug | Open an issue; label `gitbot:bug` (skips multi-round review, straight to fix) |
-| No ideas | Do nothing — after idle runs the brainstorm team files `gitbot:idea` issues to accept/reject |
-| Too big / new feature | Just open the issue; the analyst always splits it into fine `gitbot:subtask` children (1-3 files, independently testable) that fast-track to implementation |
+| Report a bug | Open an issue; label `gitbot:bug` (skips multi-round review, goes straight to implementation) |
+| No ideas | Do nothing — after idle runs the brainstorm team files `gitbot:idea` issues; add `gitbot:target` to accept one, or close to reject |
+| Too big / new feature | Just open the issue; when the work needs it the analyst splits it into fine `gitbot:subtask` children (1-3 files each, up to 20) that fast-track to implementation |
 
 Pipeline is event-driven (seconds) with a 30-minute cron fallback. Default autonomy is
 **full**: the whole chain (design → review → code → tests → red team → auto-merge) runs
@@ -118,7 +118,7 @@ remove `gitbot:needs-human` to resume a parked issue.
 | Issue tagged `gitbot:needs-human` | Review stalemate / fix-loop cap / budget trip | Read the last comments; fix or adjust config; then `/gitbot retry` |
 | Pipeline stopped before coding | Plan gate (expected) | `/gitbot approve` or `/gitbot revise <意见>` |
 | `预算超限` comment | Token/USD cap hit | Raise `budget.max_tokens_per_issue` / `max_usd_per_issue`, then `/gitbot retry` |
-| Codex install warning in logs | Fallback to built-in agent | Harmless; to pin supply chain set repo variable `CODEX_VERSION` |
+| Codex install warning in logs | Fallback to built-in agent | Harmless; to pin supply chain set repo variable `CODEX_VERSION` (template mode) or the `codex_version` input (action/reusable mode) |
 | Nothing runs | Missing secrets / permissions | Check `GITBOT_BASE_URL` + `GITBOT_API_KEY` secrets and workflow write permission |
 | Wrong repo consumed | `OWNER/gitbot` placeholder not replaced | Fix `uses:` line, pin `@v1` |
 

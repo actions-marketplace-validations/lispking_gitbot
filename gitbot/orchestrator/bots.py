@@ -550,7 +550,12 @@ def diff_review_bot(
     payload = _extract_payload(text)
     if payload is None or not isinstance(payload.get("findings"), list):
         return text, None  # 缺 findings 键或为 null：无法裁决，宁可转人工不放行
-    return text, list(payload.get("findings") or [])
+    # 证据门：detail 是证据载体（file:line/diff 片段），纯风格意见不计问题单
+    findings = [
+        f for f in payload.get("findings") or []
+        if isinstance(f, dict) and str(f.get("detail") or "").strip()
+    ]
+    return text, findings
 
 
 # ---------- 脑洞大开组 ----------

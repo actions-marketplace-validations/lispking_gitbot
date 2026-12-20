@@ -1417,3 +1417,113 @@ def test_redteam_filing_claims_batch_before_creating(machine_factory, fake_gh, s
     m._redteam(st)  # 重跑（模拟下一运行）
     assert len(fake_gh.created) == created_before, "批次已认领：重跑不得重复开单"
     assert st.artifacts.get("redteam_filed") is True
+
+
+def test_stop_closes_satellite_bugs(machine_factory, fake_gh, settings):
+    """人工 stop 父任务必须联动关闭跟踪卫星单，不留孤儿单进流水线。"""
+    fake_gh.issues[97] = {
+        "number": 97, "title": "x", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 97, "x")
+    st.phase = Phase.IMPLEMENT
+    st.artifacts["linked_bug_issues"] = [201, 202]
+    fake_gh.issues[201] = {"number": 201, "title": "🐞", "body": "来源 #97", "state": "open",
+                           "labels": [{"name": "gitbot:bug"}]}
+    fake_gh.issues[202] = {"number": 202, "title": "🐞", "body": "来源 #97", "state": "open",
+                           "labels": [{"name": "gitbot:bug"}]}
+    fake_gh.add_comment(97, "/gitbot stop", cid=555002)
+    m.run(st, steps=1)
+    assert 97 in fake_gh.closed
+    assert 201 in fake_gh.closed and 202 in fake_gh.closed, "卫星单须联动关闭"
+
+
+def test_parked_stop_closes_satellites_from_checkpoint(machine_factory, fake_gh, settings):
+    """挂起 issue 的 stop：卫星单清单在断点里，同样联动关闭。"""
+    fake_gh.issues[98] = {
+        "number": 98, "title": "x", "body": "y", "state": "open",
+        "labels": [{"name": "gitbot:needs-human"}],
+    }
+    fake_gh.issues[203] = {"number": 203, "title": "🐞", "body": "来源 #98", "state": "open",
+                           "labels": [{"name": "gitbot:bug"}]}
+    m = machine_factory()
+    st = BotState()
+    st.checkpoints["98"] = {
+        "phase": "fix", "artifacts": {"linked_bug_issues": [203]},
+        "review_round": 0, "review_findings": [], "review_log": [], "redteam_metrics": {},
+    }
+    fake_gh.add_comment(98, "/gitbot stop", cid=555003)
+    assert m._sweep_parked_commands(st) is True
+    assert 98 in fake_gh.closed and 203 in fake_gh.closed
+
+
+def test_load_state_coerces_scalar_types(monkeypatch, tmp_path):
+    """手改/历史 state 的字符串数字须被强制为 int，不得带病运行。"""
+    from gitbot.orchestrator import state as sm
+
+    sp = tmp_path / "state.json"
+    monkeypatch.setattr(sm, "STATE_PATH", sp)
+    monkeypatch.setattr(sm, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(sm, "EVENTS_PATH", tmp_path / "events.jsonl")
+    sp.write_text('{"phase": "implement", "issue_number": "42", "implement_progress": 123}', encoding="utf-8")
+    st = sm.load_state()
+    assert st.issue_number == 42 and isinstance(st.issue_number, int)
+    assert st.implement_progress == "123"
+
+
+def test_ideas_do_not_auto_enter_pipeline(machine_factory, fake_gh, settings, fake_llm):
+    """脑洞点子只开单等人挑（idea+triaged），不得带 target 自动开工。"""
+    settings.raw.setdefault("workflow", {})["brainstorm_every_n_runs"] = 1
+    fake_llm.chat_json = lambda *a, **k: {"ideas": [{"title": "点子A", "issue_body": "b", "audience": "u",
+                                                     "pain": "p", "mvp": "m", "why_now": "w"}]}
+    m = machine_factory()
+    st = BotState()
+    for _ in range(4):
+        m.run(st, steps=1)
+        if fake_gh.created:
+            break
+    assert fake_gh.created, "应产出点子 issue"
+    _n, _t, labels = fake_gh.created[0]
+    assert "gitbot:idea" in labels and "gitbot:target" not in labels, "点子须等人挑，不得自动接管"
+    assert st.issue_number is None or st.issue_number != _n
+
+
+def test_diff_review_runs_even_without_auto_merge(machine_factory, fake_gh, settings, fake_llm):
+    """auto_merge=false 的人工合并路径同样要过 diff 评审门。"""
+    settings.raw["policy"] = {"autonomy": "full", "auto_merge": False, "auto_create_pr": True, "max_fix_cycles": 3}
+    fake_llm.diff_review_response = (
+        '{"findings": [{"title": "空捕获", "severity": "high", "detail": "x.py:1", "suggestion": "s"}]}'
+    )
+    fake_gh.issues[69] = {"number": 69, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-69", "sha": "abc"}, "title": "t"}]
+    m = machine_factory(llm=fake_llm)
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 69, "x")
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(69)) is False
+    assert st.phase is Phase.FIX, "实现走样必须转修复，哪怕人工合并"
+    assert not fake_gh.merged
+
+
+def test_diff_review_drops_findings_without_evidence(machine_factory, fake_gh, settings, fake_llm):
+    """无证据（detail 空）的 finding 不计问题单，不得拿纯风格意见阻塞合并。"""
+    settings.raw["policy"] = {"autonomy": "full", "auto_merge": True, "auto_create_pr": True, "max_fix_cycles": 3}
+    fake_llm.diff_review_response = (
+        '{"findings": [{"title": "纯风格", "severity": "low", "detail": "", "suggestion": "s"}]}'
+    )
+    fake_gh.issues[72] = {"number": 72, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-72", "sha": "abc"}, "title": "t"}]
+    m = machine_factory(llm=fake_llm)
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 72, "x")
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(72)) is True
+    assert fake_gh.merged, "无证据意见不得阻塞合并"

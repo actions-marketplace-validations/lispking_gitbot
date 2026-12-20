@@ -267,7 +267,7 @@ policy:
   auto_merge: true            # merge PR after the full evaluation chain passes
   ci_wait_seconds: 600        # merge gate waits for CI to reach a terminal state
   auto_revert_on_red_main: true  # revert the gitbot merge that broke main + file a bug
-  revert_lookback: 8          # how far back to look for the offending merge
+  revert_lookback: 8          # max red gitbot merges to inspect (scan window: 50 commits)
   max_fix_cycles: 25          # then escalate to needs-human
   pr_self_heal: true          # failing CI on a gitbot PR auto-triggers the fix loop
 
@@ -347,7 +347,7 @@ Phases advance one step per run (configurable). State persists in `gitbot/state/
 | `brainstorm` | Multi-persona ideation; file `gitbot:idea` issue | `waiting_issue` |
 | `analyze` | Produce `01-requirements.md` | `design` |
 | `design` | Candidate comparison + detailed design `02-design.md` | `review` |
-| `review` | Three reviewers vote; each round writes `03-review-round-N.md` | unanimous → `implement`; else revise design |
+| `review` | Three reviewers vote; each round writes `03-review-round-N.md` | all approve (or 2-of-3 with `require_all_approvals: false`) → `implement`; else revise design |
 | `implement` | Developer agent codes; push branch + open PR | `test` |
 | `test` | Tester verifies; writes `05-test-report.md` | PASS → `ops`; FAIL → `fix` |
 | `ops` | Release checklist `06-release-checklist.md` | `redteam` |
@@ -356,7 +356,7 @@ Phases advance one step per run (configurable). State persists in `gitbot/state/
 
 **Concurrency & recovery**
 
-- Job `timeout-minutes` and `workflow.max_run_seconds` bound each run; state is saved before exit.
+- Job `timeout-minutes` bounds each run; `workflow.max_run_seconds` bounds one built-in-agent session inside it. State is saved before exit.
 - `concurrency: group: gitbot` + `cancel-in-progress: false` — one orchestrator at a time, queue instead of stomping.
 - If auto-fix exceeds `policy.max_fix_cycles`, the issue gets `gitbot:needs-human` and the pipeline releases for the next issue.
 

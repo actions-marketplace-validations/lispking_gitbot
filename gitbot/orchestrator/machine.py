@@ -575,12 +575,13 @@ class Machine:
                 f"---\n**目标用户**: {idea.get('audience', '')}\n"
                 f"**痛点**: {idea.get('pain', '')}\n"
                 f"**为什么现在**: {idea.get('why_now', '')}\n\n"
-                f"_由脑洞大开 bot 组产出。想推进请保留 `{self.labels['target']}` 标签，不想做请去掉标签或关闭 issue。_"
+                f"_由脑洞大开 bot 组产出。想推进请打 `{self.labels['target']}` 标签接管流水线；"
+                f"不想做请关闭本 issue（不会自动开工）。_"
             )
             num = self.gh.create_issue(
                 title=f"💡 {idea.get('title', '新产品点子')}",
                 body=body,
-                labels=[self.labels["idea"], self.labels["target"]],
+                labels=[self.labels["idea"], self.labels["triaged"]],
             )
             created.append(f"#{num} {idea.get('title')}")
         state.stats["ideas"] = state.stats.get("ideas", 0) + len(created)
@@ -635,9 +636,11 @@ class Machine:
             state.artifacts["subtasks_created"] = True
             save_state(state)  # 标志立即落盘，防止崩溃后重拆
             self.gh.add_labels(issue["number"], [self.labels["parent"]])
+            dropped = max(0, len(subtasks) - 20)
+            trunc_note = f"\n\n⚠️ 拆分共 {len(subtasks)} 条，超出上限 20 的 {dropped} 条已忽略（合并为子任务或另开 issue 处理）。" if dropped else ""
             self.gh.comment(
                 issue["number"],
-                f"🧩 **已拆分为 {len(nums)} 个细粒度子任务**：{', '.join(nums)}。\n\n"
+                f"🧩 **已拆分为 {len(nums)} 个细粒度子任务**：{', '.join(nums)}。{trunc_note}\n\n"
                 f"子任务走快速通道（继承本设计直接实施），逐个自动处理；全部完成后自动关闭本父任务。",
             )
             state.note(Phase.ANALYZE, f"拆分子任务: {', '.join(nums)}")
@@ -910,7 +913,7 @@ class Machine:
         return True
 
     def _finish_issue(self, state: BotState, issue: dict[str, Any]) -> None:
-        self._close_linked_bugs(state, issue, "红蓝对抗通过，相关问题已修复")
+        self._close_linked_bugs(state, issue["number"], "红蓝对抗通过，相关问题已修复")
         self.gh.remove_label(issue["number"], self.labels["in_progress"])
         self.gh.close_issue(issue["number"], "🎉 全流程完成：需求 → 设计 → 审核 → 实施 → 测试 → 发布准备 → 红蓝对抗通过。")
         state.stats["issues_closed"] = state.stats.get("issues_closed", 0) + 1
@@ -1005,8 +1008,6 @@ class Machine:
 
     def _merge_pr_after_evaluation(self, state: BotState, issue: dict[str, Any]) -> bool:
         """评估全绿后的 PR 合并门。返回 False 表示本次不收尾（等 CI/转修复/转人工）。"""
-        if not bool(self.settings.get("policy.auto_merge", True)):
-            return True  # 未开自动合并：PR 留人工合并，流水线照常收尾
         if not bool(self.settings.get("policy.auto_create_pr", True)):
             return True  # 无 PR 可合
         branch = f"gitbot/issue-{issue['number']}"
@@ -1014,7 +1015,8 @@ class Machine:
         if not pr:
             self.gh.comment(issue["number"], "ℹ️ 未找到可合并的 PR（可能已合并或仅推了分支）。")
             return True
-        # diff 级代码评审：设计已过不等于实现没走样；有问题/解析失败都不进合并
+        # diff 级代码评审：设计已过不等于实现没走样；有问题/解析失败都不进合并。
+        # 无论是否自动合并都要跑——人工合并者同样需要这道「实现不走样」的硬校验
         if bool(self.settings.get("review.diff_review", True)) and not state.artifacts.get("diff_review_passed"):
             try:
                 diff = self.gh.get_pr_diff(int(pr["number"]))
@@ -1041,6 +1043,8 @@ class Machine:
                 return False
             state.artifacts["diff_review_passed"] = True
             self.gh.comment(issue["number"], "🔎 **diff 级代码评审**通过，无阻塞问题。")
+        if not bool(self.settings.get("policy.auto_merge", True)):
+            return True  # 未开自动合并：PR 留人工合并，流水线照常收尾（diff 评审仍已把关）
         sha = (pr.get("head") or {}).get("sha", "")
         # 配置解析放 try 外：笔误不得混进「CI 不可读降级放行」语义
         ci_wait = int(self.settings.get("policy.ci_wait_seconds", 600) or 0)
@@ -1120,13 +1124,22 @@ class Machine:
         state.note(state.phase, f"移交人工：{reason}")
         state.phase = Phase.DONE
 
-    def _close_linked_bugs(self, state: BotState, issue: dict[str, Any], reason: str) -> None:
-        for num in state.artifacts.get("linked_bug_issues") or []:
+    def _close_linked_bugs(
+        self, state: BotState | None, issue_num: int, reason: str, extra: list | None = None
+    ) -> None:
+        """关闭跟踪卫星单（测试/红队开的 bug）：主线收尾或人工停止时联动。"""
+        nums: list = []
+        if state is not None:
+            nums.extend(state.artifacts.get("linked_bug_issues") or [])
+            state.artifacts.pop("linked_bug_issues", None)
+        for n in extra or []:
+            if n not in nums:
+                nums.append(n)
+        for n in nums:
             try:
-                self.gh.close_issue(int(num), f"✅ {reason}（来源 #{issue['number']}）")
+                self.gh.close_issue(int(n), f"✅ {reason}（来源 #{issue_num}）")
             except Exception:  # noqa: BLE001, S110 - 关联 issue 关闭失败不影响主流程
                 pass
-        state.artifacts.pop("linked_bug_issues", None)
 
     # ---------- 人工指令（issue 评论） ----------
 
@@ -1191,7 +1204,9 @@ class Machine:
                 self.gh.remove_label(num, self.labels["in_progress"])
                 self.gh.add_labels(num, [self.labels["done"]])
                 self.gh.close_issue(num, "🛑 人工停止本 issue 的自动流程（已标记完成并关闭）。")
-                state.checkpoints.pop(str(num), None)
+                ck = state.checkpoints.pop(str(num), None)
+                extra = list((ck.get("artifacts") or {}).get("linked_bug_issues") or []) if ck else []
+                self._close_linked_bugs(state, num, "人工停止", extra)  # 卫星单联动关闭，不留孤儿
                 state.note(state.phase, "人工 stop")
                 state.phase = Phase.DONE  # 先置 DONE 再消费，崩溃窗口不留旧阶段
                 self._consume(state, num, cid)
@@ -1280,7 +1295,10 @@ class Machine:
                     self.gh.remove_label(num, self.labels["needs_human"])
                     self.gh.add_labels(num, [self.labels["done"]])
                     self.gh.close_issue(num, "🛑 已按指令停止并关闭。")
-                    state.checkpoints.pop(str(num), None)
+                    ck = state.checkpoints.pop(str(num), None)
+                    # 挂起 issue 的卫星单清单在断点里：联动关闭，不留孤儿
+                    extra = list((ck.get("artifacts") or {}).get("linked_bug_issues") or []) if ck else []
+                    self._close_linked_bugs(None, num, "人工停止", extra)
                     self._consume(state, num, cid)
                     acted = True
                     continue

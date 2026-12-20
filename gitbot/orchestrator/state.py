@@ -114,14 +114,14 @@ def load_state() -> BotState:
                 raise TypeError(f"state 字段 {key} 类型错误: {type(val).__name__}")
         return BotState(
             phase=phase,
-            issue_number=data.get("issue_number"),
-            issue_title=data.get("issue_title", ""),
+            issue_number=(int(data.get("issue_number") or 0) or None),
+            issue_title=str(data.get("issue_title", "") or ""),
             artifacts=data.get("artifacts", {}),
             review_round=int(data.get("review_round", 0)),
             review_log=list(data.get("review_log", [])),
             review_findings=list(data.get("review_findings", [])),
             redteam_metrics=dict(data.get("redteam_metrics", {})),
-            implement_progress=data.get("implement_progress", ""),
+            implement_progress=str(data.get("implement_progress", "") or ""),
             fix_attempts=int(data.get("fix_attempts", 0)),
             idle_runs=int(data.get("idle_runs", 0)),
             consumed_comments=list(data.get("consumed_comments", [])),

@@ -107,7 +107,7 @@ def test_cli_timeout_is_caught_and_accounted(monkeypatch, settings):
     def boom(*a, **k):
         raise sp.TimeoutExpired(cmd="x", timeout=1)
 
-    monkeypatch.setattr(agent_loop.subprocess, "run", boom)
+    monkeypatch.setattr(agent_loop, "_run_guarded", boom)
     task = Path(agent_loop.WORKSPACE / "gitbot" / ".run-cache")
     task.mkdir(parents=True, exist_ok=True)
     tf = task / "cli-task.md"
@@ -118,6 +118,28 @@ def test_cli_timeout_is_caught_and_accounted(monkeypatch, settings):
     assert "超时" in out
     usage = agent_loop.drain_external_usage()
     assert usage["seconds"] >= 0 and usage["out"] > 0
+
+
+def test_run_guarded_kills_process_group_on_timeout(tmp_path):
+    """超时必须连进程组一起杀：`cmd &` 的后台孙进程不得活到后续 commit/push。"""
+    import subprocess as sp
+    import time
+
+    from gitbot.orchestrator import agent_loop
+
+    marker = tmp_path / "marker.txt"
+    try:
+        agent_loop._run_guarded(
+            f"sleep 1 && echo leaked > '{marker}' & sleep 30",
+            timeout=0.3,
+            shell=True,
+        )
+    except sp.TimeoutExpired:
+        pass
+    else:
+        raise AssertionError("应超时")
+    time.sleep(1.5)
+    assert not marker.exists(), "后台孙进程必须随进程组一起被杀"
 
 
 def test_action_snapshot_push_uses_declared_branch():
@@ -253,3 +275,22 @@ def test_workflow_wakes_on_check_suite_for_gitbot_branches():
     assert "check_suite" in on and "completed" in on["check_suite"].get("types", []), on
     cond = wf["jobs"]["orchestrate"]["if"]
     assert "check_suite" in cond and "gitbot/" in cond
+
+
+def test_safe_path_blocks_git_internals():
+    """agent 的文件工具不得读写 .git 内部（hooks/config 是 token 窃取面）。"""
+    for bad in (".git/hooks/pre-push", ".git/config", "x/../.git/HEAD"):
+        try:
+            _safe_path(bad)
+            raise AssertionError(f"未拦截: {bad}")
+        except ValueError:
+            pass
+
+
+def test_redact_secrets_covers_pem_and_credential_urls():
+    from gitbot.orchestrator.safety import redact_secrets
+
+    pem = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"
+    assert "PRIVATE KEY" not in redact_secrets(pem)
+    url = "connect postgres://user:s3cretpass@db.host/app"
+    assert "s3cretpass" not in redact_secrets(url)

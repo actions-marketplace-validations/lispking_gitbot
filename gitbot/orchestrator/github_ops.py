@@ -15,6 +15,9 @@ from .safety import ROLE_AUTHORS, clean_commit_message, redact_secrets
 API = "https://api.github.com"
 RETRY_STATUS = {429, 500, 502, 503, 504}
 
+# 编排器所有 git 操作禁用 hooks：agent 在工作区植入 .git/hooks 也劫持不到 commit/push
+_NO_HOOKS_DIR = tempfile.mkdtemp(prefix="gitbot-nohooks-")
+
 
 class GithubAPIError(RuntimeError):
     """GitHub REST 非 2xx 响应。status 供调用方按状态码分流（如 merge 不可合并）。"""
@@ -257,7 +260,7 @@ class Github:
 
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(
-            ["git", *args],
+            ["git", "-c", f"core.hooksPath={_NO_HOOKS_DIR}", *args],
             cwd=os.environ.get("GITHUB_WORKSPACE", "."),
             capture_output=True,
             text=True, check=False)
@@ -276,6 +279,9 @@ class Github:
         self._git("config", "user.name", "gitbot[bot]")
         self._git("config", "user.email", "gitbot@users.noreply.github.com")
         self._git("config", "--unset-all", "http.https://github.com/.extraheader", check=False)
+        # 钉死推送目标：agent 跑命令篡改 remote 后，askpass 也不得把 token 送去别的主机
+        server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").rstrip("/")
+        self._git("remote", "set-url", "origin", f"{server}/{self.repo}.git")
         askdir = tempfile.mkdtemp(prefix="gitbot-cred-")
         ask = Path(askdir) / "askpass.sh"
         # 脚本只引用环境变量，不落字面 token；工具侧环境经 _scrub_env 拿不到该变量
