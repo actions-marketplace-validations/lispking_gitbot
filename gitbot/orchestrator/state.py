@@ -5,7 +5,6 @@ import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from pathlib import Path
 from typing import Any
 
 from .config import STATE_DIR
@@ -51,6 +50,8 @@ class BotState:
     cost_usd: float = 0.0
     # PR 自愈轮数（按 issue 号累计，跨运行生效，防止无限自愈）
     heal_attempts: dict[str, int] = field(default_factory=dict)
+    # park 时的断点快照（issue号 → phase/artifacts 等），供 retry 续跑而非全流程重来
+    checkpoints: dict[str, Any] = field(default_factory=dict)
     history: list[dict[str, Any]] = field(default_factory=list)
 
     def note(self, phase: Phase | str, message: str) -> None:
@@ -95,6 +96,7 @@ def load_state() -> BotState:
         cost_tokens_out=int(data.get("cost_tokens_out", 0)),
         cost_usd=float(data.get("cost_usd", 0.0)),
         heal_attempts=dict(data.get("heal_attempts", {})),
+        checkpoints=dict(data.get("checkpoints", {})),
         history=list(data.get("history", [])),
     )
 

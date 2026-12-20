@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "显式版本号（如 1.2.0 或 v1.2.0），留空则按 bump 自动递增"
+        description: "显式版本号（如 1.2.0 或 v1.2.0），须高于当前版本；留空则按 bump 自动递增"
         required: false
         default: ""
       bump:
@@ -18,6 +18,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -38,20 +42,13 @@ jobs:
           GH_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # 严格 semver 计算：过滤 vN 浮动 tag、拒绝非法/降级版本
           if [ -n "$INPUT_VERSION" ]; then
-            VER="${INPUT_VERSION#v}"
+            VER=$(python3 scripts/next_version.py --version "$INPUT_VERSION")
           else
-            LAST=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1)
-            BASE="${LAST:-v0.0.0}"
-            IFS=. read -r MAJ MIN PAT <<< "${BASE#v}"
-            case "${INPUT_BUMP:-patch}" in
-              major) MAJ=$((MAJ+1)); MIN=0; PAT=0 ;;
-              minor) MIN=$((MIN+1)); PAT=0 ;;
-              *)     PAT=$((PAT+1)) ;;
-            esac
-            VER="$MAJ.$MIN.$PAT"
+            VER=$(python3 scripts/next_version.py --bump "${INPUT_BUMP:-patch}")
           fi
-          LAST_TAG=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1)
+          LAST_TAG=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
           COUNT=$(git rev-list --count ${LAST_TAG:+$LAST_TAG..}HEAD)
           if [ "$COUNT" -eq 0 ]; then
             echo "::error::自上一 release 以来没有新提交，取消发布。"
@@ -78,12 +75,18 @@ jobs:
           git tag -a "v$VER" -m "Release v$VER"
           git push origin "v$VER"
           printf '%s' "$NOTES" > notes.md
-          gh release create "v$VER" \
+          if ! gh release create "v$VER" \
             --title "GitBot v$VER" \
             --notes-file notes.md \
             --latest \
             --fail-on-no-commits \
-            --verify-tag
+            --verify-tag; then
+            # release 创建失败（如校验不过）→ 回滚 tag，避免孤儿 tag 封死补发
+            echo "::error::release 创建失败，回滚 tag v$VER"
+            git push origin ":refs/tags/v$VER" || true
+            git tag -d "v$VER" || true
+            exit 1
+          fi
           # 移动 vN 主版本浮动 tag，供 uses: OWNER/gitbot@vN 消费方跟随
           MAJOR="${VER%%.*}"
           git tag -fa "v$MAJOR" -m "Release v$VER"

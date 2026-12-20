@@ -12,7 +12,23 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .config import WORKSPACE, Settings
-from .llm import LLM
+from .llm import LLM, estimate_tokens
+
+# codex/CLI 执行器的用量代理（无法读到精确 token，按时长+文本规模折算）
+_EXT_USAGE = {"in": 0, "out": 0, "seconds": 0.0}
+
+
+def drain_external_usage() -> dict[str, float]:
+    usage = {"in": _EXT_USAGE["in"], "out": _EXT_USAGE["out"], "seconds": _EXT_USAGE["seconds"]}
+    _EXT_USAGE.update({"in": 0, "out": 0, "seconds": 0.0})
+    return usage
+
+
+def _record_external(task: str, result: str, seconds: float) -> None:
+    _EXT_USAGE["in"] += estimate_tokens(task)
+    # 代理估算：结果文本 + 时长折算（agentic 会话每秒约 20 token 的产出当量）
+    _EXT_USAGE["out"] += estimate_tokens(result) + int(seconds * 20)
+    _EXT_USAGE["seconds"] += seconds
 
 # 在调用方仓库根（GITHUB_WORKSPACE）内执行，避免 agent 越权；
 # 依赖模式下 WORKSPACE 是业务仓库，模板代码在 GITBOT_CODE_ROOT
@@ -281,6 +297,7 @@ def run_codex_agent(settings: Settings, task: str) -> str:
     # 只给 codex 进程 API 凭据（env_key 引用），GITHUB_TOKEN 等不进它的环境
     env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
     env["CODEX_HOME"] = str(home)
+    started = time.time()
 
     proc = subprocess.run(
         cmd,
@@ -293,6 +310,7 @@ def run_codex_agent(settings: Settings, task: str) -> str:
     )
 
     summary = out_file.read_text(encoding="utf-8") if out_file.exists() else (proc.stdout or "").strip()
+    _record_external(task, summary, time.time() - started)
     if proc.returncode != 0:
         err = (proc.stderr or "")[-3000:]
         return f"codex exec 退出码 {proc.returncode}\n{summary}\n--- stderr ---\n{err}"
@@ -306,7 +324,10 @@ def run_external_cli(settings: Settings, task_file: Path) -> str:
         return "未配置 implementation.cli_command"
     cmd = tmpl.replace("{task}", shlex.quote(str(task_file)))
     env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
+    started = time.time()
     proc = subprocess.run(cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True, timeout=3000, env=env)
     out = (proc.stdout or "")[-8000:]
     err = (proc.stderr or "")[-4000:]
-    return f"exit={proc.returncode}\n{out}\n{err}"
+    result = f"exit={proc.returncode}\n{out}\n{err}"
+    _record_external(task_file.read_text(encoding="utf-8")[:2000], result, time.time() - started)
+    return result

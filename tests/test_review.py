@@ -97,3 +97,22 @@ def test_redteam_missing_findings_key_is_fail_closed(monkeypatch, fake_llm):
     st = BotState()
     report, findings = bots.redteam_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, st)
     assert findings is None
+
+
+def test_redteam_null_findings_is_fail_closed(monkeypatch, fake_llm):
+    """"findings": null 与缺键一样按解析失败处理。"""
+    from gitbot.orchestrator import bots
+    from gitbot.orchestrator.state import BotState
+
+    monkeypatch.setattr(bots, "_extract_payload", lambda text: {"findings": None, "metrics": {}})
+    report, findings = bots.redteam_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, BotState())
+    assert findings is None
+
+
+def test_extract_payload_prefers_findings_block():
+    text = (
+        '前置示例 {"metrics": {"attempted": 1}}\n'
+        '```json\n{"findings": [{"title": "真问题"}], "metrics": {"attempted": 9}}\n```'
+    )
+    data = bots._extract_payload(text)
+    assert data["findings"] == [{"title": "真问题"}]

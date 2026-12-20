@@ -1,7 +1,6 @@
 """共享测试假件：FakeGH / FakeLLM 与环境隔离。"""
 from __future__ import annotations
 
-import os
 
 import pytest
 
@@ -65,7 +64,7 @@ class FakeGH:
             if state == "all" or i.get("state", "open") == "open"
         ]
         if labels:
-            out = [i for i in out if any(l["name"] in labels for l in i.get("labels", []))]
+            out = [i for i in out if any(lbl["name"] in labels for lbl in i.get("labels", []))]
         return out
 
     def get_issue(self, n):
@@ -89,14 +88,14 @@ class FakeGH:
             "title": title,
             "body": body,
             "state": "open",
-            "labels": [{"name": l} for l in labels],
+            "labels": [{"name": lbl} for lbl in labels],
         }
         return num
 
     def add_labels(self, n, labels):
         self.labels_added.setdefault(n, []).extend(labels)
-        names = {l["name"] for l in self.issues[n]["labels"]}
-        self.issues[n]["labels"] += [{"name": l} for l in labels if l not in names]
+        names = {lbl["name"] for lbl in self.issues[n]["labels"]}
+        self.issues[n]["labels"] += [{"name": lbl} for lbl in labels if lbl not in names]
 
     def remove_label(self, n, label):
         self.labels_removed.append((n, label))
@@ -231,7 +230,6 @@ def make_state():
             from gitbot.orchestrator.state import reset_for_new_issue
 
             reset_for_new_issue(st, num, title)
-            gh_labels = [{"name": l} for l in labels]
             if "gitbot:bug" in labels:
                 st.artifacts["is_bug"] = True
         if phase:

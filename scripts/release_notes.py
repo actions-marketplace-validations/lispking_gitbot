@@ -35,8 +35,12 @@ def git(*args: str) -> str:
 
 
 def latest_tag() -> str | None:
-    out = git("tag", "--list", "v[0-9]*", "--sort=-v:refname").split()
-    return out[0] if out else None
+    # 只认 vX.Y.Z 三段发布 tag；v1/v2 等浮动主版本 tag 不是发布边界
+    out = git("tag", "--list", "v*", "--sort=-v:refname").split()
+    for tag in out:
+        if re.match(r"^v\d+\.\d+\.\d+$", tag):
+            return tag
+    return None
 
 
 def main() -> int:

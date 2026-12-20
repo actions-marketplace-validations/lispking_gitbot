@@ -62,8 +62,10 @@ runs:
         printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*) echo "${GITBOT_GIT_TOKEN}" ;;\nesac\n' > "$RUNNER_TEMP/askpass.sh"
         chmod 700 "$RUNNER_TEMP/askpass.sh"
         export GIT_ASKPASS="$RUNNER_TEMP/askpass.sh"
+        BRANCH="${GITBOT_BASE_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}"
+        [ "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" ] || { echo "::error::快照前不在基线分支，中止"; exit 1; }
         git add gitbot/state gitbot/docs 2>/dev/null || true
         if ! git diff --cached --quiet; then
           git commit -m "chore: gitbot run snapshot [gitbot]"
-          git push
+          git push origin "HEAD:$BRANCH"
         fi

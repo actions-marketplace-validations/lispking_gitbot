@@ -118,8 +118,9 @@ def test_command_consumed_only_after_success(machine_factory, fake_gh, settings,
     fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open",
                          "labels": [{"name": "gitbot:target"}]}
     m = machine_factory()
-    st = make_state(phase=Phase.REVIEW) if False else __import__("gitbot.orchestrator.state", fromlist=["BotState"]).BotState()
-    from gitbot.orchestrator.state import reset_for_new_issue
+    from gitbot.orchestrator.state import BotState, reset_for_new_issue
+
+    st = BotState()
 
     reset_for_new_issue(st, 7, "x")
     st.phase = Phase.REVIEW

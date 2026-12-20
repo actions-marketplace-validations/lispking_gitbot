@@ -63,7 +63,7 @@ GitBot 是一个**开源、原生跑在 GitHub 上的多智能体软件工程流
 
 **非目标**
 
-- 不替代人类做最终产品决策（默认 PR 合并、发布仍需人工把关）。
+- 不替代人类做最终产品决策：默认全自动运行，但 `/gitbot` 指令与 `plan-gate`/`manual` 模式随时可人工接管。
 - 不追求「一次跑完全部」——单次运行有时间预算，状态机保证可中断续跑。
 - 不绑定特定 LLM 厂商。
 
@@ -325,7 +325,7 @@ wire_api = "chat"
 | `implement` | 开发 bot 编码，推分支 + 开 PR | `test` |
 | `test` | 测试 bot 验收，写 `05-test-report.md` | PASS → `ops`；FAIL → `fix` |
 | `ops` | 发布清单 `06-release-checklist.md` | `redteam` |
-| `redteam` | 红队报告 `07-redteam-report.md` | 无高危 → 关闭 issue；有 → 开 bug issue 进 `fix` |
+| `redteam` | 红队报告 `07-redteam-report.md` | 无任何 finding → 关闭 issue；有 → 开 bug issue 进 `fix` |
 | `fix` | 修复问题 | `test`（回归） |
 
 **并发与恢复**
@@ -366,7 +366,7 @@ wire_api = "chat"
 | `/gitbot approve` | 评审/计划门强制通过，进入实施 |
 | `/gitbot revise <意见>` | 按你的意见修订设计，进入新一轮审核 |
 | `/gitbot retry` | 清除 needs-human、重置修复计数，恢复自动流程 |
-| `/gitbot stop` | 停止本 issue 的自动流程 |
+| `/gitbot stop` | 停止自动流程并关闭本 issue（标记完成） |
 
 **标签控制**
 

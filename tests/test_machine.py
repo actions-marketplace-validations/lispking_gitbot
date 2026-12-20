@@ -463,7 +463,7 @@ def test_stop_marks_done_and_wont_be_reselected(machine_factory, fake_gh, settin
     fake_gh.add_comment(90, "/gitbot stop", cid=501)
     m.run(st, steps=2)
     assert st.issue_number is None
-    names = {l["name"] for l in fake_gh.issues[90]["labels"]}
+    names = {lbl["name"] for lbl in fake_gh.issues[90]["labels"]}
     assert "gitbot:done" in names and "gitbot:working" not in names
     m.run(st, steps=1)
     assert st.issue_number is None, "stop 后不应被重新选中"

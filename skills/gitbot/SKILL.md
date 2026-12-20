@@ -94,7 +94,7 @@ before coding, or `manual` to approve every issue.
 | `/gitbot approve` | Pass the plan gate → implementation | at review/plan gate |
 | `/gitbot revise <feedback>` | Rework design with your feedback, new review round | at review |
 | `/gitbot retry` | Clear `needs-human`, reset fix counters, resume | when parked |
-| `/gitbot stop` | Halt this issue's automation | anytime |
+| `/gitbot stop` | Halt automation and close this issue (marked done) | anytime |
 
 Labels are the other control surface: remove `gitbot:target`/`gitbot:bug` to deselect,
 remove `gitbot:needs-human` to resume a parked issue.

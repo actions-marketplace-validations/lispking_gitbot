@@ -25,5 +25,8 @@ jobs:
       - name: Install dependencies
         run: pip install -r gitbot/requirements.txt -r gitbot/requirements-dev.txt
 
+      - name: Lint
+        run: python -m ruff check gitbot scripts tests
+
       - name: Run tests
         run: python -m pytest tests/ -q

@@ -7,7 +7,7 @@ import subprocess
 from typing import Any
 
 from . import bots
-from .agent_loop import _scrub_env
+from .agent_loop import _scrub_env, drain_external_usage
 from .config import WORKSPACE, Settings
 from .github_ops import Github
 from .llm import LLM
@@ -80,8 +80,9 @@ class Machine:
     def _account(self, state: BotState) -> None:
         """成本三元组入账 + issue 级预算熔断（Terminal-Bench 式：tokens/时长/金额）。"""
         usage = self.llm.drain_usage()
-        state.cost_tokens_in += int(usage.get("in", 0))
-        state.cost_tokens_out += int(usage.get("out", 0))
+        ext = drain_external_usage()
+        state.cost_tokens_in += int(usage.get("in", 0)) + int(ext.get("in", 0))
+        state.cost_tokens_out += int(usage.get("out", 0)) + int(ext.get("out", 0))
         rate = float(self.settings.get("budget.usd_per_1m_tokens", 2.0) or 0)
         total = state.cost_tokens_in + state.cost_tokens_out
         state.cost_usd = round(total / 1_000_000 * rate, 4)
@@ -131,7 +132,7 @@ class Machine:
         skip = {self.labels["done"], self.labels["needs_human"], self.labels["parent"]}
         for label in (self.labels["target"], self.labels["bug"]):
             for issue in self.gh.list_issues(labels=[label]):
-                names = {l["name"] for l in issue.get("labels", [])}
+                names = {lbl["name"] for lbl in issue.get("labels", [])}
                 if names & skip:
                     continue
                 return issue
@@ -151,7 +152,7 @@ class Machine:
             mine = [s for s in all_subs if re.search(rf"parent: #{num}\b", s.get("body") or "")]
 
             def _finished(sub: dict[str, Any]) -> bool:
-                labels = {l["name"] for l in sub.get("labels", [])}
+                labels = {lbl["name"] for lbl in sub.get("labels", [])}
                 return sub.get("state", "open") != "open" or self.labels["done"] in labels
 
             if mine and all(_finished(s) for s in mine):
@@ -180,7 +181,7 @@ class Machine:
                 issue = self.gh.get_issue(num)
             except Exception:  # noqa: BLE001
                 continue
-            names = {l["name"] for l in issue.get("labels", [])}
+            names = {lbl["name"] for lbl in issue.get("labels", [])}
             # 允许 issue 已关闭（流水线走完、PR 未合并时 CI 才可能变红），仅跳过待人工的
             if self.labels["needs_human"] in names or self.labels["done"] in names:
                 continue
@@ -211,8 +212,27 @@ class Machine:
             return
         issue = self._pick_issue(state)
         if issue:
+            ck = state.checkpoints.pop(str(issue["number"]), None)
+            if ck:
+                # 断点续跑：恢复阶段与产物（retry 视为人工接受继续，清零成本与修复计数）
+                state.issue_number = issue["number"]
+                state.issue_title = issue["title"]
+                state.phase = Phase(ck.get("phase", Phase.ANALYZE.value))
+                state.artifacts = dict(ck.get("artifacts") or {})
+                state.review_round = int(ck.get("review_round", 0))
+                state.review_findings = list(ck.get("review_findings") or [])
+                state.fix_attempts = 0
+                state.cost_tokens_in = state.cost_tokens_out = 0
+                state.cost_usd = 0.0
+                self.gh.add_labels(issue["number"], [self.labels["in_progress"]])
+                self.gh.comment(
+                    issue["number"],
+                    f"🔁 已从断点恢复自动流程（阶段 `{state.phase.value}`），成本/修复计数已重置。",
+                )
+                state.note(state.phase, "断点续跑")
+                return
             reset_for_new_issue(state, issue["number"], issue["title"])
-            names = {l["name"] for l in issue.get("labels", [])}
+            names = {lbl["name"] for lbl in issue.get("labels", [])}
             if self.labels["bug"] in names:
                 state.artifacts["is_bug"] = True
             self.gh.add_labels(issue["number"], [self.labels["in_progress"]])
@@ -280,7 +300,8 @@ class Machine:
         if state.artifacts.get("subtasks_created"):
             # 崩溃恢复：拆分已落盘的父任务直接转跟踪，避免与子任务重复实施
             self.gh.add_labels(issue["number"], [self.labels["parent"]])
-            self.gh.comment(issue["number"], "🧩 拆分已完成，父任务转跟踪（子任务逐个自动处理）。")
+            if not any("拆分已完成" in (c.get("body") or "") for c in self.gh.get_comments(issue["number"])[-10:]):
+                self.gh.comment(issue["number"], "🧩 拆分已完成，父任务转跟踪（子任务逐个自动处理）。")
             state.note(Phase.ANALYZE, "拆分已完成，转跟踪")
             state.phase = Phase.DONE
             return
@@ -311,6 +332,7 @@ class Machine:
                     labels=[self.labels["target"], self.labels["subtask"]],
                 )
                 nums.append(f"#{num}")
+                save_state(state)  # 每建一个即落盘，硬杀也不丢计划
             state.artifacts["subtasks_created"] = True
             save_state(state)  # 标志立即落盘，防止崩溃后重拆
             self.gh.add_labels(issue["number"], [self.labels["parent"]])
@@ -667,6 +689,12 @@ class Machine:
         """自动流程卡住：打 needs-human 标签并释放流水线，移除标签即可恢复。"""
         if state.phase is Phase.DONE:
             return
+        state.checkpoints[str(issue["number"])] = {
+            "phase": state.phase.value,
+            "artifacts": dict(state.artifacts),
+            "review_round": state.review_round,
+            "review_findings": list(state.review_findings),
+        }
         self.gh.add_labels(issue["number"], [self.labels["needs_human"]])
         self.gh.remove_label(issue["number"], self.labels["in_progress"])
         self.gh.comment(
@@ -694,6 +722,7 @@ class Machine:
         state.consumed_comments.append(key)
         if len(state.consumed_comments) > 500:
             del state.consumed_comments[:-500]
+        save_state(state)  # 立即落盘，硬杀后不重放已执行指令
 
     def _status_report(self, state: BotState, issue: dict[str, Any] | None = None) -> str:
         num = state.issue_number or (issue or {}).get("number")
@@ -709,7 +738,7 @@ class Machine:
                 f"- 过程文档：`gitbot/docs/issue-{num}/`",
             ]
         elif issue is not None:
-            names = ", ".join(l["name"] for l in issue.get("labels", []))
+            names = ", ".join(lbl["name"] for lbl in issue.get("labels", []))
             lines.append(f"- issue：#{issue['number']}　标签：{names or '（无）'}")
             lines.append("- 状态：非活动（被 needs-human 挂起或未接管）；`/gitbot retry` 可恢复")
         else:

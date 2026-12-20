@@ -63,7 +63,7 @@ Most “AI coding” tools stop at generating a diff. Real software engineering 
 
 **Non-goals**
 
-- Not a replacement for human product judgment (PR merge and release remain human-gated by default).
+- Not a replacement for human product judgment: fully autonomous by default, but `/gitbot` commands and the `plan-gate`/`manual` modes let humans take over any time.
 - Not “one shot, ship everything” — each run has a time budget; the state machine is interruptible and resumable.
 - Not bound to a single LLM vendor.
 
@@ -369,7 +369,7 @@ Post as a **comment on the issue** being processed — these work at **any pipel
 | `/gitbot approve` | Force-approve the review/plan gate and enter implementation |
 | `/gitbot revise <feedback>` | Revise the design with your feedback; next review round |
 | `/gitbot retry` | Clear `needs-human`, reset fix counters, resume automation |
-| `/gitbot stop` | Halt the automated pipeline for this issue |
+| `/gitbot stop` | Halt the pipeline and close this issue (marked done) |
 
 **Label controls**
 

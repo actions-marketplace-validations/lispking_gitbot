@@ -110,3 +110,9 @@ def test_finalize_enforces_spec_and_appends_footer():
     # 合规但缺 footer → 自动补 Relates
     out3 = bots.finalize_commit_message("feat: add caching layer\n\nWhy here.\n\nHow here.", "feat", 7, "s")
     assert out3.endswith("Relates to #7") and out3.startswith("feat: add caching layer")
+
+
+def test_subject_full_line_must_fit_50():
+    long = "feat(scope): " + "x" * 45  # 全行 58 字符
+    out = bots.finalize_commit_message(long + "\n\nA.\n\nB.", "feat", 7, "s")
+    assert out.startswith("feat: deliver approved design"), "全行超 50 应回退"
