@@ -154,7 +154,7 @@ stateDiagram-v2
 
 - **需求载体**：`gitbot:target` 标签的 open issue 是工作来源。
 - **进度广播**：每阶段结束回写 issue 评论（需求/设计/审核/测试/红蓝报告摘要 + 文档路径）。
-- **人工指令**：`/gitbot status|retry|stop` 全阶段解析执行；`/gitbot approve|revise` 限评审/计划门阶段。
+- **人工指令**：`/gitbot status|retry|stop` 全阶段解析执行；`/gitbot approve|revise` 限评审/计划门阶段；指令仅限 `OWNER/MEMBER/COLLABORATOR` 执行（`machine._is_authorized`）。
 - **问题回流**：测试 FAIL、红队发现 → 自动开 `gitbot:bug` issue（各来源**只开一次**），与源 issue 联动；源 issue 全流程通过时自动关闭这些关联 issue。`_pick_issue` 跳过 `done` 与 `needs-human` 标签。
 - **bug 快速路径**：带 `gitbot:bug` 标签的 issue 跳过多轮技术审核（`review.skip_for_bugs`），直接设计→实施，避免修复一个小缺陷走完整评审。
 

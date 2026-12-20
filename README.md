@@ -361,7 +361,8 @@ orchestrator, not by good intentions. Set `quality.test_command` and
 
 ## Human-in-the-Loop Commands
 
-Post as a **comment on the issue** being processed — these work at **any pipeline stage**:
+Post as a **comment on the issue** being processed — these work at **any pipeline stage**, but only
+**repository owners / members / collaborators** may issue them (other commenters are ignored):
 
 | Command | Effect |
 |---------|--------|

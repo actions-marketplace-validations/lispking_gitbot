@@ -118,3 +118,14 @@ def test_cli_timeout_is_caught_and_accounted(monkeypatch, settings):
     assert "超时" in out
     usage = agent_loop.drain_external_usage()
     assert usage["seconds"] >= 0 and usage["out"] > 0
+
+
+def test_action_snapshot_push_uses_declared_branch():
+    """push 行必须引用与校验行同一的基线分支变量（防 $BRANCH 未定义回归）。"""
+    import yaml
+
+    d = yaml.safe_load((Path(__file__).resolve().parents[1] / "action.yml").read_text())
+    step = next(s for s in d["runs"]["steps"] if "Snapshot" in s.get("name", ""))
+    run = step["run"]
+    assert 'git push origin "HEAD:$GITBOT_BASE_BRANCH"' in run
+    assert "$BRANCH" not in run.replace("$GITBOT_BASE_BRANCH", ""), "存在未定义的 $BRANCH 引用"

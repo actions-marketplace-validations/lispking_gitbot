@@ -439,6 +439,8 @@ def test_stalemate_respects_manual_gate(machine_factory, fake_gh, settings, fake
     assert st.phase is Phase.REVIEW and st.artifacts.get("review_status") == "approved"
     bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
     assert any("/gitbot approve" in b for b in bodies)
+    assert any("需人工批准后实施" in b for b in bodies), "手动模式应声明需人工批准"
+    assert not any("全自动策略放行实施" in b for b in bodies), "手动模式不得宣称全自动放行"
 
 
 def test_subtask_fast_track_respects_manual_gate(machine_factory, fake_gh, settings, stub_agents):
@@ -580,3 +582,34 @@ def test_stop_clears_checkpoint(machine_factory, fake_gh, settings, make_state):
     fake_gh.add_comment(7, "/gitbot stop", cid=702)
     m.run(st, steps=2)
     assert "7" not in st.checkpoints, "stop 须清断点，防止复活"
+
+
+def test_events_log_rotates(monkeypatch, tmp_path):
+    from gitbot.orchestrator import state as sm
+
+    events = tmp_path / "events.jsonl"
+    monkeypatch.setattr(sm, "EVENTS_PATH", events)
+    big = "\n".join(f'{{"i": {i}}}' for i in range(50))
+    events.write_text(big + "\n")
+    events.write_bytes(events.read_bytes() * 8000)  # 放大到超 512KB
+    st = BotState()
+    st.note(Phase.ANALYZE, "轮转测试")
+    lines = [l for l in events.read_text().splitlines() if l.strip()]
+    assert len(lines) <= 1001, f"轮转后应≤1000+新事件，实际 {len(lines)}"
+    assert "轮转测试" in lines[-1]
+
+
+def test_heal_preserves_fast_track_and_linked_bugs(machine_factory, fake_gh, settings):
+    """自愈续跑保留子任务快速通道标记与联动 bug 清单。"""
+    settings.raw["policy"] = {"autonomy": "full", "pr_self_heal": True, "max_fix_cycles": 3}
+    fake_gh.issues[33] = {"number": 33, "title": "子", "body": "g\n\nparent: #2", "state": "closed",
+                          "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-33", "sha": "abc"}}]
+    fake_gh.ci_failures = ["ci/test"]
+    m = machine_factory()
+    st = BotState()
+    st.checkpoints["33"] = {"phase": "fix", "artifacts": {"linked_bug_issues": [105]}}
+    m._pr_self_heal(st)
+    assert st.issue_number == 33
+    assert st.artifacts.get("is_subtask") is True
+    assert st.artifacts.get("linked_bug_issues") == [105]

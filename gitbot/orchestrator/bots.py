@@ -87,13 +87,12 @@ def _extract_payload(text: str) -> dict[str, Any] | None:
                 return data  # 判定取最后一个 findings 块：正文示例不抢先，收尾结论优先
         return parsed[-1]
     for key in keys:
-        idx = text.find('{"' + key + '"')
-        while idx != -1:
+        for m in re.finditer(r'\{\s*"' + re.escape(key) + r'"', text):
             try:
-                data, _ = decoder.raw_decode(text[idx:])
+                data, _ = decoder.raw_decode(text[m.start():])
                 return data
             except json.JSONDecodeError:
-                idx = text.find('{"' + key + '"', idx + 1)
+                continue
     return None
 
 

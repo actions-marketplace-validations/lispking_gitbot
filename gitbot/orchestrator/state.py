@@ -64,8 +64,18 @@ class BotState:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
             payload = dict(event)
             payload["issue"] = self.issue_number
+            self._rotate_events()
             with EVENTS_PATH.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def _rotate_events(self, keep: int = 1000, max_bytes: int = 512 * 1024) -> None:
+        """事件日志轮转：超过体积上限则只保留尾部 keep 条，防止无限增长入库。"""
+        try:
+            if EVENTS_PATH.exists() and EVENTS_PATH.stat().st_size > max_bytes:
+                lines = EVENTS_PATH.read_text(encoding="utf-8").splitlines()
+                EVENTS_PATH.write_text("\n".join(lines[-keep:]) + "\n", encoding="utf-8")
         except OSError:
             pass
 

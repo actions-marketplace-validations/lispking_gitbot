@@ -124,3 +124,8 @@ def test_extract_payload_prefers_last_findings_block():
         '收尾结论：\n```json\n{"findings": []}\n```'
     )
     assert bots._extract_payload(text)["findings"] == []
+
+
+def test_extract_payload_tolerates_spaced_braces():
+    data = bots._extract_payload('结论：{ "findings": [{"title": "t"}] } 完')
+    assert data and data["findings"] == [{"title": "t"}]

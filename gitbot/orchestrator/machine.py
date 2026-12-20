@@ -194,10 +194,15 @@ class Machine:
                 state.phase = Phase.FIX  # 断点落在修复阶段，续跑直接修
                 self._park(state, issue, f"PR CI 自愈 {max_cycles} 轮仍未通过（{', '.join(failures)}）")
                 continue
+            prior = state.checkpoints.pop(str(num), None)
             reset_for_new_issue(state, num, issue["title"])
+            if prior:
+                # 自愈续跑：保留断点里的产物（快速通道标记、联动 bug 清单等）
+                state.artifacts.update(dict(prior.get("artifacts") or {}))
             # _fix 入口会 +1，预置 N-1 使第 N 轮真正执行（否则第 max 轮宣告后即 park）
             state.fix_attempts = max(0, state.heal_attempts[key] - 1)
-            state.artifacts["is_bug"] = self.labels["bug"] in names
+            state.artifacts["is_bug"] = self.labels["bug"] in names or bool(state.artifacts.get("is_bug"))
+            state.artifacts["is_subtask"] = self.labels["subtask"] in names or bool(state.artifacts.get("is_subtask"))
             state.artifacts["fix_context"] = (
                 f"PR #{pr.get('number')} CI 失败：{', '.join(failures)}\n请修复实现使 CI 通过。"
             )
@@ -431,12 +436,15 @@ class Machine:
         ) or "（无未闭环问题单）"
         if bool(self.settings.get("review.auto_resolve_stalemate", True)):
             state.artifacts["review_status"] = "approved"
-            self.gh.comment(
-                state.issue_number,
-                f"🤖 **审核已达 {max_rounds} 轮上限，按全自动策略放行**（分歧存档，实施/测试中必须处理）：\n\n{dissent}",
-            )
+            gated = not self._gate_allows_autobuild(state)
+            headline = (
+                "🤖 **审核已达 {n} 轮上限，按策略放行**（需人工批准后实施；分歧存档，实施/测试中必须处理）"
+                if gated
+                else "🤖 **审核已达 {n} 轮上限，按全自动策略放行实施**（分歧存档，实施/测试中必须处理）"
+            ).format(n=max_rounds)
+            self.gh.comment(state.issue_number, f"{headline}：\n\n{dissent}")
             state.note(Phase.REVIEW, f"审核僵持自动放行，未闭环问题单 {len(open_findings)} 条")
-            if not self._gate_allows_autobuild(state):
+            if gated:
                 self._wait_plan_gate(state, "审核僵持已自动放行")
                 return
             state.phase = Phase.IMPLEMENT
