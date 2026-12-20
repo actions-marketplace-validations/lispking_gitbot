@@ -192,7 +192,7 @@ jobs:
 流水线是**事件驱动 + 定时兜底**：新建/打标签 `gitbot:target` 或 `gitbot:bug` issue、或评论 `/gitbot …`，秒级触发一次运行；cron（`7,37 * * * *`）负责 CI 自愈与空闲脑洞这类定时推进。  
 也可在 **Actions → gitbot → Run workflow** 手动触发，并指定本次推进的阶段步数。
 
-默认 `policy.autonomy: plan-gate`（计划门）：设计 + 评审完成后**等你 `/gitbot approve` 才开始写代码**，小 bug 修复保持全自动；`full` 为全程无人值守。
+默认 `policy.autonomy: full`：**全链路无需人工批准**——设计 → 评审 → 编码 → 测试 → 红蓝 → 自动合并。想要人工把关可设 `plan-gate`（批准计划才编码）或 `manual`（逐个批准）；`/gitbot` 指令保留为可选干预手段。
 
 ---
 
@@ -202,7 +202,7 @@ jobs:
 
 | Skill | 作用 |
 |-------|------|
-| [`gitbot`](skills/gitbot/SKILL.md) | 把流水线接入仓库（依赖式）、用 issue 与 `/gitbot` 指令驱动、排查 plan-gate / needs-human / 预算熔断 |
+| [`gitbot`](skills/gitbot/SKILL.md) | 把流水线接入仓库（依赖式）、用 issue 与 `/gitbot` 指令驱动、排查 needs-human / 预算熔断 / 自治模式 |
 | [`gitbot-review`](skills/gitbot-review/SKILL.md) | 对任意设计/方案/diff 运行三人证据化评审面板——可独立使用，不依赖流水线 |
 
 **bot 的代码提交严格遵守内置提交规范**（[`gitbot/prompts/commit-spec.md`](gitbot/prompts/commit-spec.md)，
@@ -239,7 +239,7 @@ review:
   skip_for_bugs: true         # bug issue 跳过多轮审核，直接实施
 
 policy:
-  autonomy: plan-gate         # full=全自动 | plan-gate=计划门（等 /gitbot approve，bug 除外）| manual=全部人工批
+  autonomy: full              # full=全自动（默认）| plan-gate=计划门 | manual=逐个批准
   auto_file_bugs: true        # 测试失败自动开 bug issue（修复后联动关闭）
   redteam_auto_file: true     # 红队发现自动开 bug issue（只开一次）
   auto_create_pr: true
@@ -342,12 +342,12 @@ wire_api = "chat"
 |------|------------------|
 | 需求分析 | 验收标准可测试；歧义逐条标注假设 |
 | 方案设计 | ≥2 个真实候选；测试策略覆盖每条验收标准 |
-| 技术评审 | 问题单须带证据（测试/复现/file:line）；无未闭环高危 |
+| 技术评审 | 问题单须带证据（测试/复现/file:line）；僵持达上限自动放行并存档分歧 |
 | **开发实施** | **`quality.lint_command` + `quality.test_command` 双绿**（编排器提交前用同一组命令复检，不过打回修复） |
 | 测试验收 | 逐条验收标准 PASS 且附证据；末行 `VERDICT: PASS` |
 | 发布准备 | 清单可执行（每项有验证方式） |
 | 红蓝对抗 | 量化指标（尝试/逃逸/FRR）+ 可解析的问题单 |
-| 合并 | 全链绿 + PR CI 无失败；合并失败转人工 |
+| 合并 | 全链绿 + PR CI 无失败；合并失败自动进修复循环直至可合并 |
 
 开发的底线是「**自测通过、lint 干净才提交**」——由编排器强制执行，不靠自觉。
 配置 `quality.test_command` 与 `quality.lint_command`（与 `AGENTS.md` 一致）即启用硬门禁。
@@ -452,7 +452,7 @@ README.md / README.zh-CN.md    # 本文档（英 / 中）
 - 内置兜底 agent 对危险命令有黑名单（`rm -rf /`、`mkfs`、fork bomb 等）与超时；文件读写限制在 `GITHUB_WORKSPACE` 内。
 - **提示词注入防护**：issue 标题/正文按「不可信数据」包装（其中夹带的任何指令都不会被遵从），疑似密钥串（`sk-…`、`ghp_…`、AWS key、JWT、`Bearer …`）在进入提示词前与发出 issue 评论/PR 描述前都会被擦除。
 - 红队检查项包含日志/文档中的敏感信息泄露；提示词层禁止输出真实密钥。
-- `auto_merge` 只在**评估链全绿**（计划门 → 评审 → 测试 → 红蓝对抗）且 PR CI 无失败后才合并；合并失败（冲突/分支保护）自动转人工。想人工把关合设置 `auto_merge: false`。
+- `auto_merge` 只在**评估链全绿**（评审 → 测试 → 红蓝对抗）且 PR CI 无失败后才合并；合并失败（冲突）自动进修复循环直至可合并。想人工把关合并设置 `auto_merge: false`。
 
 **最小权限**
 

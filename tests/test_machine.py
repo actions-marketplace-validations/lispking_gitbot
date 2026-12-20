@@ -63,7 +63,7 @@ def test_budget_breaker_parks(machine_factory, fake_gh, settings, fake_llm, make
 
 
 def test_review_stuck_zero_llm_burn(machine_factory, fake_gh, settings, fake_llm):
-    settings.raw["review"] = {"max_rounds": 2, "require_all_approvals": True}
+    settings.raw["review"] = {"max_rounds": 2, "require_all_approvals": True, "auto_resolve_stalemate": False}
     settings.raw["policy"] = {"autonomy": "full"}
     fake_llm.mode = "revise"
     fake_gh.issues[9] = {
@@ -185,8 +185,9 @@ def test_auto_merge_false_leaves_pr_to_human(machine_factory, fake_gh, settings,
     assert 51 in fake_gh.closed  # 流水线照常收尾，PR 留人工
 
 
-def test_merge_failure_parks_for_manual_merge(machine_factory, fake_gh, settings, stub_agents):
-    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}
+def test_merge_failure_auto_fixes_until_cap(machine_factory, fake_gh, settings, stub_agents):
+    """合并失败不再等人：自动进修复循环，上限后兜底 park。"""
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 2, "auto_merge": True, "auto_create_pr": True}
     fake_gh.merge_result = False
     fake_gh.issues[52] = {
         "number": 52, "title": "f", "body": "b", "state": "open",
@@ -194,10 +195,12 @@ def test_merge_failure_parks_for_manual_merge(machine_factory, fake_gh, settings
     }
     m = machine_factory()
     st = BotState()
-    m.run(st, steps=15)
+    m.run(st, steps=30)
     assert fake_gh.merged  # 尝试过合并
-    assert 52 not in fake_gh.closed  # 合并失败不关 issue
-    assert "gitbot:needs-human" in fake_gh.labels_added.get(52, [])
+    assert 52 not in fake_gh.closed  # 未成功合并不关 issue
+    bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
+    assert any("转修复循环" in b for b in bodies), "合并失败应自动转修复"
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(52, [])  # 上限后兜底
 
 
 def test_red_ci_blocks_merge_and_routes_to_fix(machine_factory, fake_gh, settings, stub_agents):
@@ -291,3 +294,38 @@ def test_quality_gate_fail_in_fix_respects_cycle_cap(machine_factory, fake_gh, s
             break
     assert stub_agents["dev"] == 2
     assert "gitbot:needs-human" in fake_gh.labels_added.get(63, [])
+
+
+def test_default_autonomy_is_full_auto(machine_factory, settings):
+    """默认全自动：无 is_bug 也无需人工批准。"""
+    from gitbot.orchestrator.config import load_settings
+
+    fresh = load_settings()
+    m = machine_factory(s=fresh)
+    st = BotState()
+    assert m._gate_allows_autobuild(st) is True
+
+
+def test_review_stalemate_auto_proceeds_with_dissent(machine_factory, fake_gh, settings, fake_llm):
+    """全自动模式下审核僵持自动放行，分歧存档。"""
+    settings.raw["review"] = {"max_rounds": 2, "require_all_approvals": True, "auto_resolve_stalemate": True}
+    settings.raw["policy"] = {"autonomy": "full"}
+    fake_llm.mode = "revise"
+    fake_gh.issues[70] = {
+        "number": 70, "title": "x", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory(llm=fake_llm)
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 70, "x")
+    st.phase = Phase.REVIEW
+    for _ in range(6):
+        m.run(st, steps=1)
+        if st.phase is not Phase.REVIEW:
+            break
+    assert st.phase is Phase.IMPLEMENT, st.phase
+    bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
+    assert any("放行实施" in b and "分歧存档" in b for b in bodies)
+    assert st.artifacts.get("review_status") == "approved"

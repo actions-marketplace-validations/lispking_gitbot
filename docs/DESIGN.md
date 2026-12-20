@@ -215,7 +215,7 @@ workflow 申明 `contents: write` + `issues: write` + `pull-requests: write`（G
 
 | 机制 | 借鉴自 | 实现位置 |
 |------|--------|----------|
-| 计划门 + 分级自治（`full / plan-gate / manual`） | Jules「plan 批准后才写码」、Factory autonomy | `machine._gate_allows_autobuild`，默认 plan-gate（bug 除外） |
+| 分级自治（`full / plan-gate / manual`） | Factory autonomy、Jules 计划门（可选） | `machine._gate_allows_autobuild`，**默认 full 全自动**；plan-gate 保留为可选人工闸门 |
 | 评审证据化 + 问题单跨轮 resolve/reopen | AgentCoder 独立验证、PR-Agent persistent findings | `bots.parse_review_response` / `_register_findings`，`state.review_findings` |
 | 成本三元组 + issue 级预算熔断 | Terminal-Bench（解决率/成本/token）、Langfuse | `machine._account`，`state.cost_*`，`budget.*` |
 | 上下文装箱（优先级装包） | PR-Agent PR Compression、aider repo-map | `llm.box` / `estimate_tokens`，`context.token_budget` |

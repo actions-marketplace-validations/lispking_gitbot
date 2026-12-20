@@ -100,7 +100,7 @@ class Machine:
 
     def _gate_allows_autobuild(self, state: BotState) -> bool:
         """计划门（分级自治）：是否允许不经人工批准直接实施。"""
-        autonomy = str(self.settings.get("policy.autonomy", "plan-gate"))
+        autonomy = str(self.settings.get("policy.autonomy", "full"))
         if autonomy == "full":
             return True
         if autonomy == "manual":
@@ -319,18 +319,12 @@ class Machine:
         issue = self.gh.get_issue(state.issue_number)
         max_rounds = int(self.settings.get("review.max_rounds", 5))
 
-        # 已通过（等 /gitbot approve）或已僵持：只等人工，不再消耗 LLM
+        # 已通过（计划门/人工模式等 /gitbot approve）或已僵持（auto_resolve 关闭时）：不再消耗 LLM
         if state.artifacts.get("review_status") in ("approved", "stuck"):
             return
 
         if state.review_round >= max_rounds:
-            state.artifacts["review_status"] = "stuck"
-            self.gh.comment(
-                state.issue_number,
-                f"⚠️ 已达最大审核轮数（{max_rounds}），仍未通过。请人工介入："
-                f"`/gitbot approve` 强制通过，`/gitbot revise <意见>` 打回修订，或 `/gitbot stop` 停止。",
-            )
-            state.note(Phase.REVIEW, "审核僵持，等待人工")
+            self._resolve_stalemate(state, issue, max_rounds)
             return
 
         state.review_round += 1
@@ -353,18 +347,38 @@ class Machine:
             return
 
         if state.review_round >= max_rounds:
-            state.artifacts["review_status"] = "stuck"
-            self.gh.comment(
-                state.issue_number,
-                f"⚠️ 已达最大审核轮数（{max_rounds}），仍未通过。请人工介入："
-                f"`/gitbot approve` 强制通过，`/gitbot revise <意见>` 打回修订，或 `/gitbot stop` 停止。",
-            )
-            state.note(Phase.REVIEW, "审核僵持，等待人工")
+            self._resolve_stalemate(state, issue, max_rounds)
             return
 
         bots.revise_design(self.llm, issue, state)
         self._sync_base(f"docs: design revision for #{state.issue_number} [gitbot]")
         state.note(Phase.REVIEW, f"第 {state.review_round} 轮未通过，已修订设计")
+
+    def _resolve_stalemate(self, state: BotState, issue: dict[str, Any], max_rounds: int) -> None:
+        """审核僵持处理：默认全自动按多数意见放行（分歧存档）；auto_resolve 关闭时等人工。"""
+        open_findings = [
+            f for f in state.review_findings if f.get("status") in ("open", "reopened")
+        ]
+        dissent = "\n".join(
+            f"- [{f.get('severity')}] {f.get('issue')}（{f.get('reviewer')}，证据：{f.get('evidence')}）"
+            for f in open_findings[:10]
+        ) or "（无未闭环问题单）"
+        if bool(self.settings.get("review.auto_resolve_stalemate", True)):
+            state.artifacts["review_status"] = "approved"
+            self.gh.comment(
+                state.issue_number,
+                f"🤖 **审核已达 {max_rounds} 轮上限，按全自动策略放行实施**（分歧存档，实施/测试中必须处理）：\n\n{dissent}",
+            )
+            state.note(Phase.REVIEW, f"审核僵持自动放行，未闭环问题单 {len(open_findings)} 条")
+            state.phase = Phase.IMPLEMENT
+            return
+        state.artifacts["review_status"] = "stuck"
+        self.gh.comment(
+            state.issue_number,
+            f"⚠️ 已达最大审核轮数（{max_rounds}），仍未通过。请人工介入："
+            f"`/gitbot approve` 强制通过，`/gitbot revise <意见>` 打回修订，或 `/gitbot stop` 停止。\n\n{dissent}",
+        )
+        state.note(Phase.REVIEW, "审核僵持，等待人工")
 
     def _implement(self, state: BotState) -> None:
         issue = self.gh.get_issue(state.issue_number)
@@ -589,7 +603,17 @@ class Machine:
             return False
         merged = self.gh.merge_pr(int(pr["number"]))
         if not merged:
-            self._park(state, issue, "评估已通过，但 PR 自动合并失败（冲突或分支保护规则）")
+            # 全自动：合并失败（冲突等）不等人，进修复循环解决；分支保护类问题最终由 fix 上限兜底
+            state.artifacts["fix_context"] = (
+                f"PR #{pr.get('number')} 自动合并失败（冲突或分支保护）。"
+                f"请把 {self.gh.branch} 合并进功能分支解决冲突，并确保满足合并条件后重新交付。"
+            )
+            self.gh.comment(
+                issue["number"],
+                "⚠️ 评估已通过，但 PR 自动合并失败；按全自动策略转修复循环解决冲突/合并条件。",
+            )
+            state.note(Phase.REDTEAM, "合并失败，转修复")
+            state.phase = Phase.FIX
             return False
         self.gh.comment(issue["number"], "🔀 评估全绿（测试 + 红蓝对抗），PR 已自动合并。")
         state.note(Phase.REDTEAM, f"PR #{pr.get('number')} 自动合并")

@@ -192,7 +192,7 @@ Allow Actions to create pull requests if your repo exposes that option.
 The pipeline is **event-driven with a scheduled fallback**: opening/labelling a `gitbot:target` or `gitbot:bug` issue, or posting a `/gitbot …` comment, triggers a run in seconds; the cron (`7,37 * * * *`) keeps things moving for CI self-healing and idle brainstorming.
 You can also trigger manually: **Actions → gitbot → Run workflow**, and choose how many steps to advance.
 
-By default (`policy.autonomy: plan-gate`), after design + review the pipeline **waits for your `/gitbot approve`** before writing code — small bug fixes stay fully automatic. Use `full` for hands-off mode.
+By default (`policy.autonomy: full`) the **entire chain runs without human approval**: design → review → code → tests → red team → auto-merge. Set `plan-gate` to require `/gitbot approve` before coding, or `manual` to approve every issue. `/gitbot` commands stay available as optional interventions.
 
 ---
 
@@ -202,7 +202,7 @@ Two skills ship in [`skills/`](skills/) so anyone with a skill-capable agent (Mi
 
 | Skill | What it does |
 |-------|--------------|
-| [`gitbot`](skills/gitbot/SKILL.md) | Wire the pipeline into a repo (dependency form), drive it with issues and `/gitbot` commands, troubleshoot plan-gate / needs-human / budget parks |
+| [`gitbot`](skills/gitbot/SKILL.md) | Wire the pipeline into a repo (dependency form), drive it with issues and `/gitbot` commands, troubleshoot needs-human / budget parks / autonomy modes |
 | [`gitbot-review`](skills/gitbot-review/SKILL.md) | Run the three-person evidence-gated review panel on any design, plan, or diff — works standalone, no pipeline needed |
 
 **Bot commits follow the bundled commit spec** ([`gitbot/prompts/commit-spec.md`](gitbot/prompts/commit-spec.md),
@@ -241,7 +241,7 @@ review:
   skip_for_bugs: true         # bug issues skip multi-round review
 
 policy:
-  autonomy: plan-gate         # full | plan-gate (wait for /gitbot approve; bugs pass) | manual
+  autonomy: full              # full=fully autonomous (default) | plan-gate | manual
   auto_file_bugs: true        # file bug issue on test FAIL (closed when fixed)
   redteam_auto_file: true     # file bug issue on red-team finding (once)
   auto_create_pr: true
@@ -344,12 +344,12 @@ Each hand-off has a hard exit criterion; work that misses it never flows downstr
 |-------|---------------------------|
 | Requirements | Acceptance criteria are testable; ambiguities flagged with assumptions |
 | Design | ≥2 real alternatives; test strategy covers every acceptance criterion |
-| Review | Findings are evidence-gated (test / repro / file:line); no open high-severity items |
+| Review | Findings are evidence-gated (test / repro / file:line); stalemate after max rounds auto-proceeds with dissent archived |
 | **Implementation** | **`quality.lint_command` + `quality.test_command` both green** (orchestrator re-runs them as a hard gate before commit; failures loop back to fix) |
 | Testing | Every acceptance criterion PASS with evidence; final `VERDICT: PASS` line |
 | Release prep | Checklist is executable (owner + verify method per item) |
 | Red team | Quantified metrics (attempted/escaped/FRR) + parseable findings |
-| Merge | Full chain green + PR CI clean; merge failure parks for human |
+| Merge | Full chain green + PR CI clean; merge failure auto-loops into the fix stage |
 
 The development bar is "self-tested and lint-clean **before** commit" — enforced by the
 orchestrator, not by good intentions. Set `quality.test_command` and
@@ -455,7 +455,7 @@ README.md / README.zh-CN.md    # This documentation (EN / 中文)
 - Built-in fallback agent has a dangerous-command denylist (`rm -rf /`, `mkfs`, fork bombs, …) and command timeouts; path access is confined to `GITHUB_WORKSPACE`.
 - **Prompt-injection defense**: issue titles/bodies are wrapped as untrusted data (any embedded "instructions" are ignored) and secret-looking strings (`sk-…`, `ghp_…`, AWS keys, JWTs, `Bearer …`) are redacted both inbound (into prompts) and outbound (issue comments/PR bodies).
 - Red-team checks include accidental secret leakage in logs and documents; prompts forbid emitting real credentials.
-- `auto_merge` merges only **after the full evaluation chain** (plan gate → review → tests → red team) passes and PR CI has no failures; a merge failure parks the issue for manual merge. Set `auto_merge: false` to merge deliberately.
+- `auto_merge` merges only **after the full evaluation chain** (review → tests → red team) passes and PR CI has no failures; a merge failure (conflicts) auto-loops into the fix stage until mergeable. Set `auto_merge: false` to merge deliberately.
 
 **Minimal permissions**
 

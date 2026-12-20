@@ -82,8 +82,9 @@ Then confirm all three:
 | Too big | Just open the issue; the analyst splits it into `gitbot:subtask` children automatically |
 
 Pipeline is event-driven (seconds) with a 30-minute cron fallback. Default autonomy is
-**plan-gate**: after design + review the bots wait for `/gitbot approve` before writing
-code; bug issues stay fully automatic.
+**full**: the whole chain (design → review → code → tests → red team → auto-merge) runs
+without human approval. Set `policy.autonomy: plan-gate` to require `/gitbot approve`
+before coding, or `manual` to approve every issue.
 
 ## Step 3 — Commands (post as issue comments)
 
@@ -102,7 +103,7 @@ remove `gitbot:needs-human` to resume a parked issue.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `policy.autonomy` | `plan-gate` | `full` hands-off · `plan-gate` human approves plan · `manual` approve everything |
+| `policy.autonomy` | `full` | `full` hands-off (default) · `plan-gate` human approves plan · `manual` approve everything |
 | `policy.max_fix_cycles` | `3` | auto-fix attempts before parking |
 | `budget.max_tokens_per_issue` | `400000` | per-issue circuit breaker (0 = off) |
 | `review.max_rounds` | `5` | review debate rounds before parking |
@@ -125,8 +126,8 @@ remove `gitbot:needs-human` to resume a parked issue.
   list the three secrets to add, check Actions permissions, ask for the test command
   and write AGENTS.md.
 - **"发个 issue 让 bot 做一个签到功能"** → create issue titled `签到功能`, body with
-  acceptance hints, label `gitbot:target`, then tell the user plan-gate will ask for
-  `/gitbot approve` before coding.
+  acceptance hints, label `gitbot:target`, then note the pipeline is fully autonomous
+  by default (set plan-gate first if they want an approval stop).
 - **"gitbot 卡住了"** → run `/gitbot status` logic: read the issue's latest comments,
   match the symptom table above, apply the fix (usually `/gitbot retry` or a budget
   raise), and confirm the next scheduled run resumes.
