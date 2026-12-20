@@ -78,6 +78,11 @@ GitBot 是一个**开源、原生跑在 GitHub 上的多智能体软件工程流
 - **独立测试验收** — 独立 Agent 验证 PR、补用例、产出测试报告与 PASS/FAIL。
 - **红蓝对抗** — 自动排查安全与逻辑漏洞；发现问题自动开 `gitbot:bug` issue。
 - **自愈式修复** — 测试失败与红队发现回流进「修复 → 回归测试」循环（`max_fix_cycles` 封顶）。
+- **新 issue 自动分诊** — 未打标的新 issue 自动分类；高置信 bug/需求直接打标接管，其余请人工定夺。
+- **合并前 diff 评审** — 最终 diff 再过一道实现质量门（解析失败转人工），设计不走样。
+- **合并后安全网** — gitbot 合并把主干弄红时自动回滚并开 bug。
+- **子任务依赖排序** — 拆分标注 `depends_on`；被依赖未完成则先做别的，无依赖者先行。
+- **周期报表** — 定时汇总成本/吞吐/迭代轮次（`digest.interval_hours`）。
 - **空闲脑洞工厂** — 多人格头脑风暴，把产品点子自动开成 issue。
 - **人工控制面** — issue 评论 `/gitbot approve | revise | stop`；去掉标签即暂停；流水线卡住时打 `needs-human` 标签。
 - **可插拔执行器** — `mode: codex | builtin | cli`；Codex 使用隔离 `CODEX_HOME`，绝不污染本机 `~/.codex`。
@@ -246,17 +251,26 @@ review:
   require_all_approvals: true # true=三人全票；false=两票可通过
   skip_for_bugs: true         # bug issue 跳过多轮审核，直接实施
   auto_resolve_stalemate: true  # 僵持自动放行并存档分歧
+  diff_review: true           # 合并前 diff 级代码评审（解析失败转人工）
 
 policy:
   autonomy: full              # full=全自动（默认）| plan-gate=计划门 | manual=逐个批准
+  auto_triage: true           # 新 issue 自动分诊；高置信自动打标接管
+  triage_batch: 3             # 每次运行最多分诊几条
   fast_track_subtasks: true   # 子任务继承父设计，快速通道直达实施
   auto_file_bugs: true        # 测试失败自动开 bug issue（修复后联动关闭）
   redteam_auto_file: true     # 红队发现自动开 bug issue（只开一次）
   auto_create_pr: true
   auto_merge: true            # 评估链全绿（测试+红蓝，CI 无失败）后自动合并
   ci_wait_seconds: 600        # 合并门等 CI 进入终态的上限（超时下轮/事件重试）
+  auto_revert_on_red_main: true  # 主干因 gitbot 合并变红则自动回滚并开 bug
+  revert_lookback: 8          # 回溯多少个主干提交寻找肇事合并
   max_fix_cycles: 25          # 修复轮数上限，超限移交人工
   pr_self_heal: true          # gitbot PR 的 CI 失败自动进修复循环
+
+digest:
+  enabled: true               # 周期成本/吞吐报表 issue
+  interval_hours: 168         # 一周一份
 
 quality:
   test_command: ""            # 提交前硬门禁：如 "pytest -q" / "npm test"

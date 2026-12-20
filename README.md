@@ -78,6 +78,11 @@ Most “AI coding” tools stop at generating a diff. Real software engineering 
 - **Independent testing** — a separate test agent verifies the PR, writes a test report, and returns PASS/FAIL.
 - **Red-team security pass** — automated vulnerability and logic-flaw hunting; findings auto-file `gitbot:bug` issues.
 - **Self-healing bugs** — test failures and red-team hits re-enter the fix → test loop (bounded by `max_fix_cycles`).
+- **Auto-triage on open** — new unlabeled issues get classified; high-confidence bugs/features are labeled and taken over, the rest ask a human.
+- **Diff-level merge gate** — the final diff is re-reviewed before merge (fail-closed), so approved designs cannot drift in implementation.
+- **Post-merge safety net** — a gitbot merge that turns main red is reverted automatically and re-filed as a bug.
+- **Dependency-aware subtasks** — splits declare `depends_on`; blocked subtasks wait for their prerequisites, independent ones run first.
+- **Periodic digest** — a scheduled issue reports cost, throughput and iteration counts (`digest.interval_hours`).
 - **Idea factory when idle** — multi-persona brainstorm team files product ideas as issues.
 - **Human control plane** — `/gitbot approve | revise | stop` in issue comments; remove labels to pause; `needs-human` label when the pipeline stalls.
 - **Pluggable executors** — `mode: codex | builtin | cli` with isolated `CODEX_HOME` so your local Codex config is never touched.
@@ -249,17 +254,26 @@ review:
   require_all_approvals: true # true = unanimous; false = 2-of-3 is enough
   skip_for_bugs: true         # bug issues skip multi-round review
   auto_resolve_stalemate: true  # stalemate auto-proceeds, dissent archived
+  diff_review: true           # pre-merge review of the actual diff (fail-closed)
 
 policy:
   autonomy: full              # full=fully autonomous (default) | plan-gate | manual
+  auto_triage: true           # classify unlabeled new issues; high-confidence auto-label
+  triage_batch: 3             # max triaged per sweep
   fast_track_subtasks: true   # subtasks inherit parent design and skip to implement
   auto_file_bugs: true        # file bug issue on test FAIL (closed when fixed)
   redteam_auto_file: true     # file bug issue on red-team finding (once)
   auto_create_pr: true
   auto_merge: true            # merge PR after the full evaluation chain passes
   ci_wait_seconds: 600        # merge gate waits for CI to reach a terminal state
+  auto_revert_on_red_main: true  # revert the gitbot merge that broke main + file a bug
+  revert_lookback: 8          # how far back to look for the offending merge
   max_fix_cycles: 25          # then escalate to needs-human
   pr_self_heal: true          # failing CI on a gitbot PR auto-triggers the fix loop
+
+digest:
+  enabled: true               # periodic cost/throughput report issue
+  interval_hours: 168         # one report per week
 
 quality:
   test_command: ""            # hard gate before commit: e.g. "pytest -q" / "npm test"
