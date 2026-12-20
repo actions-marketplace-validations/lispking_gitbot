@@ -1,0 +1,82 @@
+# GitBot 配置（非敏感部分）。
+# 敏感项（base_url / api_key / model）通过仓库 Secrets 注入环境变量，不要写进本文件。
+# 复制为 config.yml 后按需修改；config.yml 会被 gitbot 读取。
+
+workflow:
+  # 每次定时触发推进几步状态机（每步 = 一个阶段的一次执行）
+  steps_per_run: 1
+  # 空闲（无 issue）时，每隔多少次运行做一次脑洞讨论
+  brainstorm_every_n_runs: 4
+  # 内置 agent 循环（兜底模式）的单次会话时间上限（秒）；
+  # codex 模式由 codex_timeout_seconds 控制，整次运行由 workflow 的 timeout-minutes 兜底
+  max_run_seconds: 1500
+
+context:
+  # 上下文装箱预算（估算 token，约 2 字符/token）。需求/评审/修复上下文按优先级装入，超出部分丢弃并标注
+  token_budget: 3000
+
+budget:
+  # 每个 issue 的 LLM 消耗上限，超限自动 park 交人工（0 = 不启用）
+  max_tokens_per_issue: 400000
+  # 金额熔断（USD 估算，0 = 不启用）；单价用于把 token 折算成金额
+  max_usd_per_issue: 5.0
+  usd_per_1m_tokens: 2.0
+
+review:
+  # 技术审核组最多讨论几轮
+  max_rounds: 5
+  # 全部审核人通过才算通过；否则需要人工介入
+  require_all_approvals: true
+  # bug 类 issue（gitbot:bug 标签）跳过多轮审核，直接实施
+  skip_for_bugs: true
+
+policy:
+  # 自治级别（业界通行的「计划门」设计）：
+  #   full       - 全自动，审核通过即实施
+  #   plan-gate  - 设计+评审完成后等 /gitbot approve 才实施；bug 除外（小修全自动）【默认】
+  #   manual     - 所有 issue（含 bug）都在计划门等人工批准
+  autonomy: plan-gate
+  # 测试不通过时自动开 bug issue（修复通过后自动关闭）
+  auto_file_bugs: true
+  # 红蓝对抗发现问题时自动开 bug issue（只开一次，修复通过后自动关闭）
+  redteam_auto_file: true
+  # 实施完成后是否自动创建 PR（false 则只推分支）
+  auto_create_pr: true
+  # PR 是否自动合并（谨慎开启）
+  auto_merge: false
+  # 每个 issue 的自动修复轮数上限（含红蓝对抗回流的修复），超限移交人工
+  max_fix_cycles: 3
+  # PR 阻塞自愈：空闲时检查 gitbot PR 的 CI 状态，失败自动进修复循环（Agent Merge 模式）
+  pr_self_heal: true
+
+implementation:
+  # dev/test bot 的执行方式:
+  #   codex   - Codex CLI 无头执行（推荐，OpenAI 原生协议，第三方网关/小米等兼容端点直连）
+  #   builtin - 内置 agent 循环（codex 未安装时自动回退）
+  #   cli     - 外部 agent 命令（cli_command）
+  mode: codex
+  # codex 沙箱：GitHub Actions 隔离环境用 danger-full-access；本机手动跑建议 workspace-write
+  codex_sandbox: danger-full-access
+  # codex 线协议：chat=OpenAI 兼容 Chat Completions（多数第三方网关）；responses=Responses API
+  codex_wire_api: chat
+  # codex exec 单次超时（秒）
+  codex_timeout_seconds: 1500
+  # 追加给 codex exec 的额外参数（如 --skip-git-repo-check）
+  codex_extra_flags: ""
+  # mode=cli 时的命令模板，占位符 {task} 会被替换为任务说明文件路径
+  cli_command: ""
+  # 内置 agent（兜底）单次会话最大轮数
+  max_agent_turns: 40
+  # 内置 agent 单条命令超时（秒）
+  turn_timeout: 120
+
+labels:
+  # 由 gitbot 管理的 issue 标签
+  target: "gitbot:target"          # 待处理的产品需求
+  idea: "gitbot:idea"              # 脑洞组产出的产品点子
+  bug: "gitbot:bug"                # 测试/红蓝对抗发现的缺陷
+  subtask: "gitbot:subtask"        # 大任务拆分出的子任务
+  parent: "gitbot:parent"          # 已拆分、由子任务跟踪的父任务
+  in_progress: "gitbot:working"    # 正在处理
+  done: "gitbot:done"
+  needs_human: "gitbot:needs-human"  # 自动流程卡住，待人工；移除此标签可恢复
