@@ -149,7 +149,8 @@ def test_action_snapshot_push_uses_declared_branch():
     d = yaml.safe_load((Path(__file__).resolve().parents[1] / "action.yml").read_text())
     step = next(s for s in d["runs"]["steps"] if "Snapshot" in s.get("name", ""))
     run = step["run"]
-    assert 'git push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH"' in run
+    assert 'push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH"' in run
+    assert "core.hooksPath" in run, "快照提交/推送必须禁 hooks（防 agent 植入 hook 借快照窃 token）"
     assert "$BRANCH" not in run.replace("$GITBOT_BASE_BRANCH", ""), "存在未定义的 $BRANCH 引用"
 
 
@@ -294,3 +295,145 @@ def test_redact_secrets_covers_pem_and_credential_urls():
     assert "PRIVATE KEY" not in redact_secrets(pem)
     url = "connect postgres://user:s3cretpass@db.host/app"
     assert "s3cretpass" not in redact_secrets(url)
+
+
+def test_run_command_blocks_dangerous_patterns():
+    import time
+
+    from gitbot.orchestrator import agent_loop
+    from gitbot.orchestrator.config import load_settings
+
+    runner = agent_loop.AgentRunner.__new__(agent_loop.AgentRunner)
+    runner.settings = load_settings()
+    runner.started = time.time()
+    runner.max_seconds = 10**9
+    out = runner.run_command("rm -rf / --no-preserve-root")
+    assert "拒绝" in out
+    out2 = runner.run_command("echo ok")
+    assert "exit=0" in out2
+
+
+def test_run_command_timeout_branch(monkeypatch):
+    import subprocess as sp
+    import time
+
+    from gitbot.orchestrator import agent_loop
+    from gitbot.orchestrator.config import load_settings
+
+    def boom(*a, **k):
+        raise sp.TimeoutExpired(cmd="x", timeout=1)
+
+    monkeypatch.setattr(agent_loop, "_run_guarded", boom)
+    runner = agent_loop.AgentRunner.__new__(agent_loop.AgentRunner)
+    runner.settings = load_settings()
+    runner.settings.raw.setdefault("implementation", {})["turn_timeout"] = 5
+    runner.started = time.time()
+    runner.max_seconds = 10**9
+    assert "超时" in runner.run_command("sleep 999")
+
+
+def test_run_agent_phase_codex_fallbacks(monkeypatch, settings, fake_llm):
+    """codex 缺失回退内置循环；codex 超时给明确提示（默认执行器的两条关键路径）。"""
+    import subprocess as sp
+
+    from gitbot.orchestrator import bots
+
+    def missing(*a, **k):
+        raise FileNotFoundError("codex")
+
+    monkeypatch.setattr(bots, "run_codex_agent", missing)
+    monkeypatch.setattr(bots, "run_builtin_agent", lambda *a, **k: "内置完成")
+    out = bots._run_agent_phase(settings, fake_llm, "developer", "任务")
+    assert "内置 agent 循环" in out and "内置完成" in out
+
+    def times_out(*a, **k):
+        raise sp.TimeoutExpired(cmd="codex", timeout=1)
+
+    monkeypatch.setattr(bots, "run_codex_agent", times_out)
+    out2 = bots._run_agent_phase(settings, fake_llm, "developer", "任务")
+    assert "超时" in out2
+
+
+def test_triage_parse_failure_degrades_to_low(fake_llm):
+    from gitbot.orchestrator import bots
+
+    fake_llm.chat_json = lambda *a, **k: (_ for _ in ()).throw(ValueError("非 JSON"))
+    v = bots.triage_bot(fake_llm, {"number": 1, "title": "x", "body": "y"})
+    assert v["kind"] == "unclear" and v["confidence"] == "low"
+
+
+def test_digest_bad_timestamp_restarts_window(machine_factory, fake_gh, settings):
+    from gitbot.orchestrator.state import BotState
+
+    m = machine_factory()
+    st = BotState()
+    st.last_digest_at = "not-a-date"
+    assert m._maybe_post_digest(st) is False
+    assert st.last_digest_at != "not-a-date", "坏时间戳应重置起算"
+
+
+def test_run_guarded_delivers_stdin_input():
+    """stdin 管道必须建起来：codex 任务经 input 传入，丢了就等于任务没发出去（回归）。"""
+    from gitbot.orchestrator import agent_loop
+
+    proc = agent_loop._run_guarded("cat", timeout=10, shell=True, text=True, input_text="任务内容")
+    assert proc.returncode == 0 and "任务内容" in proc.stdout
+
+
+def test_run_guarded_kills_orphaned_grandchild():
+    """组长（shell）先退出、孙进程持管道存活时，超时仍须杀掉整个组。"""
+    import subprocess as sp
+    import time
+
+    from gitbot.orchestrator import agent_loop
+
+    marker = Path("/tmp/gitbot-orphan-ran")
+    marker.unlink(missing_ok=True)
+    try:
+        # 前台立即退出，后台任务持有 stdout 管道 → communicate 值组长死后仍等满超时
+        agent_loop._run_guarded(
+            f"(sleep 1; echo leaked > '{marker}') & exit 0",
+            timeout=0.5,
+            shell=True,
+        )
+    except sp.TimeoutExpired:
+        pass
+    time.sleep(1.5)
+    assert not marker.exists(), "组长已死的孤儿子进程也必须被组杀"
+
+
+def test_safe_path_blocks_git_case_variants():
+    from gitbot.orchestrator import agent_loop
+
+    for bad in (".GIT/hooks/pre-push", "src/.Git/config"):
+        try:
+            agent_loop._safe_path(bad)
+            raise AssertionError(f"未拦截: {bad}")
+        except ValueError:
+            pass
+
+
+def test_redaction_covers_pgp_and_unpaired_pem():
+    from gitbot.orchestrator.safety import redact_secrets
+
+    pgp = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: x\n\nabc\n-----END PGP PRIVATE KEY BLOCK-----"
+    assert "PRIVATE KEY BLOCK" not in redact_secrets(pgp)
+    truncated = "diff --git a/f b/f\n-----BEGIN PRIVATE KEY-----\nabc123\n+code line"
+    assert "abc123" not in redact_secrets(truncated)
+    bare = "conn alice:hunter2secret@db.internal.example"
+    assert "hunter2secret" not in redact_secrets(bare)
+
+
+def test_workflow_wakes_only_on_failed_main_ci():
+    """workflow_run 主干臂必须带 conclusion=failure：状态提交上主干不得自我唤醒死循环。"""
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    for wf_path in (".github/workflows/gitbot.yml", "examples/consumer-gitbot.yml"):
+        wf = yaml.safe_load((root / wf_path).read_text())
+        on = wf.get("on", wf.get(True))
+        assert "workflow_run" in on, wf_path
+        cond = wf["jobs"]["orchestrate" if "orchestrate" in wf["jobs"] else "gitbot"]["if"]
+        assert "conclusion == 'failure'" in cond, f"{wf_path} 主干臂缺 conclusion 门槛"
+        # check_suite 载荷没有 head_repository 字段，写了就是恒假条件
+        assert "check_suite.head_repository" not in cond, wf_path

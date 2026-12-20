@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -15,8 +16,10 @@ from .safety import ROLE_AUTHORS, clean_commit_message, redact_secrets
 API = "https://api.github.com"
 RETRY_STATUS = {429, 500, 502, 503, 504}
 
-# 编排器所有 git 操作禁用 hooks：agent 在工作区植入 .git/hooks 也劫持不到 commit/push
-_NO_HOOKS_DIR = tempfile.mkdtemp(prefix="gitbot-nohooks-")
+# 编排器所有 git 操作禁用 hooks：agent 在工作区植入 .git/hooks 也劫持不到 commit/push。
+# 目录每次现建（0700）：agent 无从预植 hooks 进去
+def _no_hooks_dir() -> str:
+    return tempfile.mkdtemp(prefix="gitbot-nohooks-")
 
 
 class GithubAPIError(RuntimeError):
@@ -120,11 +123,11 @@ class Github:
             json={"title": redact_secrets(title), "body": redact_secrets(body), "head": head, "base": base},
         )
 
-    def find_pr(self, head: str, base: str) -> dict[str, Any] | None:
+    def find_pr(self, head: str, base: str, state: str = "open") -> dict[str, Any] | None:
         prs = self._req(
             "GET",
             f"/repos/{self.repo}/pulls",
-            params={"state": "open", "head": head, "base": base},
+            params={"state": state, "head": head, "base": base},
         )
         return prs[0] if prs else None
 
@@ -181,6 +184,7 @@ class Github:
 
     def revert_commit(self, sha: str) -> bool:
         """在基线分支回滚指定提交并推送；冲突/推送失败都还原现场并返回 False。"""
+        self._fresh_askpass()  # push 前现做凭据：不给 agent 留篡改窗口
         proc = self._git("revert", "--no-edit", sha, check=False)
         if proc.returncode != 0:
             self._git("revert", "--abort", check=False)
@@ -260,7 +264,7 @@ class Github:
 
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(
-            ["git", "-c", f"core.hooksPath={_NO_HOOKS_DIR}", *args],
+            ["git", "-c", f"core.hooksPath={_no_hooks_dir()}", *args],
             cwd=os.environ.get("GITHUB_WORKSPACE", "."),
             capture_output=True,
             text=True, check=False)
@@ -269,6 +273,29 @@ class Github:
                 f"git {args[0]} 失败（exit {proc.returncode}）: {proc.stderr.strip()[-1000:]}"
             )
         return proc
+
+    def _fresh_askpass(self) -> None:
+        """push 前现做 askpass（0700）：不给 agent 留篡改窗口；脚本只对本平台 host 吐 token。"""
+        server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").rstrip("/")
+        host = re.sub(r"[^A-Za-z0-9.:\-]", "", server.split("//", 1)[-1])
+        askdir = tempfile.mkdtemp(prefix="gitbot-cred-")
+        ask = Path(askdir) / "askpass.sh"
+        ask.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            "  *[Uu]sername*) echo \"x-access-token\" ;;\n"
+            "  *[Pp]assword*)\n"
+            f"    case \"$1\" in\n"
+            f"      *{host}*) echo \"${{GITBOT_GIT_TOKEN}}\" ;;\n"
+            "      *) exit 1 ;;\n"
+            "    esac ;;\n"
+            "esac\n",
+            encoding="utf-8",
+        )
+        ask.chmod(0o700)
+        os.environ["GITBOT_GIT_TOKEN"] = self.token
+        os.environ["GIT_ASKPASS"] = str(ask)
+        os.environ["GIT_TERMINAL_PROMPT"] = "0"
 
     def configure_git(self) -> None:
         """配置 git 身份与推送凭据。
@@ -279,24 +306,13 @@ class Github:
         self._git("config", "user.name", "gitbot[bot]")
         self._git("config", "user.email", "gitbot@users.noreply.github.com")
         self._git("config", "--unset-all", "http.https://github.com/.extraheader", check=False)
-        # 钉死推送目标：agent 跑命令篡改 remote 后，askpass 也不得把 token 送去别的主机
+        # 钉死推送目标（config 直写：无 origin 也不崩）；pushurl/insteadOf 是已知绕过面，一并清掉。
+        # askpass 的 host 白名单是第二道防线：即使改写成功，token 也不出本平台
         server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").rstrip("/")
-        self._git("remote", "set-url", "origin", f"{server}/{self.repo}.git")
-        askdir = tempfile.mkdtemp(prefix="gitbot-cred-")
-        ask = Path(askdir) / "askpass.sh"
-        # 脚本只引用环境变量，不落字面 token；工具侧环境经 _scrub_env 拿不到该变量
-        ask.write_text(
-            "#!/bin/sh\n"
-            'case "$1" in\n'
-            "  *[Uu]sername*) echo \"x-access-token\" ;;\n"
-            '  *[Pp]assword*) echo "${GITBOT_GIT_TOKEN}" ;;\n'
-            "esac\n",
-            encoding="utf-8",
-        )
-        ask.chmod(0o700)
-        os.environ["GITBOT_GIT_TOKEN"] = self.token
-        os.environ["GIT_ASKPASS"] = str(ask)
-        os.environ["GIT_TERMINAL_PROMPT"] = "0"
+        self._git("config", "remote.origin.url", f"{server}/{self.repo}.git")
+        self._git("config", "--unset-all", "remote.origin.pushurl", check=False)
+        self._git("config", "--local", "--unset-regexp", r"^url\..*\.insteadof$", check=False)
+        self._fresh_askpass()
 
     def commit_and_push(
         self,
@@ -310,6 +326,7 @@ class Github:
         role 指定时提交以对应 bot 角色署名（author 署名 + Bot-Role 标记）；
         伪造署名/虚荣签名由 clean_commit_message 清除。
         """
+        self._fresh_askpass()  # push 前现做凭据：不给 agent 留篡改窗口
         if paths:
             base = os.environ.get("GITHUB_WORKSPACE", ".")
             self._git("reset", check=False)  # 清掉 agent 暂存的 WIP，只提交限定路径

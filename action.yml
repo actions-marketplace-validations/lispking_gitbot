@@ -78,6 +78,7 @@ runs:
         GITBOT_BASE_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}  # schedule 无 payload，回退 ref_name
       run: |
         cd "$GITHUB_WORKSPACE"
+        NOHOOKS=$(mktemp -d)   # 禁 hooks：agent 植入的 .git/hooks 不得在快照提交/推送时执行
         git config user.name "gitbot[bot]"
         git config user.email "gitbot@users.noreply.github.com"
         printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*) echo "${GITBOT_GIT_TOKEN}" ;;\nesac\n' > "$RUNNER_TEMP/askpass.sh"
@@ -99,9 +100,9 @@ runs:
         git config user.email "gitbot@users.noreply.github.com"
         git add -A -- . ':!.gitbot-deps' 2>/dev/null || true
         if ! git diff --cached --quiet; then
-          git commit -m "chore: gitbot run snapshot [gitbot]"
-          git push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH" || {
-            git fetch origin "$GITBOT_BASE_BRANCH" && git rebase "origin/$GITBOT_BASE_BRANCH" &&
-            git push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH";
+          git -c core.hooksPath="$NOHOOKS" commit -m "chore: gitbot run snapshot [gitbot]"
+          git -c core.hooksPath="$NOHOOKS" push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH" || {
+            git fetch origin "$GITBOT_BASE_BRANCH" && git -c core.hooksPath="$NOHOOKS" rebase "origin/$GITBOT_BASE_BRANCH" &&
+            git -c core.hooksPath="$NOHOOKS" push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH";
           }
         fi

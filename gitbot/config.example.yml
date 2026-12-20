@@ -63,6 +63,8 @@ policy:
   auto_file_bugs: true
   # 红蓝对抗发现问题时自动开 bug issue（只开一次，修复通过后自动关闭）
   redteam_auto_file: true
+  # 单次红队自动开单上限（超出的发现进报告与 fix_context，不开单防 issue 风暴）
+  redteam_file_cap: 10
   # 实施完成后是否自动创建 PR（false 则只推分支）
   auto_create_pr: true
   # 评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后自动合并 PR；false 则留人工合并

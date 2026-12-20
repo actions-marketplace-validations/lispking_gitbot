@@ -280,3 +280,28 @@ def test_configure_git_pins_remote_and_disables_hooks(tmp_path):
     (work / "x.txt").write_text("x")
     assert gh.commit_and_push("feat: x", branch="gitbot/issue-9") is True
     assert not Path("/tmp/gitbot-hook-ran").exists(), "植入的 hook 不得执行"
+
+
+def test_list_issues_and_comments_paginate(tmp_path):
+    """list_issues/get_comments 翻页拉全：>100 条时不得丢 issue/指令。"""
+    _, gh = _mk_repo_with_origin(tmp_path)
+    calls = []
+
+    def fake_req(method, path, **kw):
+        params = kw.get("params") or {}
+        calls.append((path, params.get("page")))
+        if "/comments" in path:
+            page = params.get("page", 1)
+            if page <= 2:
+                return [{"id": page * 1000 + i, "body": f"p{page}"} for i in range(100)]
+            return []
+        page = params.get("page", 1)
+        if page == 1:
+            return [{"number": i, "body": "b"} for i in range(100)]
+        return [{"number": 100 + i, "body": "b"} for i in range(30)]
+
+    gh._req = fake_req
+    issues = gh.list_issues()
+    assert len(issues) == 130, f"应拉全两页，实际 {len(issues)}"
+    comments = gh.get_comments(1)
+    assert len(comments) == 200, f"评论应拉到空页为止，实际 {len(comments)}"

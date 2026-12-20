@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from . import bots
-from .agent_loop import _scrub_env, drain_external_usage
+from .agent_loop import _run_guarded, _scrub_env, drain_external_usage
 from .config import WORKSPACE, Settings
 from .github_ops import Github, GithubAPIError
 from .llm import LLM
@@ -82,10 +82,13 @@ class Machine:
                 # 复位不消耗步数，使一次运行可连续处理多个 issue
                 self.finish(state)
                 continue
-            progressed = self._step(state)
+            try:
+                progressed = self._step(state)
+            finally:
+                # 抛错也入账落盘：已烧的 tokens 不得随崩溃绕过预算熔断
+                self._account(state)
+                save_state(state)
             done += 1
-            self._account(state)
-            save_state(state)  # 每步落盘：硬超时最多回退一步
             if not progressed:
                 break  # 停顿（等人/空转）：链式续跑到此为止，不空烧步数
 
@@ -887,7 +890,8 @@ class Machine:
                 # 先认领批次再逐单开：循环中途崩溃/重放不得整批重复开单
                 state.artifacts["redteam_filed"] = True
                 save_state(state)
-                for f in findings:
+                cap = int(self.settings.get("policy.redteam_file_cap", 10) or 10)
+                for f in findings[:cap]:
                     try:
                         num = self.gh.create_issue(
                             title=f"🔴 [{f.get('severity', 'medium')}] {f.get('title', '红蓝对抗发现')}",
@@ -901,6 +905,12 @@ class Machine:
                         continue
                     state.artifacts.setdefault("linked_bug_issues", []).append(num)
                     save_state(state)  # 每单即时落盘，记录已开清单
+                if len(findings) > cap:
+                    self.gh.comment(
+                        issue["number"],
+                        f"ℹ️ 红队共 {len(findings)} 条发现，自动开单上限 {cap} 条；"
+                        f"其余见 07-redteam-report.md，修复循环按 fix_context 全量处理。",
+                    )
             state.phase = Phase.FIX
             state.note(Phase.REDTEAM, f"红蓝发现 {len(findings)} 个问题，转修复")
             return True
@@ -972,14 +982,14 @@ class Machine:
         passed = True
         for name, cmd in gates:
             try:
-                proc = subprocess.run(
+                proc = _run_guarded(
                     cmd,
+                    timeout=timeout,
                     shell=True,
                     cwd=str(WORKSPACE),
-                    capture_output=True,
                     text=True,
-                    timeout=timeout,
-                    env=_scrub_env(), check=False)
+                    env=_scrub_env(),
+                )
                 ok = proc.returncode == 0
                 tail = ((proc.stdout or "") + "\n" + (proc.stderr or ""))[-1500:]
                 report.append(f"### {name}：`{cmd}` → {'✅ 通过' if ok else '❌ 失败'}\n```\n{tail}\n```")
@@ -1013,6 +1023,11 @@ class Machine:
         branch = f"gitbot/issue-{issue['number']}"
         pr = self.gh.find_pr(f"{self.gh.repo.split('/')[0]}:{branch}", self.gh.branch)
         if not pr:
+            # 区分「已合并/只推分支」与「人工关掉 PR 未合并」：后者不得宣告全流程完成
+            closed = self.gh.find_pr(f"{self.gh.repo.split('/')[0]}:{branch}", self.gh.branch, state="all")
+            if closed and closed.get("state") == "closed" and not closed.get("merged_at"):
+                self._park(state, issue, "PR 被人工关闭且未合并，不能宣告完成")
+                return False
             self.gh.comment(issue["number"], "ℹ️ 未找到可合并的 PR（可能已合并或仅推了分支）。")
             return True
         # diff 级代码评审：设计已过不等于实现没走样；有问题/解析失败都不进合并。

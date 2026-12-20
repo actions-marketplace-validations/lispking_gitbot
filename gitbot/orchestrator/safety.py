@@ -18,10 +18,14 @@ _SECRET_PATTERNS = [
     re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),  # JWT
     re.compile(r"(?i)\b(api[_-]?key|secret|token|password)\b\s*[:=]\s*['\"]?[^\s'\"]{8,}"),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{16,}"),
-    # PEM 私钥块（含证书请求/加密私钥头）
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
-    # 内嵌凭据的连接串：scheme://user:pass@host（postgres://、https:// 等）
+    # PEM/PGP 私钥块（成对头；缺 END 的截断块按到文末擦除，宁可误伤不可漏）
+    re.compile(
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?"
+        r"(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)"
+    ),
+    # 内嵌凭据的连接串：scheme://user:pass@host 或裸 user:pass@host（postgres://、https:// 等）
     re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s/:@]+:[^\s/@]+@"),
+    re.compile(r"(?i)\b[a-z0-9._\-]{2,}:[^\s/@]{6,}@[a-z0-9.\-]+\.[a-z]{2,}"),
 ]
 
 UNTRUSTED_HEADER = (

@@ -46,8 +46,8 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issues' && (github.event.action == 'opened' || contains(join(github.event.issue.labels.*.name, ','), 'gitbot'))) ||
       (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot')) ||
-      (github.event_name == 'check_suite' && github.event.check_suite.head_repository.full_name == github.repository && (startsWith(github.event.check_suite.head_branch, 'gitbot/') || (github.event.check_suite.conclusion == 'failure' && github.event.check_suite.head_branch == github.event.repository.default_branch))) ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && (startsWith(github.event.workflow_run.head_branch, 'gitbot/') || github.event.workflow_run.head_branch == github.event.repository.default_branch))
+      (github.event_name == 'check_suite' && (startsWith(github.event.check_suite.head_branch, 'gitbot/') || (github.event.check_suite.conclusion == 'failure' && github.event.check_suite.head_branch == github.event.repository.default_branch))) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && (startsWith(github.event.workflow_run.head_branch, 'gitbot/') || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_branch == github.event.repository.default_branch)))
     env:
       GITBOT_BASE_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}  # schedule 无 payload，回退 ref_name（即默认分支）
       GITBOT_STEPS: ${{ github.event.inputs.steps }}
@@ -107,6 +107,7 @@ jobs:
         env:
           GITBOT_GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          NOHOOKS=$(mktemp -d)   # 禁 hooks：agent 植入的 .git/hooks 不得在快照提交/推送时执行
           git config user.name "gitbot[bot]"
           git config user.email "gitbot@users.noreply.github.com"
           printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*) echo "${GITBOT_GIT_TOKEN}" ;;\nesac\n' > "$RUNNER_TEMP/askpass.sh"
@@ -128,9 +129,9 @@ jobs:
           git config user.email "gitbot@users.noreply.github.com"
           git add -A -- . ':!.gitbot-deps' 2>/dev/null || true
           if ! git diff --cached --quiet; then
-            git commit -m "chore: gitbot run snapshot [gitbot]"
-            git push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH" || {
-              git fetch origin "$GITBOT_BASE_BRANCH" && git rebase "origin/$GITBOT_BASE_BRANCH" &&
-              git push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH";
+            git -c core.hooksPath="$NOHOOKS" commit -m "chore: gitbot run snapshot [gitbot]"
+            git -c core.hooksPath="$NOHOOKS" push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH" || {
+              git fetch origin "$GITBOT_BASE_BRANCH" && git -c core.hooksPath="$NOHOOKS" rebase "origin/$GITBOT_BASE_BRANCH" &&
+              git -c core.hooksPath="$NOHOOKS" push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH";
             }
           fi

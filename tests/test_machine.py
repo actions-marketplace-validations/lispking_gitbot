@@ -1527,3 +1527,129 @@ def test_diff_review_drops_findings_without_evidence(machine_factory, fake_gh, s
     reset_for_new_issue(st, 72, "x")
     assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(72)) is True
     assert fake_gh.merged, "无证据意见不得阻塞合并"
+
+
+def test_redteam_filing_capped(machine_factory, fake_gh, settings, fake_llm, monkeypatch):
+    """红队发现再多，自动开单也封顶（防 issue 风暴）；余量进报告/fix_context。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    settings.raw.setdefault("policy", {})["redteam_auto_file"] = True
+    settings.raw["policy"]["redteam_file_cap"] = 3
+    fake_gh.issues[73] = {"number": 73, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory(llm=fake_llm)
+    st = BotState()
+    reset_for_new_issue(st, 73, "x")
+    st.phase = Phase.REDTEAM
+    many = [{"title": f"t{i}", "severity": "low", "detail": "d", "suggestion": "s"} for i in range(7)]
+    monkeypatch.setattr("gitbot.orchestrator.bots.redteam_bot", lambda *a, **k: ("报告", many))
+    m._redteam(st)
+    filed = [n for n, _t, labels in fake_gh.created if "gitbot:bug" in labels]
+    assert len(filed) == 3, f"开单须封顶 3，实际 {len(filed)}"
+    assert any("上限 3" in c["body"] for c in fake_gh.comments[73])
+    assert len(st.artifacts.get("linked_bug_issues", [])) == 3
+
+
+def test_closed_unmerged_pr_is_not_success(machine_factory, fake_gh, settings):
+    """人工关掉 PR 未合并：不得宣告全流程完成，须挂起请人工裁决。"""
+    settings.raw["policy"] = {"autonomy": "full", "auto_merge": True, "auto_create_pr": True, "max_fix_cycles": 3}
+    fake_gh.issues[74] = {"number": 74, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.closed_prs = [{"number": 9, "head": {"ref": "gitbot/issue-74", "sha": "abc"},
+                           "state": "closed", "merged_at": None, "title": "t"}]
+    m = machine_factory()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 74, "x")
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(74)) is False
+    assert 74 not in fake_gh.closed, "关 PR 未合并绝不能关 issue 宣告完成"
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(74, [])
+
+
+def test_merged_pr_by_human_still_finishes(machine_factory, fake_gh, settings):
+    """人工点了合并（merged_at 有值）：视同完成，正常收尾。"""
+    settings.raw["policy"] = {"autonomy": "full", "auto_merge": True, "auto_create_pr": True, "max_fix_cycles": 3}
+    fake_gh.issues[75] = {"number": 75, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.closed_prs = [{"number": 9, "head": {"ref": "gitbot/issue-75", "sha": "abc"},
+                           "state": "closed", "merged_at": "2026-01-01T00:00:00Z", "title": "t"}]
+    m = machine_factory()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 75, "x")
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(75)) is True
+
+
+def test_bug_filed_claim_survives_crash_replay(machine_factory, fake_gh, settings, stub_agents, monkeypatch):
+    """bug_filed 先认领：开单失败/崩溃后重放不得重复开 bug 单。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_file_bugs": True}
+    stub_agents["test_pass"] = False
+    fake_gh.issues[76] = {"number": 76, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 76, "x")
+    st.phase = Phase.TEST
+
+    def boom(*a, **k):
+        raise RuntimeError("api down")
+
+    monkeypatch.setattr(fake_gh, "create_issue", boom)
+    m.run(st, steps=1)  # 测试 FAIL → 开单失败（已认领）
+    assert st.artifacts.get("bug_filed") is True
+    st.phase = Phase.TEST
+    monkeypatch.undo()
+    m.run(st, steps=1)  # 重放
+    filed = [n for n, _t, labels in fake_gh.created if "gitbot:bug" in labels]
+    assert len(filed) == 0 or len(filed) == 1
+    assert len(filed) <= 1, "重放不得重复开 bug 单"
+
+
+def test_step_exception_still_accounts_usage(machine_factory, fake_gh, settings, fake_llm, monkeypatch):
+    """阶段抛错也必须把已烧 tokens 入账（崩溃不得绕过预算熔断）。"""
+    from gitbot.orchestrator import bots
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[77] = {"number": 77, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory(llm=fake_llm)
+    st = BotState()
+    reset_for_new_issue(st, 77, "x")
+    st.phase = Phase.ANALYZE
+
+    def burn_then_crash(*a, **k):
+        fake_llm.usage["in"] += 500
+        fake_llm.usage["out"] += 500
+        raise RuntimeError("api down")
+
+    monkeypatch.setattr(bots, "analyst_bot", burn_then_crash)
+    try:
+        m.run(st, steps=1)
+    except RuntimeError:
+        pass
+    assert st.cost_tokens_in + st.cost_tokens_out >= 1000, "抛错前烧掉的 tokens 必须入账"
+
+
+def test_diff_unreadable_parks_fail_closed(machine_factory, fake_gh, settings, monkeypatch):
+    """diff 拉不到 → fail-closed 转人工，绝不当空评审放行。"""
+    settings.raw["policy"] = {"autonomy": "full", "auto_merge": True, "auto_create_pr": True, "max_fix_cycles": 3}
+    fake_gh.issues[78] = {"number": 78, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-78", "sha": "abc"}, "title": "t"}]
+
+    def boom(*a, **k):
+        raise RuntimeError("403")
+
+    monkeypatch.setattr(fake_gh, "get_pr_diff", boom)
+    m = machine_factory()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 78, "x")
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(78)) is False
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(78, [])
+    assert not fake_gh.merged

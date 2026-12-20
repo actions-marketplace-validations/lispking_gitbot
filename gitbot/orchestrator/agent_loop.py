@@ -124,16 +124,18 @@ def _safe_path(rel: str) -> Path:
     if not p.is_relative_to(WORKSPACE):
         raise ValueError(f"路径越界: {rel}")
     # .git 内部（hooks/config 等）绝不给 agent 读写：否则可植入 hook 等编排器 push 时窃取 token
-    if ".git" in p.relative_to(WORKSPACE).parts:
+    # （大小写不敏感文件系统下 .GIT 也是 .git）
+    if any(part.lower() == ".git" for part in p.relative_to(WORKSPACE).parts):
         raise ValueError(f"禁止访问 .git 内部: {rel}")
     return p
 
 
 def _run_guarded(cmd: Any, *, timeout: int, input_text: str | None = None, **popen_kw: Any) -> Any:
-    """独立进程组执行：超时时连进程组一起杀，防 `cmd &` 孙进程存活到后续 commit/push。"""
+    """独立进程组执行：超时杀整个组，防 `cmd &` 孙进程存活到后续 commit/push。"""
     proc = subprocess.Popen(
         cmd,
         start_new_session=True,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         **popen_kw,
@@ -142,10 +144,17 @@ def _run_guarded(cmd: Any, *, timeout: int, input_text: str | None = None, **pop
         out, err = proc.communicate(timeout=timeout, input=input_text)
     except subprocess.TimeoutExpired:
         try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            # 组长（shell）可能已退出：start_new_session 下 pgid==pid，组内仍有成员即可杀
+            os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError, OSError):
-            proc.kill()
-        proc.wait()
+            try:
+                proc.kill()
+            except (ProcessLookupError, OSError):
+                pass
+        try:
+            proc.communicate()  # 排空并关闭管道：否则 stdout/stderr fd 泄漏到 GC
+        except Exception:  # noqa: BLE001, S110
+            pass
         raise
     from types import SimpleNamespace
 
