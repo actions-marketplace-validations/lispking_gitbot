@@ -9,7 +9,7 @@ workflow:
   brainstorm_every_n_runs: 4
   # 内置 agent 循环（兜底模式）的单次会话时间上限（秒）；
   # codex 模式由 codex_timeout_seconds 控制，整次运行由 workflow 的 timeout-minutes 兜底
-  max_run_seconds: 1500
+  max_run_seconds: 5400
 
 context:
   # 上下文装箱预算（估算 token，约 2 字符/token）。需求/评审/修复上下文按优先级装入，超出部分丢弃并标注
@@ -17,14 +17,14 @@ context:
 
 budget:
   # 每个 issue 的 LLM 消耗上限，超限自动 park 交人工（0 = 不启用）
-  max_tokens_per_issue: 400000
+  max_tokens_per_issue: 2000000
   # 金额熔断（USD 估算，0 = 不启用）；单价用于把 token 折算成金额
-  max_usd_per_issue: 5.0
+  max_usd_per_issue: 25.0
   usd_per_1m_tokens: 2.0
 
 review:
-  # 技术审核组最多讨论几轮
-  max_rounds: 5
+  # 技术审核组最多讨论几轮（业界量级：长讨论换高质量结论；僵持上限由 auto_resolve 兜底）
+  max_rounds: 20
   # 全部审核人通过才算通过；否则需要人工介入
   require_all_approvals: true
   # bug 类 issue（gitbot:bug 标签）跳过多轮审核，直接实施
@@ -46,8 +46,8 @@ policy:
   auto_create_pr: true
   # 评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后自动合并 PR；false 则留人工合并
   auto_merge: true
-  # 每个 issue 的自动修复轮数上限（含红蓝对抗回流的修复），超限移交人工
-  max_fix_cycles: 3
+  # 每个 issue 的自动修复轮数上限（含红蓝对抗/合并冲突回流），业界量级给足迭代空间，超限才止损
+  max_fix_cycles: 25
   # PR 阻塞自愈：空闲时检查 gitbot PR 的 CI 状态，失败自动进修复循环（Agent Merge 模式）
   pr_self_heal: true
 
@@ -62,13 +62,13 @@ implementation:
   # codex 线协议：chat=OpenAI 兼容 Chat Completions（多数第三方网关）；responses=Responses API
   codex_wire_api: chat
   # codex exec 单次超时（秒）
-  codex_timeout_seconds: 1500
+  codex_timeout_seconds: 3600
   # 追加给 codex exec 的额外参数（如 --skip-git-repo-check）
   codex_extra_flags: ""
   # mode=cli 时的命令模板，占位符 {task} 会被替换为任务说明文件路径
   cli_command: ""
-  # 内置 agent（兜底）单次会话最大轮数
-  max_agent_turns: 40
+  # 内置 agent（兜底）单次会话最大轮数（业界 agent 迭代量级）
+  max_agent_turns: 150
   # 内置 agent 单条命令超时（秒）
   turn_timeout: 120
 

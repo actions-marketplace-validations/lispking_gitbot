@@ -156,7 +156,7 @@ class Machine:
         """PR 阻塞自愈（Agent Merge 模式）：CI 失败的 gitbot PR 自动进修复循环。"""
         if not bool(self.settings.get("policy.pr_self_heal", True)):
             return False
-        max_cycles = int(self.settings.get("policy.max_fix_cycles", 3))
+        max_cycles = int(self.settings.get("policy.max_fix_cycles", 25))
         try:
             prs = self.gh.list_open_prs()
         except Exception:  # noqa: BLE001
@@ -317,7 +317,7 @@ class Machine:
 
     def _review(self, state: BotState) -> None:
         issue = self.gh.get_issue(state.issue_number)
-        max_rounds = int(self.settings.get("review.max_rounds", 5))
+        max_rounds = int(self.settings.get("review.max_rounds", 20))
 
         # 已通过（计划门/人工模式等 /gitbot approve）或已僵持（auto_resolve 关闭时）：不再消耗 LLM
         if state.artifacts.get("review_status") in ("approved", "stuck"):
@@ -505,7 +505,7 @@ class Machine:
     def _fix(self, state: BotState) -> None:
         issue = self.gh.get_issue(state.issue_number)
         state.fix_attempts += 1
-        max_cycles = int(self.settings.get("policy.max_fix_cycles", 3))
+        max_cycles = int(self.settings.get("policy.max_fix_cycles", 25))
         if state.fix_attempts > max_cycles:
             self._park(state, issue, f"连续自动修复 {max_cycles} 轮仍未收敛")
             return

@@ -223,18 +223,18 @@ jobs:
 workflow:
   steps_per_run: 1            # 每次运行推进几步
   brainstorm_every_n_runs: 4  # 空闲多少次后开脑洞
-  max_run_seconds: 1500       # 内置循环软超时（秒）
+  max_run_seconds: 5400       # 内置循环软超时（秒）
 
 context:
   token_budget: 3000          # 上下文装箱预算（估算 token），替代硬截断
 
 budget:
-  max_tokens_per_issue: 400000 # issue 级预算熔断（0=不启用）
-  max_usd_per_issue: 5.0        # issue 级金额熔断（估算，0=不启用）
+  max_tokens_per_issue: 2000000 # issue 级预算熔断（0=不启用）
+  max_usd_per_issue: 25.0        # issue 级金额熔断（估算，0=不启用）
   usd_per_1m_tokens: 2.0        # 金额估算单价
 
 review:
-  max_rounds: 5               # 审核最多讨论几轮（问题单跨轮 resolve/reopen）
+  max_rounds: 20              # 审核最多讨论几轮（问题单跨轮 resolve/reopen）
   require_all_approvals: true # true=三人全票；false=两票可通过
   skip_for_bugs: true         # bug issue 跳过多轮审核，直接实施
 
@@ -244,7 +244,7 @@ policy:
   redteam_auto_file: true     # 红队发现自动开 bug issue（只开一次）
   auto_create_pr: true
   auto_merge: true            # 评估链全绿（测试+红蓝，CI 无失败）后自动合并
-  max_fix_cycles: 3           # 修复轮数上限，超限移交人工
+  max_fix_cycles: 25          # 修复轮数上限，超限移交人工
   pr_self_heal: true          # gitbot PR 的 CI 失败自动进修复循环
 
 quality:
@@ -257,10 +257,10 @@ implementation:
   mode: codex                 # codex | builtin | cli
   codex_sandbox: danger-full-access  # Actions 隔离环境；本机请用 workspace-write
   codex_wire_api: chat        # chat=Chat Completions；responses=Responses API
-  codex_timeout_seconds: 1500
+  codex_timeout_seconds: 3600
   codex_extra_flags: ""
   cli_command: ""             # mode=cli 时的命令模板，{task} 替换为任务文件路径
-  max_agent_turns: 40         # 内置循环兜底
+  max_agent_turns: 150         # 内置循环兜底
   turn_timeout: 120
 
 labels:

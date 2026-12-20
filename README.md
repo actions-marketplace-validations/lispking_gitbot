@@ -225,18 +225,18 @@ Non-sensitive settings live in `gitbot/config.yml` (copy from `gitbot/config.exa
 workflow:
   steps_per_run: 1            # state-machine steps per scheduled run
   brainstorm_every_n_runs: 4  # idle runs before brainstorming
-  max_run_seconds: 1500       # soft time budget for the built-in loop
+  max_run_seconds: 5400       # soft time budget for the built-in loop
 
 context:
   token_budget: 3000          # context boxing budget (est. tokens) for prompts
 
 budget:
-  max_tokens_per_issue: 400000 # circuit breaker per issue (0 = off)
-  max_usd_per_issue: 5.0        # estimated USD cap per issue (0 = off)
+  max_tokens_per_issue: 2000000 # circuit breaker per issue (0 = off)
+  max_usd_per_issue: 25.0        # estimated USD cap per issue (0 = off)
   usd_per_1m_tokens: 2.0        # rate used for the USD estimate
 
 review:
-  max_rounds: 5               # max debate rounds (findings tracked across rounds)
+  max_rounds: 20              # max debate rounds (findings tracked across rounds)
   require_all_approvals: true # true = unanimous; false = 2-of-3 is enough
   skip_for_bugs: true         # bug issues skip multi-round review
 
@@ -246,7 +246,7 @@ policy:
   redteam_auto_file: true     # file bug issue on red-team finding (once)
   auto_create_pr: true
   auto_merge: true            # merge PR after the full evaluation chain passes
-  max_fix_cycles: 3           # then escalate to needs-human
+  max_fix_cycles: 25          # then escalate to needs-human
   pr_self_heal: true          # failing CI on a gitbot PR auto-triggers the fix loop
 
 quality:
@@ -259,10 +259,10 @@ implementation:
   mode: codex                 # codex | builtin | cli
   codex_sandbox: danger-full-access  # safe in Actions; use workspace-write locally
   codex_wire_api: chat        # chat = Chat Completions; responses = Responses API
-  codex_timeout_seconds: 1500
+  codex_timeout_seconds: 3600
   codex_extra_flags: ""
   cli_command: ""             # mode=cli template; {task} = task file path
-  max_agent_turns: 40         # built-in loop fallback
+  max_agent_turns: 150         # built-in loop fallback
   turn_timeout: 120
 
 labels:

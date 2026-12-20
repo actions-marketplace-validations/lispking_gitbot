@@ -114,7 +114,7 @@ class AgentRunner:
         self.finished = False
         self.finish_summary = ""
         self.started = time.time()
-        self.max_seconds = int(settings.get("workflow.max_run_seconds", 1500))
+        self.max_seconds = int(settings.get("workflow.max_run_seconds", 5400))
 
     def _timeout_guard(self) -> None:
         if time.time() - self.started > self.max_seconds:
@@ -195,7 +195,7 @@ class AgentRunner:
 def run_builtin_agent(llm: LLM, settings: Settings, system_prompt: str, task: str) -> str:
     """跑一个完整的 agent 会话，返回 finish 的 summary（或超时说明）。"""
     runner = AgentRunner(llm, settings)
-    max_turns = int(settings.get("implementation.max_agent_turns", 40))
+    max_turns = int(settings.get("implementation.max_agent_turns", 150))
     try:
         result = llm.tool_loop(
             system_prompt,
@@ -271,7 +271,7 @@ def run_codex_agent(settings: Settings, task: str) -> str:
     if out_file.exists():
         out_file.unlink()
 
-    timeout = int(settings.get("implementation.codex_timeout_seconds", 1500))
+    timeout = int(settings.get("implementation.codex_timeout_seconds", 3600))
     extra = settings.get("implementation.codex_extra_flags", "") or ""
     cmd = ["codex", "exec", "--ephemeral", "-o", str(out_file)]
     if extra:

@@ -40,7 +40,7 @@ jobs:
       contains(join(github.event.issue.labels.*.name, ','), 'gitbot') ||
       github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}
@@ -104,9 +104,9 @@ remove `gitbot:needs-human` to resume a parked issue.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `policy.autonomy` | `full` | `full` hands-off (default) · `plan-gate` human approves plan · `manual` approve everything |
-| `policy.max_fix_cycles` | `3` | auto-fix attempts before parking |
-| `budget.max_tokens_per_issue` | `400000` | per-issue circuit breaker (0 = off) |
-| `review.max_rounds` | `5` | review debate rounds before parking |
+| `policy.max_fix_cycles` | `25` | auto-fix attempts before parking |
+| `budget.max_tokens_per_issue` | `2000000` | per-issue circuit breaker (0 = off) |
+| `review.max_rounds` | `20` | review debate rounds before parking |
 | `implementation.mode` | `codex` | `codex` \| `builtin` \| `cli` |
 
 ## Troubleshooting

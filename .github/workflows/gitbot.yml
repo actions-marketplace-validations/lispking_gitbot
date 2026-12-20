@@ -29,7 +29,7 @@ concurrency:
 jobs:
   orchestrate:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     # 事件触发只在与 gitbot 相关时启动：带 gitbot 标签的 issue 变更，或 /gitbot 指令评论
     if: >-
       github.event_name == 'schedule' ||
