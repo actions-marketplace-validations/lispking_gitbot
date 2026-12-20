@@ -173,12 +173,17 @@ class Github:
         ]
 
     def revert_commit(self, sha: str) -> bool:
-        """在基线分支回滚指定提交并推送；冲突时放弃还原现场并返回 False。"""
+        """在基线分支回滚指定提交并推送；冲突/推送失败都还原现场并返回 False。"""
         proc = self._git("revert", "--no-edit", sha, check=False)
         if proc.returncode != 0:
             self._git("revert", "--abort", check=False)
             return False
-        self._git("push", "origin", f"HEAD:{self.branch}")
+        push = self._git("push", "origin", f"HEAD:{self.branch}", check=False)
+        if push.returncode != 0:
+            # 本地 revert 提交不得残留：否则后续状态提交会把它顺带推上主干，
+            # 与「回滚失败」的报告矛盾（人工再 revert 就把坏代码放回来了）
+            self._git("reset", "--hard", "HEAD~1", check=False)
+            return False
         return True
 
     def get_ci_failures(self, ref: str) -> list[str]:

@@ -56,7 +56,7 @@ class FakeGH:
         self.ci_failures: list[str] = []
         self.merged: list[int] = []
         self.merge_result = True
-        self.commits: list[str] = []
+        self.commit_messages: list[str] = []  # commit_and_push 的消息记录（勿与 list_commits 混用）
         self.commit_roles: list = []
         self._cid = 1000
 
@@ -133,7 +133,7 @@ class FakeGH:
         pass
 
     def commit_and_push(self, message=None, branch=None, paths=None, role=None):
-        self.commits.append(message or "")
+        self.commit_messages.append(message or "")
         self.commit_roles.append(role)
         return True
 
@@ -160,6 +160,9 @@ class FakeGH:
         return getattr(self, "pr_diff", "diff --git a/x.py b/x.py\n+ok")
 
     def get_ci_state(self, ref):
+        per_sha = getattr(self, "ci_states", None) or {}
+        if ref in per_sha:
+            return per_sha[ref]
         if self.ci_failures:
             return "failing"
         return getattr(self, "ci_state", "passing")
@@ -175,6 +178,7 @@ class FakeLLM:
         self.mode = "approve"  # approve | revise | revise_soft
         self.mode_by_prompt: dict[str, str] = {}  # prompt 名片段 -> 裁决
         self.calls = 0
+        self.json_calls = 0
         self.usage = {"in": 0, "out": 0}
         self.triage_response = {"kind": "feature", "confidence": "high", "reason": "需求清晰"}
         self.diff_review_response = '{"findings": []}'
@@ -216,6 +220,7 @@ class FakeLLM:
         return "ok"
 
     def chat_json(self, system, user, **kw):
+        self.json_calls += 1  # 分诊等走 chat_json 的路径也要计入消耗，防假绿
         if "[prompt:triage]" in system:
             return dict(self.triage_response)
         if "[prompt:brainstorm]" in system:

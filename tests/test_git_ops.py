@@ -235,3 +235,22 @@ def test_revert_commit_rolls_back_and_pushes(tmp_path):
     assert gh.revert_commit("deadbeef" * 5) is False
     status = _git(work, "status", "--porcelain").stdout
     assert not status, "失败的 revert 必须还原现场（无未提交残留）"
+
+
+def test_revert_push_failure_leaves_clean_worktree(tmp_path):
+    """推送失败不得残留本地 revert 提交（否则会被后续提交顺带推上主干）。"""
+    work, gh = _mk_repo_with_origin(tmp_path)
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    (work / "feature.py").write_text("f")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "[gitbot] 功能 (#1) (#2)")
+    sha = _git(work, "rev-parse", "HEAD").stdout.strip()
+    _git(work, "push", "origin", "main")
+
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "no-such-remote.git"))
+    assert gh.revert_commit(sha) is False
+    head = _git(work, "rev-parse", "HEAD").stdout.strip()
+    assert head == sha, "推送失败后本地不得残留 revert 提交"
+    assert (work / "feature.py").exists()

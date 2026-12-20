@@ -10,7 +10,7 @@ from typing import Any, ClassVar
 from . import bots
 from .agent_loop import _scrub_env, drain_external_usage
 from .config import WORKSPACE, Settings
-from .github_ops import Github
+from .github_ops import Github, GithubAPIError
 from .llm import LLM
 from .state import BotState, Phase, reset_for_new_issue, save_state
 
@@ -196,8 +196,12 @@ class Machine:
         for dep in re.findall(r"#(\d+)", m.group(1)):
             try:
                 d = self.gh.get_issue(int(dep))
-            except Exception:  # noqa: BLE001, S112 - 依赖单读不到（已删/瞬时故障）不永久卡死
-                continue
+            except GithubAPIError as exc:
+                if exc.status == 404:
+                    continue  # 依赖单已删除：不再阻塞
+                return False  # 瞬时故障（5xx/网络）：保守当未完成，宁可晚开工
+            except Exception:  # noqa: BLE001 - 测试替身等非 API 异常同样保守
+                return False
             d_labels = {lbl["name"] for lbl in d.get("labels", [])}
             if d.get("state", "open") == "open" and self.labels["done"] not in d_labels:
                 return False
@@ -387,23 +391,30 @@ class Machine:
             f"| 成本估算 | ${s.get('usd', 0):.2f} |\n\n"
             f"_报表累计自上次清零；下份约在 {int(hours / 24)} 天后（`digest.interval_hours`）。_"
         )
+        # 先记账防重再出报：崩溃宁可丢一期报表，也不得重复发（stats 未清则并入下期）
+        state.last_digest_at = stamp
+        save_state(state)
         num = self.gh.create_issue(
             title=f"📊 GitBot 报表（{stamp[:10]}）",
             body=body,
             labels=[self.labels["report"]],
         )
         state.stats = {}
-        state.last_digest_at = stamp
-        save_state(state)  # 立即落盘：崩溃不得重复出报
+        save_state(state)
         state.note(Phase.WAITING_ISSUE, f"报表发布 #{num}")
         return True
 
     def _safety_net_check(self, state: BotState) -> bool:
-        """合并后安全网：主干因 gitbot 合并变红 → 自动回滚肇事合并并开 bug。"""
+        """合并后安全网：主干因 gitbot 合并变红 → 自动回滚肇事合并并开 bug。
+
+        归因规则：只回滚「自身 CI 就是红的」[gitbot] 合并——主干红若是后来的
+        人工提交所致，先前绿着的 bot 合并不是肇因，绝不误伤。
+        """
         if not bool(self.settings.get("policy.auto_revert_on_red_main", True)):
             return False
         try:
-            commits = self.gh.list_commits(self.gh.branch, limit=int(self.settings.get("policy.revert_lookback", 8) or 8))
+            # 拉宽窗口：状态/文档提交会挤占回溯名额，候选上限只按 [gitbot] 合并计
+            commits = self.gh.list_commits(self.gh.branch, limit=50)
         except Exception:  # noqa: BLE001
             return False
         if not commits:
@@ -415,21 +426,29 @@ class Machine:
         except Exception:  # noqa: BLE001
             return False
         reverted = set(state.reverted_merges)
+        budget = int(self.settings.get("policy.revert_lookback", 8) or 8)
         for c in commits:
+            if budget <= 0:
+                break
             sha = c.get("sha", "")
             subject = (c.get("message") or "").splitlines()[0] if c.get("message") else ""
             # 只回滚我们自己的 PR 合并（标题以 [gitbot] 开头），状态/文档提交绝不回滚
             if not subject.startswith("[gitbot]") or sha in reverted:
                 continue
-            m = re.search(r"\(#(\d+)\)", subject)
-            self._revert_merge(state, sha, subject, int(m.group(1)) if m else None)
-            return True
+            budget -= 1
+            try:
+                if self.gh.get_ci_state(sha) != "failing":
+                    continue  # 该合并自身是绿的：红是别人弄的，不背锅
+            except Exception:  # noqa: BLE001, S112 - 单个 sha 读不到则跳过，不误判
+                continue
+            # squash 标题形如 [gitbot] {标题} (#{issue}) (#{pr})：倒数第二个才是 issue 号
+            nums = re.findall(r"\(#(\d+)\)", subject)
+            issue_num = int(nums[-2]) if len(nums) >= 2 else None
+            self._revert_merge(state, sha, subject, issue_num)
+            return True  # 每次只处理一个，避免级联误伤
         return False
 
     def _revert_merge(self, state: BotState, sha: str, subject: str, issue_num: int | None) -> None:
-        state.reverted_merges.append(sha)
-        state.reverted_merges = state.reverted_merges[-50:]
-        save_state(state)  # 先落盘防重：硬杀后不得对同一合并二次回滚
         try:
             self.gh.configure_git()
             self.gh.checkout_base()
@@ -455,7 +474,14 @@ class Machine:
                 f"主干 CI 因合并 `{ref}` 变红，自动回滚 `{sha[:7]}` 失败（冲突或分支保护），请人工回滚。\n\n"
                 f"- 合并提交：`{subject}`\n- {fail_note}"
             )
-        num = self.gh.create_issue(title=title, body=body, labels=[self.labels["bug"]])
+        try:
+            num = self.gh.create_issue(title=title, body=body, labels=[self.labels["bug"]])
+        except Exception:  # noqa: BLE001
+            return  # 开单失败不记账：下轮重试回滚+开单，宁可偶发二次 revert 冲突也不静默失联
+        # 动作与跟踪单都落地后才记账：硬杀不得留下「已记账、没回滚、没开单」的幽灵状态
+        state.reverted_merges.append(sha)
+        state.reverted_merges = state.reverted_merges[-50:]
+        save_state(state)
         if issue_num:
             try:
                 self.gh.comment(issue_num, f"🚨 合并后主干 CI 变红，已{'自动回滚' if ok else '尝试回滚（失败，需人工）'}；跟踪 issue `#{num}`。")
@@ -641,6 +667,7 @@ class Machine:
             outcome = bots.reviewer_round(self.llm, issue, state)
         except Exception:
             state.review_round -= 1
+            state.stats["review_rounds"] = max(0.0, state.stats.get("review_rounds", 0) - 1)
             raise
         self._sync_base(f"docs: review round {state.review_round} for #{state.issue_number} [gitbot]")
         self.gh.comment(
@@ -862,15 +889,16 @@ class Machine:
         state.artifacts.pop("redteam_passed", None)
         state.artifacts.pop("diff_review_passed", None)
         state.fix_attempts += 1
-        state.stats["fix_rounds"] = state.stats.get("fix_rounds", 0) + 1
         max_cycles = int(self.settings.get("policy.max_fix_cycles", 25))
         if state.fix_attempts > max_cycles:
             self._park(state, issue, f"连续自动修复 {max_cycles} 轮仍未收敛")
-            return
+            return  # 没真正开跑的轮次不计报表
+        state.stats["fix_rounds"] = state.stats.get("fix_rounds", 0) + 1
         try:
             self._fix_body(state, issue, max_cycles)
         except Exception:
             state.fix_attempts -= 1
+            state.stats["fix_rounds"] = max(0.0, state.stats.get("fix_rounds", 0) - 1)
             raise
 
     def _fix_body(self, state: BotState, issue: dict[str, Any], max_cycles: int) -> None:
@@ -956,8 +984,10 @@ class Machine:
         if bool(self.settings.get("review.diff_review", True)) and not state.artifacts.get("diff_review_passed"):
             try:
                 diff = self.gh.get_pr_diff(int(pr["number"]))
-            except Exception:  # noqa: BLE001 - diff 拉不到就让评审方看到「不可读」而不是跳过
-                diff = "（diff 不可读，请人工核对实现与设计一致）"
+            except Exception:  # noqa: BLE001
+                # diff 拉不到就无从审起：fail-closed 转人工，绝不能当空评审放行
+                self._park(state, issue, "diff 不可读，无法完成合并前代码评审")
+                return False
             report, findings = bots.diff_review_bot(self.llm, issue, state, diff)
             self._sync_base(f"docs: diff review for #{issue['number']} [gitbot]")
             if findings is None:
@@ -978,14 +1008,19 @@ class Machine:
             state.artifacts["diff_review_passed"] = True
             self.gh.comment(issue["number"], "🔎 **diff 级代码评审**通过，无阻塞问题。")
         sha = (pr.get("head") or {}).get("sha", "")
+        # 先等 CI 进终态再裁决：只看瞬间快照会把「还在跑」误当绿灯放行
         try:
-            # 先等 CI 进终态再裁决：只看瞬间快照会把「还在跑」误当绿灯放行
             ci_wait = int(self.settings.get("policy.ci_wait_seconds", 600) or 0)
             ci_state = self.gh.wait_for_ci(sha, ci_wait) if sha else "passing"
-            failures = self.gh.get_ci_failures(sha) if sha else []
-        except Exception:  # noqa: BLE001 - CI 状态不可读时降级放行并留痕
+        except Exception:  # noqa: BLE001 - CI 状态整体不可读时降级放行并留痕
             self.gh.comment(issue["number"], "ℹ️ 无法读取 PR CI 状态（权限或网络），本次跳过 CI 门。")
             ci_state, failures = "passing", []
+        else:
+            # 失败名单只是佐证：读不到不得把已确知的 failing 改写成放行
+            try:
+                failures = self.gh.get_ci_failures(sha) if sha else []
+            except Exception:  # noqa: BLE001
+                failures = []
         if ci_state == "pending":
             self.gh.comment(
                 issue["number"],
