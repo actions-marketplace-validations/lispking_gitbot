@@ -144,8 +144,7 @@ class Github:
             ["git", *args],
             cwd=os.environ.get("GITHUB_WORKSPACE", "."),
             capture_output=True,
-            text=True,
-        )
+            text=True, check=False)
         if check and proc.returncode != 0:
             raise RuntimeError(
                 f"git {args[0]} 失败（exit {proc.returncode}）: {proc.stderr.strip()[-1000:]}"

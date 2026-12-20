@@ -8,8 +8,9 @@ import os
 import shlex
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from .config import WORKSPACE, Settings
 from .llm import LLM, estimate_tokens
@@ -185,8 +186,7 @@ class AgentRunner:
                 capture_output=True,
                 text=True,
                 timeout=cmd_timeout,
-                env=_scrub_env(),
-            )
+                env=_scrub_env(), check=False)
         except subprocess.TimeoutExpired:
             return f"命令超时（{cmd_timeout}s）"
         out = (proc.stdout or "")[-8000:]
@@ -306,8 +306,7 @@ def run_codex_agent(settings: Settings, task: str) -> str:
         env=env,
         capture_output=True,
         text=True,
-        timeout=timeout,
-    )
+        timeout=timeout, check=False)
 
     summary = out_file.read_text(encoding="utf-8") if out_file.exists() else (proc.stdout or "").strip()
     _record_external(task, summary, time.time() - started)
@@ -325,7 +324,7 @@ def run_external_cli(settings: Settings, task_file: Path) -> str:
     cmd = tmpl.replace("{task}", shlex.quote(str(task_file)))
     env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
     started = time.time()
-    proc = subprocess.run(cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True, timeout=3000, env=env)
+    proc = subprocess.run(cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True, timeout=3000, env=env, check=False)
     out = (proc.stdout or "")[-8000:]
     err = (proc.stderr or "")[-4000:]
     result = f"exit={proc.returncode}\n{out}\n{err}"

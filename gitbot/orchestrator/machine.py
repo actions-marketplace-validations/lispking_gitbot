@@ -179,7 +179,7 @@ class Machine:
                 continue
             try:
                 issue = self.gh.get_issue(num)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S112 - 单个 issue 读取失败跳过，不影响其余
                 continue
             names = {lbl["name"] for lbl in issue.get("labels", [])}
             # 允许 issue 已关闭（流水线走完、PR 未合并时 CI 才可能变红），仅跳过待人工的
@@ -614,8 +614,7 @@ class Machine:
                     capture_output=True,
                     text=True,
                     timeout=timeout,
-                    env=_scrub_env(),
-                )
+                    env=_scrub_env(), check=False)
                 ok = proc.returncode == 0
                 tail = ((proc.stdout or "") + "\n" + (proc.stderr or ""))[-1500:]
                 report.append(f"### {name}：`{cmd}` → {'✅ 通过' if ok else '❌ 失败'}\n```\n{tail}\n```")
@@ -709,7 +708,7 @@ class Machine:
         for num in state.artifacts.get("linked_bug_issues") or []:
             try:
                 self.gh.close_issue(int(num), f"✅ {reason}（来源 #{issue['number']}）")
-            except Exception:  # noqa: BLE001 - 关联 issue 关闭失败不影响主流程
+            except Exception:  # noqa: BLE001, S110 - 关联 issue 关闭失败不影响主流程
                 pass
         state.artifacts.pop("linked_bug_issues", None)
 

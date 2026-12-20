@@ -95,7 +95,7 @@ def test_redteam_missing_findings_key_is_fail_closed(monkeypatch, fake_llm):
         lambda text: {"metrics": {"attempted": 3, "escaped": 0}},
     )
     st = BotState()
-    report, findings = bots.redteam_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, st)
+    _report, findings = bots.redteam_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, st)
     assert findings is None
 
 
@@ -105,7 +105,7 @@ def test_redteam_null_findings_is_fail_closed(monkeypatch, fake_llm):
     from gitbot.orchestrator.state import BotState
 
     monkeypatch.setattr(bots, "_extract_payload", lambda text: {"findings": None, "metrics": {}})
-    report, findings = bots.redteam_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, BotState())
+    _report, findings = bots.redteam_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, BotState())
     assert findings is None
 
 

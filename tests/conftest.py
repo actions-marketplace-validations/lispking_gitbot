@@ -1,7 +1,6 @@
 """共享测试假件：FakeGH / FakeLLM 与环境隔离。"""
 from __future__ import annotations
 
-
 import pytest
 
 from gitbot.orchestrator.config import load_settings

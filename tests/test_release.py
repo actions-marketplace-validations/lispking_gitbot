@@ -25,8 +25,7 @@ def _repo_with_tags(tmp_path, tags):
 def _run_script(script, cwd, *args):
     return subprocess.run(
         [sys.executable, str(REPO / "scripts" / script), *args],
-        cwd=cwd, capture_output=True, text=True,
-    )
+        cwd=cwd, capture_output=True, text=True, check=False)
 
 
 def test_next_version_ignores_floating_major_tags(tmp_path):

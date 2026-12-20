@@ -78,7 +78,7 @@ def test_path_layering_dependency_mode(tmp_path):
         "assert cfg.PROMPTS_DIR == pathlib.Path(%r) / 'gitbot' / 'prompts'\n"
         "print('ok')\n"
     ) % (code, str(ws.resolve()), str(ws.resolve()), str(ws.resolve()))
-    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=code)
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=code, check=False)
     assert proc.returncode == 0, proc.stderr
     assert "ok" in proc.stdout
 

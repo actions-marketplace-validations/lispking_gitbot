@@ -101,7 +101,7 @@ def parse_review_response(text: str) -> tuple[str, list[dict[str, str]]]:
     """解析评审发言：verdict 行 + findings（每条必须带可执行证据）。"""
     verdict = "revise"
     first = text.strip().splitlines()[0].strip() if text.strip() else ""
-    m = re.match(r"verdict:\s*(approve|revise|reject)\b", first, re.I)
+    m = re.match(r"verdict:\s*(approve|revise|reject)\b", first, re.IGNORECASE)
     if m:
         verdict = m.group(1).lower()
     payload = _extract_payload(text) or {}
@@ -254,9 +254,7 @@ def reviewer_round(llm: LLM, issue: dict[str, Any], state: Any) -> dict[str, Any
 
     if rejects or open_high:
         result = "revise"
-    elif approvals == len(verdicts):
-        result = "approve"
-    elif approvals >= 2 and not require_all:
+    elif approvals == len(verdicts) or approvals >= 2 and not require_all:
         result = "approve"
     else:
         result = "revise"
@@ -357,7 +355,7 @@ _COMMIT_FOOTER = re.compile(r"(?im)^(relates to|fixes|closes|breaking change)\b"
 
 def parse_commit_message(result: str) -> str | None:
     """从 agent 输出提取提交信息：```commit-message 代码块优先，其次 COMMIT MESSAGE: 标记。"""
-    for m in re.finditer(r"```(?:commit-message|commit_msg|commit)\s*\n(.*?)```", result, re.DOTALL | re.I):
+    for m in re.finditer(r"```(?:commit-message|commit_msg|commit)\s*\n(.*?)```", result, re.DOTALL | re.IGNORECASE):
         cand = m.group(1).strip()
         if cand:
             return cand

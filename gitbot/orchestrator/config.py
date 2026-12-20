@@ -57,7 +57,7 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as fh:
         data = yaml.safe_load(fh) or {}
     if not isinstance(data, dict):
-        raise ValueError(f"{path} 顶层必须是映射")
+        raise TypeError(f"{path} 顶层必须是映射")
     return data
 
 

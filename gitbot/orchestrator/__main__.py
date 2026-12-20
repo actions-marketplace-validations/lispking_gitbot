@@ -24,14 +24,14 @@ def main() -> None:
     failed = False
     try:
         machine.run(state, steps=steps)
-    except Exception:
+    except Exception:  # noqa: BLE001 - 顶层崩溃上报必须全捕获
         err = traceback.format_exc()
         print(err)
         failed = True
         if state.issue_number:
             try:
                 gh.comment(state.issue_number, f"⚠️ GitBot 运行异常：\n```\n{err[-1500:]}\n```")
-            except Exception:
+            except Exception:  # noqa: BLE001, S110 - 崩溃上报失败不掩盖原始异常
                 pass
     finally:
         machine.finish(state)
@@ -45,7 +45,7 @@ def main() -> None:
                 paths=["gitbot/state", "gitbot/docs"],
                 role="orchestrator",
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - 状态推送失败仅上报
             print(f"[gitbot] state commit 失败: {exc}")
         print(f"[gitbot] done phase={state.phase.value}")
 
