@@ -1,4 +1,10 @@
-"""加载 GitBot 配置：config.yml + 环境变量（敏感项）。"""
+"""加载 GitBot 配置：config.yml + 环境变量（敏感项）。
+
+两种部署形态共用本模块：
+- 模板模式：代码与工作区同仓（CODE_ROOT == WORKSPACE）
+- 依赖模式（composite action / reusable workflow）：代码在依赖包里
+  （GITBOT_CODE_ROOT），状态/文档/配置落在调用方仓库（GITHUB_WORKSPACE）
+"""
 from __future__ import annotations
 
 import os
@@ -8,13 +14,25 @@ from typing import Any
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
-CONFIG_PATH = ROOT / "gitbot" / "config.yml"
-EXAMPLE_PATH = ROOT / "gitbot" / "config.example.yml"
-PROMPTS_DIR = ROOT / "gitbot" / "prompts"
-TEMPLATES_DIR = ROOT / "gitbot" / "templates"
-STATE_DIR = ROOT / "gitbot" / "state"
-DOCS_DIR = ROOT / "gitbot" / "docs"
+# 模板代码所在位置：action 依赖模式下由 GITBOT_CODE_ROOT 指向 action 包目录
+CODE_ROOT = Path(os.environ.get("GITBOT_CODE_ROOT") or Path(__file__).resolve().parents[2])
+# 调用方仓库（业务代码、状态与文档的归属）：默认与代码同仓
+WORKSPACE = Path(os.environ.get("GITHUB_WORKSPACE") or CODE_ROOT).resolve()
+
+
+def _layered(name: str) -> Path:
+    """调用方可覆盖提示词/模板/示例配置：工作区存在则优先，否则用模板自带。"""
+    override = WORKSPACE / "gitbot" / name
+    return override if override.exists() else CODE_ROOT / "gitbot" / name
+
+
+CONFIG_PATH = WORKSPACE / "gitbot" / "config.yml"
+EXAMPLE_PATH = _layered("config.example.yml")
+PROMPTS_DIR = _layered("prompts")
+TEMPLATES_DIR = _layered("templates")
+STATE_DIR = WORKSPACE / "gitbot" / "state"
+DOCS_DIR = WORKSPACE / "gitbot" / "docs"
+AGENTS_MD = WORKSPACE / "AGENTS.md"
 
 
 @dataclass

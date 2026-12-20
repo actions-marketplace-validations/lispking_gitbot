@@ -11,11 +11,12 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .config import ROOT, Settings
+from .config import WORKSPACE, Settings
 from .llm import LLM
 
-# 在仓库根目录内执行，避免 agent 越权
-WORKSPACE = Path(os.environ.get("GITHUB_WORKSPACE", str(ROOT))).resolve()
+# 在调用方仓库根（GITHUB_WORKSPACE）内执行，避免 agent 越权；
+# 依赖模式下 WORKSPACE 是业务仓库，模板代码在 GITBOT_CODE_ROOT
+WORKSPACE = Path(WORKSPACE).resolve()
 
 BLOCKED_PATTERNS = ("rm -rf /", "mkfs", ":(){", "dd if=", "shutdown", "reboot")
 SENSITIVE_ENV = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
@@ -129,7 +130,7 @@ class AgentRunner:
         entries = []
         for child in sorted(base.rglob("*")):
             rel = child.relative_to(WORKSPACE)
-            if any(part in {"__pycache__", ".git", "node_modules", ".venv"} for part in rel.parts):
+            if any(part in {"__pycache__", ".git", "node_modules", ".venv", ".gitbot-deps"} for part in rel.parts):
                 continue
             if child.is_file():
                 entries.append(str(rel))

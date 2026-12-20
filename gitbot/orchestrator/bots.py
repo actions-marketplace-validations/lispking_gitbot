@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .agent_loop import run_builtin_agent, run_codex_agent, run_external_cli
-from .config import DOCS_DIR, ROOT, Settings
+from .config import AGENTS_MD, DOCS_DIR, Settings
 from .llm import LLM, box, read_template
 
 # 上下文优先级：核心产出 > 当前任务 > 历史痕迹
@@ -32,9 +32,8 @@ def save_doc(issue_num: int, name: str, content: str) -> Path:
 
 
 def read_agents_md() -> str:
-    """读取仓库根的 AGENTS.md 项目约定（业界通行做法，Codex/Jules 均支持）。"""
-    p = ROOT / "AGENTS.md"
-    return p.read_text(encoding="utf-8") if p.exists() else ""
+    """读取调用方仓库根的 AGENTS.md 项目约定（业界通行做法，Codex/Jules 均支持）。"""
+    return AGENTS_MD.read_text(encoding="utf-8") if AGENTS_MD.exists() else ""
 
 
 def _issue_context(issue: dict[str, Any], state: Any) -> str:

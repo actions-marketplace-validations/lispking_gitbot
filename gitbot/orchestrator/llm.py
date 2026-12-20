@@ -8,7 +8,7 @@ from typing import Any
 
 from openai import OpenAI
 
-from .config import PROMPTS_DIR, Settings
+from .config import PROMPTS_DIR, TEMPLATES_DIR, Settings
 
 
 def estimate_tokens(text: str) -> int:
@@ -178,5 +178,5 @@ class LLM:
 
 
 def read_template(name: str) -> str:
-    path = Path(__file__).resolve().parents[1] / "templates" / f"{name}.md"
+    path = TEMPLATES_DIR / f"{name}.md"
     return path.read_text(encoding="utf-8") if path.exists() else ""
