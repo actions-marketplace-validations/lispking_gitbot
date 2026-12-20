@@ -1102,3 +1102,87 @@ def test_digest_grace_period_and_interval(machine_factory, fake_gh, settings):
 
     st.last_digest_at = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     assert m._maybe_post_digest(st) is False, "间隔未到不得出报"
+
+
+def test_analyze_resolves_dep_indices_to_issue_numbers(machine_factory, fake_gh, settings):
+    """depends_on 下标解析为兄弟子任务 issue 号写入依赖行。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[85] = {
+        "number": 85, "title": "父", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 85, "父")
+    st.artifacts["subtasks"] = [
+        {"title": "A", "goal": "g", "acceptance": "a", "depends_on": []},
+        {"title": "B", "goal": "g", "acceptance": "a", "depends_on": [0]},
+        {"title": "C", "goal": "g", "acceptance": "a", "depends_on": ["0", 1]},
+    ]
+    m._analyze(st)
+    a_num = next(num for num, t, _l in fake_gh.created if t == "🧩 A")
+    b_num = next(num for num, t, _l in fake_gh.created if t == "🧩 B")
+    assert f"**依赖**: #{a_num}" in fake_gh.issues[b_num]["body"], "B 应依赖 A 的 issue 号"
+    c_num = next(num for num, t, _l in fake_gh.created if t == "🧩 C")
+    assert f"**依赖**: #{a_num}, #{b_num}" in fake_gh.issues[c_num]["body"]
+    a_body = fake_gh.issues[a_num]["body"]
+    assert "**依赖**: 无" in a_body
+
+
+def test_subtask_dependency_gate_blocks_until_deps_done(machine_factory, fake_gh, settings):
+    """依赖未完成的子任务不得被选中；依赖完成后放行。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[100] = {
+        "number": 100, "title": "A", "body": "**依赖**: 无", "state": "open",
+        "labels": [{"name": "gitbot:needs-human"}],  # 被挂起：未完成
+    }
+    fake_gh.issues[101] = {
+        "number": 101, "title": "B", "body": "goal\n\n**依赖**: #100", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 101, "B")
+    assert m._pick_issue(st) is None, "依赖 #100 未完成，B 不得开工"
+
+    fake_gh.issues[100]["state"] = "closed"
+    fake_gh.issues[100]["labels"] = [{"name": "gitbot:done"}]
+    picked = m._pick_issue(st)
+    assert picked and picked["number"] == 101
+
+
+def test_pick_skips_blocked_subtask_but_picks_independent_one(machine_factory, fake_gh, settings):
+    """阻塞的子任务跳过，不挡无依赖同批的路。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[110] = {
+        "number": 110, "title": "A", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:needs-human"}],
+    }
+    fake_gh.issues[111] = {
+        "number": 111, "title": "B", "body": "**依赖**: #110", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    fake_gh.issues[112] = {
+        "number": 112, "title": "C", "body": "**依赖**: 无", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 111, "B")
+    picked = m._pick_issue(st)
+    assert picked and picked["number"] == 112, "应跳过被阻塞的 B，先做独立的 C"
+
+
+def test_parse_dep_indices_tolerates_model_shapes():
+    from gitbot.orchestrator.machine import _parse_dep_indices
+
+    assert _parse_dep_indices([0, 2]) == [0, 2]
+    assert _parse_dep_indices(["0", "2"]) == [0, 2]
+    assert _parse_dep_indices(0) == [0]
+    assert _parse_dep_indices("0, 2") == [0, 2]
+    assert _parse_dep_indices("无") == []
+    assert _parse_dep_indices(None) == []
+    assert _parse_dep_indices([True, "x", -1]) == []

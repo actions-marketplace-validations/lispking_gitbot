@@ -195,7 +195,9 @@ def analyst_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
         f"## 项目约定（AGENTS.md，验收标准须与之一致）\n{agents_md or '（仓库未提供 AGENTS.md）'}\n\n"
         f"请按以下模板输出完整的需求分析文档：\n\n{tpl}\n\n"
         f"若需求较大需要拆分，在文档末尾输出 JSON："
-        f'{{"subtasks": [{{"title": "...", "goal": "...", "acceptance": "..."}}]}}'
+        f'{{"subtasks": [{{"title": "...", "goal": "...", "acceptance": "...", '
+        f'"depends_on": [更早子任务的下标（从 0 起）], "parallel": true}}]}}；'
+        f"depends_on 只能引用列表中更早的下标（依赖必须先做），无依赖用 []。"
     )
     doc = llm.chat(system, user, temperature=0.3)
     payload = _extract_payload(doc) or {}

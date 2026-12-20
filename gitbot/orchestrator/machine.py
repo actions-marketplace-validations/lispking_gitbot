@@ -32,6 +32,37 @@ def _write_doc(issue_num: int, name: str, content: str) -> None:
     bots.save_doc(issue_num, name, content)
 
 
+def _parse_dep_indices(raw: Any) -> list[int]:
+    """归一化 depends_on（[0,2] / ["0"] / 0 / "0,2" / "无"）为下标列表；坏值静默忽略。"""
+    if raw is None:
+        return []
+    if isinstance(raw, bool):
+        return []
+    if isinstance(raw, int):
+        return [raw] if raw >= 0 else []
+    if isinstance(raw, str):
+        s = raw.strip().strip("[]")
+        if not s or s in {"无", "none", "None", "-"}:
+            return []
+        out = []
+        for part in s.split(","):
+            part = part.strip().strip("'\"")
+            if part.isdigit():
+                out.append(int(part))
+        return out
+    if isinstance(raw, (list, tuple)):
+        out = []
+        for item in raw:
+            if isinstance(item, bool):
+                continue
+            if isinstance(item, int) and item >= 0:
+                out.append(item)
+            elif isinstance(item, str) and item.strip().isdigit():
+                out.append(int(item.strip()))
+        return out
+    return []
+
+
 class Machine:
     def __init__(self, settings: Settings, gh: Github, llm: LLM):
         self.settings = settings
@@ -142,15 +173,35 @@ class Machine:
         self.gh.commit_and_push(message, paths=["gitbot/state", "gitbot/docs"], role="orchestrator")
 
     def _pick_issue(self, state: BotState) -> dict[str, Any] | None:
-        """选中下一个待处理 issue：目标标签优先，其次 bug；跳过完成/待人工/父任务跟踪。"""
+        """选中下一个待处理 issue：目标标签优先，其次 bug；跳过完成/待人工/父任务/依赖未就绪。"""
         skip = {self.labels["done"], self.labels["needs_human"], self.labels["parent"]}
         for label in (self.labels["target"], self.labels["bug"]):
             for issue in self.gh.list_issues(labels=[label]):
                 names = {lbl["name"] for lbl in issue.get("labels", [])}
                 if names & skip:
                     continue
+                if not self._subtask_ready(issue):
+                    continue  # 依赖的兄弟子任务未完成：拓扑序，先做别的
                 return issue
         return None
+
+    def _subtask_ready(self, issue: dict[str, Any]) -> bool:
+        """子任务依赖门：`**依赖**: #N` 引用的子任务全部完成才可开工。"""
+        names = {lbl["name"] for lbl in issue.get("labels", [])}
+        if self.labels["subtask"] not in names:
+            return True
+        m = re.search(r"\*\*依赖\*\*:([^\n]*)", issue.get("body") or "")
+        if not m:
+            return True
+        for dep in re.findall(r"#(\d+)", m.group(1)):
+            try:
+                d = self.gh.get_issue(int(dep))
+            except Exception:  # noqa: BLE001, S112 - 依赖单读不到（已删/瞬时故障）不永久卡死
+                continue
+            d_labels = {lbl["name"] for lbl in d.get("labels", [])}
+            if d.get("state", "open") == "open" and self.labels["done"] not in d_labels:
+                return False
+        return True
 
     def _close_finished_parents(self) -> None:
         """子任务全部关闭后自动关闭父任务（大任务分解的收尾）。"""
@@ -506,18 +557,28 @@ class Machine:
                 if re.search(rf"parent: #{state.issue_number}\b", s.get("body") or "")
             ]
             nums = [f"#{s['number']}" for s in linked]
-            for s in subtasks[len(linked):20]:
+            # 下标 → issue 号映射（depends_on 解析用）：续拆时前缀即已建子任务，与创建顺序一致
+            num_by_index: list[int] = [int(s["number"]) for s in linked]
+            for abs_idx in range(len(linked), min(len(subtasks), 20)):
+                s = subtasks[abs_idx]
                 if not isinstance(s, dict):
+                    num_by_index.append(0)  # 占位保持下标对齐
                     continue
+                dep_nums = []
+                for d in _parse_dep_indices(s.get("depends_on")):
+                    if 0 <= d < len(num_by_index) and num_by_index[d]:
+                        dep_nums.append(f"#{num_by_index[d]}")
+                dep_text = ", ".join(dep_nums) if dep_nums else "无"
                 num = self.gh.create_issue(
                     title=f"🧩 {s.get('title', '子任务')}",
                     body=(
                         f"{s.get('goal', '')}\n\n**验收**: {s.get('acceptance', '')}\n\n"
-                        f"**依赖**: {s.get('depends_on') or '无'}　**可并行**: {s.get('parallel', True)}\n\n"
+                        f"**依赖**: {dep_text}　**可并行**: {s.get('parallel', True)}\n\n"
                         f"parent: #{state.issue_number}（父任务）"
                     ),
                     labels=[self.labels["target"], self.labels["subtask"]],
                 )
+                num_by_index.append(int(num))
                 nums.append(f"#{num}")
                 save_state(state)  # 每建一个即落盘，硬杀也不丢计划
             state.stats["subtasks_opened"] = state.stats.get("subtasks_opened", 0) + max(0, len(nums) - len(linked))
