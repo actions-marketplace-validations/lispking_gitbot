@@ -1,0 +1,126 @@
+"""工作流状态：持久化到 gitbot/state/state.json + append-only 事件日志 events.jsonl。"""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+from .config import STATE_DIR
+
+STATE_PATH = STATE_DIR / "state.json"
+EVENTS_PATH = STATE_DIR / "events.jsonl"
+
+
+class Phase(str, Enum):
+    WAITING_ISSUE = "waiting_issue"
+    BRAINSTORM = "brainstorm"
+    ANALYZE = "analyze"
+    DESIGN = "design"
+    REVIEW = "review"
+    IMPLEMENT = "implement"
+    TEST = "test"
+    OPS = "ops"
+    REDTEAM = "redteam"
+    FIX = "fix"
+    DONE = "done"
+
+
+@dataclass
+class BotState:
+    phase: Phase = Phase.WAITING_ISSUE
+    issue_number: int | None = None
+    issue_title: str = ""
+    # 阶段间共享的工作记忆（各 bot 的产出摘要）
+    artifacts: dict[str, Any] = field(default_factory=dict)
+    review_round: int = 0
+    review_log: list[dict[str, Any]] = field(default_factory=list)
+    # 评审 finding 持久化（跨轮 resolve/reopen，PR-Agent 模式）
+    review_findings: list[dict[str, Any]] = field(default_factory=list)
+    # 红队量化指标（逃逸率/误拒率）
+    redteam_metrics: dict[str, Any] = field(default_factory=dict)
+    implement_progress: str = ""
+    fix_attempts: int = 0
+    idle_runs: int = 0
+    consumed_comments: list[int] = field(default_factory=list)
+    # 成本三元组（每 issue 重置，预算熔断依据）
+    cost_tokens_in: int = 0
+    cost_tokens_out: int = 0
+    cost_usd: float = 0.0
+    # PR 自愈轮数（按 issue 号累计，跨运行生效，防止无限自愈）
+    heal_attempts: dict[str, int] = field(default_factory=dict)
+    history: list[dict[str, Any]] = field(default_factory=list)
+
+    def note(self, phase: Phase | str, message: str) -> None:
+        event = {"at": _now(), "phase": str(phase), "message": message}
+        self.history.append(event)
+        if len(self.history) > 200:
+            self.history = self.history[-200:]
+        # 全量事件轨迹（append-only，支持重放审计；随 state 一起提交）
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            payload = dict(event)
+            payload["issue"] = self.issue_number
+            with EVENTS_PATH.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_state() -> BotState:
+    if not STATE_PATH.exists():
+        return BotState()
+    data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    phase = Phase(data.get("phase", Phase.WAITING_ISSUE.value))
+    return BotState(
+        phase=phase,
+        issue_number=data.get("issue_number"),
+        issue_title=data.get("issue_title", ""),
+        artifacts=data.get("artifacts", {}),
+        review_round=int(data.get("review_round", 0)),
+        review_log=list(data.get("review_log", [])),
+        review_findings=list(data.get("review_findings", [])),
+        redteam_metrics=dict(data.get("redteam_metrics", {})),
+        implement_progress=data.get("implement_progress", ""),
+        fix_attempts=int(data.get("fix_attempts", 0)),
+        idle_runs=int(data.get("idle_runs", 0)),
+        consumed_comments=list(data.get("consumed_comments", [])),
+        cost_tokens_in=int(data.get("cost_tokens_in", 0)),
+        cost_tokens_out=int(data.get("cost_tokens_out", 0)),
+        cost_usd=float(data.get("cost_usd", 0.0)),
+        heal_attempts=dict(data.get("heal_attempts", {})),
+        history=list(data.get("history", [])),
+    )
+
+
+def save_state(state: BotState) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    data = asdict(state)
+    data["phase"] = state.phase.value
+    data["saved_at"] = _now()
+    STATE_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def reset_for_new_issue(state: BotState, issue_number: int, issue_title: str) -> None:
+    state.phase = Phase.ANALYZE
+    state.issue_number = issue_number
+    state.issue_title = issue_title
+    state.artifacts = {}
+    state.review_round = 0
+    state.review_log = []
+    state.review_findings = []
+    state.redteam_metrics = {}
+    state.implement_progress = ""
+    state.fix_attempts = 0
+    state.idle_runs = 0
+    state.consumed_comments = []
+    state.cost_tokens_in = 0
+    state.cost_tokens_out = 0
+    state.cost_usd = 0.0
+    state.note(Phase.ANALYZE, f"开始处理 issue #{issue_number}: {issue_title}")
