@@ -28,6 +28,7 @@ GitBot is an **open-source, GitHub-native multi-agent software engineering pipel
 - [How It Works](#how-it-works)
 - [The Bot Team](#the-bot-team)
 - [Quick Start](#quick-start)
+- [Agent Skills](#agent-skills)
 - [Configuration](#configuration)
 - [Workflow State Machine](#workflow-state-machine)
 - [Human-in-the-Loop Commands](#human-in-the-loop-commands)
@@ -194,6 +195,19 @@ By default (`policy.autonomy: plan-gate`), after design + review the pipeline **
 
 ---
 
+## Agent Skills
+
+Two skills ship in [`skills/`](skills/) so anyone with a skill-capable agent (MiMo Desktop, Claude Code, …) can use GitBot without memorizing the docs:
+
+| Skill | What it does |
+|-------|--------------|
+| [`gitbot`](skills/gitbot/SKILL.md) | Wire the pipeline into a repo (dependency form), drive it with issues and `/gitbot` commands, troubleshoot plan-gate / needs-human / budget parks |
+| [`gitbot-review`](skills/gitbot-review/SKILL.md) | Run the three-person evidence-gated review panel on any design, plan, or diff — works standalone, no pipeline needed |
+
+Install by copying the folder into your agent's skills directory (e.g. `~/.claude/skills/`, `~/.config/mimocode/skills/`, or the project's `.claude/skills/`), then say things like "把这个仓库接入 gitbot" or "用 gitbot 审核这个设计".
+
+---
+
 ## Configuration
 
 Non-sensitive settings live in `gitbot/config.yml` (copy from `gitbot/config.example.yml`; the example is used if `config.yml` is absent). **Never put API keys in YAML** — they come from Actions Secrets via environment variables.
@@ -337,6 +351,8 @@ Post as a **comment on the issue** being processed — these work at **any pipel
 .github/workflows/reusable.yml # Reusable workflow for dependency adoption
 action.yml                     # Composite action for dependency adoption
 examples/consumer-gitbot.yml   # Ready-to-copy consumer workflow
+skills/gitbot/SKILL.md         # Agent skill: install & operate the pipeline
+skills/gitbot-review/SKILL.md  # Agent skill: standalone review panel
 tests/                         # pytest suite (state machine, commands, safety, git ops)
 gitbot/
   config.example.yml           # Non-sensitive config template

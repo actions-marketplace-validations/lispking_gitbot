@@ -28,6 +28,7 @@ GitBot 是一个**开源、原生跑在 GitHub 上的多智能体软件工程流
 - [工作原理](#工作原理)
 - [Bot 团队](#bot-团队)
 - [快速开始](#快速开始)
+- [Agent Skills](#agent-skills)
 - [配置说明](#配置说明)
 - [工作流状态机](#工作流状态机)
 - [人工指令](#人工指令)
@@ -194,6 +195,19 @@ jobs:
 
 ---
 
+## Agent Skills
+
+[`skills/`](skills/) 目录随仓库提供两个 skill，任何支持 skill 的 agent（MiMo Desktop、Claude Code 等）都能免翻文档直接使用 GitBot：
+
+| Skill | 作用 |
+|-------|------|
+| [`gitbot`](skills/gitbot/SKILL.md) | 把流水线接入仓库（依赖式）、用 issue 与 `/gitbot` 指令驱动、排查 plan-gate / needs-human / 预算熔断 |
+| [`gitbot-review`](skills/gitbot-review/SKILL.md) | 对任意设计/方案/diff 运行三人证据化评审面板——可独立使用，不依赖流水线 |
+
+安装方式：把对应目录拷进 agent 的 skills 目录（如 `~/.claude/skills/`、`~/.config/mimocode/skills/` 或项目的 `.claude/skills/`），然后直接说「把这个仓库接入 gitbot」「用 gitbot 审核这个设计」。
+
+---
+
 ## 配置说明
 
 非敏感配置在 `gitbot/config.yml`（不存在时自动使用 `gitbot/config.example.yml`）。**切勿把 API Key 写进 YAML**——敏感项一律通过 Actions Secrets 注入环境变量。
@@ -337,6 +351,8 @@ wire_api = "chat"
 .github/workflows/reusable.yml # 依赖式接入的可复用工作流
 action.yml                     # 依赖式接入的 composite action
 examples/consumer-gitbot.yml   # 调用方 workflow 模板
+skills/gitbot/SKILL.md         # Agent skill：接入与运维流水线
+skills/gitbot-review/SKILL.md  # Agent skill：独立三方评审面板
 tests/                         # pytest 套件（状态机/指令/安全/git 操作）
 gitbot/
   config.example.yml           # 非敏感配置模板
