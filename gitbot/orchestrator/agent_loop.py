@@ -1,0 +1,309 @@
+"""内置 agent 执行循环：让 dev/test bot 真正读写文件、跑命令。
+
+外部 agent CLI（claude code 等）可通过 config `implementation.mode: cli` 接管。
+"""
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from .config import ROOT, Settings
+from .llm import LLM
+
+# 在仓库根目录内执行，避免 agent 越权
+WORKSPACE = Path(os.environ.get("GITHUB_WORKSPACE", str(ROOT))).resolve()
+
+BLOCKED_PATTERNS = ("rm -rf /", "mkfs", ":(){", "dd if=", "shutdown", "reboot")
+SENSITIVE_ENV = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
+
+
+def _scrub_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """给执行 agent 的命令一个擦除密钥的环境（密钥生命周期：工具进程拿不到凭据）。"""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not any(s in k.upper() for s in SENSITIVE_ENV)
+    }
+    if extra:
+        env.update(extra)
+    return env
+
+AGENT_TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "list_files",
+            "description": "列出目录下的文件（相对仓库根目录）。",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string", "description": "目录路径，默认 '.'"}},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "读取文件内容。",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "写入文件（覆盖）。父目录会自动创建。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_command",
+            "description": "在仓库根目录执行 shell 命令（如跑测试、安装依赖）。返回 stdout/stderr。",
+            "parameters": {
+                "type": "object",
+                "properties": {"cmd": {"type": "string"}},
+                "required": ["cmd"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "finish",
+            "description": "任务完成时调用，给出总结。之后不要再调用其他工具。",
+            "parameters": {
+                "type": "object",
+                "properties": {"summary": {"type": "string"}},
+                "required": ["summary"],
+            },
+        },
+    },
+]
+
+
+def _safe_path(rel: str) -> Path:
+    p = (WORKSPACE / rel).resolve()
+    if not p.is_relative_to(WORKSPACE):
+        raise ValueError(f"路径越界: {rel}")
+    return p
+
+
+class AgentRunner:
+    def __init__(self, llm: LLM, settings: Settings):
+        self.llm = llm
+        self.settings = settings
+        self.finished = False
+        self.finish_summary = ""
+        self.started = time.time()
+        self.max_seconds = int(settings.get("workflow.max_run_seconds", 1500))
+
+    def _timeout_guard(self) -> None:
+        if time.time() - self.started > self.max_seconds:
+            raise TimeoutError("本次运行时间已用尽")
+
+    # ---- tools ----
+
+    def list_files(self, path: str = ".") -> str:
+        self._timeout_guard()
+        base = _safe_path(path)
+        if not base.exists():
+            return f"目录不存在: {path}"
+        entries = []
+        for child in sorted(base.rglob("*")):
+            rel = child.relative_to(WORKSPACE)
+            if any(part in {"__pycache__", ".git", "node_modules", ".venv"} for part in rel.parts):
+                continue
+            if child.is_file():
+                entries.append(str(rel))
+            if len(entries) >= 500:
+                entries.append("... (截断)")
+                break
+        return "\n".join(entries) or "(空目录)"
+
+    def read_file(self, path: str) -> str:
+        self._timeout_guard()
+        p = _safe_path(path)
+        if not p.is_file():
+            return f"文件不存在: {path}"
+        text = p.read_text(encoding="utf-8", errors="replace")
+        return text[:30000]
+
+    def write_file(self, path: str, content: str) -> str:
+        self._timeout_guard()
+        p = _safe_path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        return f"已写入 {path}（{len(content)} 字符）"
+
+    def run_command(self, cmd: str) -> str:
+        self._timeout_guard()
+        low = cmd.lower()
+        for pat in BLOCKED_PATTERNS:
+            if pat in low:
+                return f"命令被拒绝（危险模式 {pat}）"
+        cmd_timeout = int(self.settings.get("implementation.turn_timeout", 120))
+        try:
+            proc = subprocess.run(
+                cmd,
+                shell=True,
+                cwd=WORKSPACE,
+                capture_output=True,
+                text=True,
+                timeout=cmd_timeout,
+                env=_scrub_env(),
+            )
+        except subprocess.TimeoutExpired:
+            return f"命令超时（{cmd_timeout}s）"
+        out = (proc.stdout or "")[-8000:]
+        err = (proc.stderr or "")[-4000:]
+        return f"exit={proc.returncode}\nstdout:\n{out}\nstderr:\n{err}"
+
+    def finish(self, summary: str) -> str:
+        self.finished = True
+        self.finish_summary = summary
+        return "OK"
+
+    def executor(self) -> dict[str, Callable[..., str]]:
+        return {
+            "list_files": self.list_files,
+            "read_file": self.read_file,
+            "write_file": self.write_file,
+            "run_command": self.run_command,
+            "finish": self.finish,
+        }
+
+
+def run_builtin_agent(llm: LLM, settings: Settings, system_prompt: str, task: str) -> str:
+    """跑一个完整的 agent 会话，返回 finish 的 summary（或超时说明）。"""
+    runner = AgentRunner(llm, settings)
+    max_turns = int(settings.get("implementation.max_agent_turns", 40))
+    try:
+        result = llm.tool_loop(
+            system_prompt,
+            task,
+            AGENT_TOOLS,
+            runner.executor(),
+            max_turns=max_turns,
+        )
+    except TimeoutError as exc:
+        return f"（中断）{exc}；已完成进度请查看工作区改动。"
+    return runner.finish_summary or result
+
+
+# ---- Codex CLI（默认执行器：OpenAI 原生协议，任意兼容端点可直连）----
+
+def _codex_home() -> Path:
+    """隔离的 CODEX_HOME：不覆盖用户本机的 ~/.codex 配置。"""
+    home = WORKSPACE / "gitbot" / ".run-cache" / "codex-home"
+    home.mkdir(parents=True, exist_ok=True)
+    return home
+
+
+def ensure_codex_config(settings: Settings) -> Path:
+    """生成 Codex 用户级配置（model_providers 只能放用户级 config.toml）。
+
+    base_url / api_key 直接复用 GITBOT_BASE_URL / GITBOT_API_KEY：
+    api_key 通过 env_key 引用环境变量，不写入配置文件。
+    """
+    home = _codex_home()
+    provider = "gitbot"
+    sandbox = settings.get("implementation.codex_sandbox", "danger-full-access")
+    wire_api = settings.get("implementation.codex_wire_api", "chat")
+    cfg = home / "config.toml"
+    cfg.write_text(
+        "# 由 GitBot 自动生成，勿手改（每次运行覆盖）\n"
+        f'model = "{settings.model}"\n'
+        f'model_provider = "{provider}"\n'
+        'approval_policy = "never"\n'
+        f'sandbox_mode = "{sandbox}"\n'
+        "\n"
+        f"[model_providers.{provider}]\n"
+        'name = "GitBot gateway"\n'
+        f'base_url = "{settings.base_url}"\n'
+        'env_key = "GITBOT_API_KEY"\n'
+        f'wire_api = "{wire_api}"\n'
+        "\n"
+        "# 密钥生命周期：codex 的 shell 工具拿不到任何凭据（API 层单独经 env_key 取 key）\n"
+        "[shell_environment_policy]\n"
+        'inherit = "core"\n'
+        "ignore_default_excludes = false\n"
+        "[shell_environment_policy.filters]\n"
+        '"GITHUB_*" = "exclude"\n'
+        '"GITBOT_*" = "exclude"\n'
+        '"*KEY*" = "exclude"\n'
+        '"*TOKEN*" = "exclude"\n'
+        '"*SECRET*" = "exclude"\n',
+        encoding="utf-8",
+    )
+    return cfg
+
+
+def run_codex_agent(settings: Settings, task: str) -> str:
+    """以 codex exec 无头执行一个开发/测试会话，返回最终总结。
+
+    任务经 stdin 传入（避免参数转义问题），最终消息写入 -o 文件。
+    codex 不存在时抛 FileNotFoundError，由调用方回退内置循环。
+    """
+    home = _codex_home()
+    ensure_codex_config(settings)
+    task_file = home / "task.md"
+    out_file = home / "last-message.md"
+    task_file.write_text(task, encoding="utf-8")
+    if out_file.exists():
+        out_file.unlink()
+
+    timeout = int(settings.get("implementation.codex_timeout_seconds", 1500))
+    extra = settings.get("implementation.codex_extra_flags", "") or ""
+    cmd = ["codex", "exec", "--ephemeral", "-o", str(out_file)]
+    if extra:
+        cmd += shlex.split(extra)
+
+    # 只给 codex 进程 API 凭据（env_key 引用），GITHUB_TOKEN 等不进它的环境
+    env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
+    env["CODEX_HOME"] = str(home)
+
+    proc = subprocess.run(
+        cmd,
+        input=task,
+        cwd=WORKSPACE,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+    summary = out_file.read_text(encoding="utf-8") if out_file.exists() else (proc.stdout or "").strip()
+    if proc.returncode != 0:
+        err = (proc.stderr or "")[-3000:]
+        return f"codex exec 退出码 {proc.returncode}\n{summary}\n--- stderr ---\n{err}"
+    return summary or "（codex 无输出）"
+
+
+def run_external_cli(settings: Settings, task_file: Path) -> str:
+    """调用外部 agent CLI。命令模板中的 {task} 替换为任务文件路径。"""
+    tmpl = settings.get("implementation.cli_command", "") or ""
+    if not tmpl:
+        return "未配置 implementation.cli_command"
+    cmd = tmpl.replace("{task}", shlex.quote(str(task_file)))
+    proc = subprocess.run(cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True, timeout=3000)
+    out = (proc.stdout or "")[-8000:]
+    err = (proc.stderr or "")[-4000:]
+    return f"exit={proc.returncode}\n{out}\n{err}"
