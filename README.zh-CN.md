@@ -31,6 +31,7 @@ GitBot 是一个**开源、原生跑在 GitHub 上的多智能体软件工程流
 - [Agent Skills](#agent-skills)
 - [配置说明](#配置说明)
 - [工作流状态机](#工作流状态机)
+- [质量门禁](#质量门禁每道工序凭出口标准流转)
 - [人工指令](#人工指令)
 - [目录结构](#目录结构)
 - [定制扩展](#定制扩展)
@@ -240,6 +241,12 @@ policy:
   max_fix_cycles: 3           # 修复轮数上限，超限移交人工
   pr_self_heal: true          # gitbot PR 的 CI 失败自动进修复循环
 
+quality:
+  test_command: ""            # 提交前硬门禁：如 "pytest -q" / "npm test"
+  lint_command: ""            # 提交前硬门禁：如 "ruff check ." / "npm run lint"
+  timeout_seconds: 600        # 单条门禁命令超时
+  commit_wip_on_failure: true # 失败时 WIP 只留在功能分支（绝不进主干、不开 PR）
+
 implementation:
   mode: codex                 # codex | builtin | cli
   codex_sandbox: danger-full-access  # Actions 隔离环境；本机请用 workspace-write
@@ -318,6 +325,26 @@ wire_api = "chat"
 - Job `timeout-minutes` 与 `workflow.max_run_seconds` 双重限制单次消耗；退出前先保存状态。
 - `concurrency: group: gitbot` + `cancel-in-progress: false`：同一仓库任意时刻只有一个编排在跑，排队而非互踩。
 - 自动修复超过 `policy.max_fix_cycles` 后，issue 打上 `gitbot:needs-human` 并释放流水线，处理下一 issue。
+
+---
+
+## 质量门禁——每道工序凭出口标准流转
+
+每个交接点都有硬性出口标准，不达标不流入下道工序：
+
+| 工序 | 出口标准（强制） |
+|------|------------------|
+| 需求分析 | 验收标准可测试；歧义逐条标注假设 |
+| 方案设计 | ≥2 个真实候选；测试策略覆盖每条验收标准 |
+| 技术评审 | 问题单须带证据（测试/复现/file:line）；无未闭环高危 |
+| **开发实施** | **`quality.lint_command` + `quality.test_command` 双绿**（编排器提交前用同一组命令复检，不过打回修复） |
+| 测试验收 | 逐条验收标准 PASS 且附证据；末行 `VERDICT: PASS` |
+| 发布准备 | 清单可执行（每项有验证方式） |
+| 红蓝对抗 | 量化指标（尝试/逃逸/FRR）+ 可解析的问题单 |
+| 合并 | 全链绿 + PR CI 无失败；合并失败转人工 |
+
+开发的底线是「**自测通过、lint 干净才提交**」——由编排器强制执行，不靠自觉。
+配置 `quality.test_command` 与 `quality.lint_command`（与 `AGENTS.md` 一致）即启用硬门禁。
 
 ---
 

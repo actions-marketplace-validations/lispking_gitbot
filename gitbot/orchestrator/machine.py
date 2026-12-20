@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from typing import Any
 
 from . import bots
-from .config import Settings
+from .agent_loop import _scrub_env
+from .config import WORKSPACE, Settings
 from .github_ops import Github
 from .llm import LLM
 from .state import BotState, Phase, reset_for_new_issue
@@ -372,6 +374,8 @@ class Machine:
         self.gh.ensure_branch(branch)
 
         result = bots.developer_bot(self.llm, self.settings, issue, state)
+        if not self._gate_or_route_to_fix(state, issue, branch, "实施"):
+            return
         self.gh.commit_and_push(f"feat: implement #{issue['number']} [gitbot]", branch)
         self.gh.checkout_base()
         _write_doc(issue["number"], "04-implementation.md", result)
@@ -495,6 +499,8 @@ class Machine:
         branch = f"gitbot/issue-{issue['number']}"
         self.gh.ensure_branch(branch)
         result = bots.developer_bot(self.llm, self.settings, issue, state)
+        if not self._gate_or_route_to_fix(state, issue, branch, f"修复第 {state.fix_attempts} 轮"):
+            return
         self.gh.commit_and_push(f"fix: address findings for #{issue['number']} [gitbot]", branch)
         self.gh.checkout_base()
         _write_doc(issue["number"], "04-implementation.md", result)
@@ -505,6 +511,55 @@ class Machine:
         )
         state.note(Phase.FIX, f"第 {state.fix_attempts} 轮修复完成")
         state.phase = Phase.TEST
+
+    def _run_quality_gates(self) -> tuple[bool, str]:
+        """开发/修复提交前的硬门禁：lint + test 不绿不流转（quality.* 配置，未配置则放行）。"""
+        gates = [
+            ("lint", str(self.settings.get("quality.lint_command", "") or "").strip()),
+            ("test", str(self.settings.get("quality.test_command", "") or "").strip()),
+        ]
+        gates = [(n, c) for n, c in gates if c]
+        if not gates:
+            return True, "（未配置 quality.lint_command / quality.test_command，跳过硬门禁）"
+        timeout = int(self.settings.get("quality.timeout_seconds", 600) or 600)
+        report: list[str] = []
+        passed = True
+        for name, cmd in gates:
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    shell=True,
+                    cwd=str(WORKSPACE),
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    env=_scrub_env(),
+                )
+                ok = proc.returncode == 0
+                tail = ((proc.stdout or "") + "\n" + (proc.stderr or ""))[-1500:]
+                report.append(f"### {name}：`{cmd}` → {'✅ 通过' if ok else '❌ 失败'}\n```\n{tail}\n```")
+                passed = passed and ok
+            except subprocess.TimeoutExpired:
+                report.append(f"### {name}：`{cmd}` → ❌ 超时（{timeout}s）")
+                passed = False
+        return passed, "\n".join(report)
+
+    def _gate_or_route_to_fix(self, state: BotState, issue: dict[str, Any], branch: str, verb: str) -> bool:
+        """质量门禁：通过返回 True 继续提交流转；失败则保存 WIP 并转修复。"""
+        ok, gate_report = self._run_quality_gates()
+        if ok:
+            return True
+        if bool(self.settings.get("quality.commit_wip_on_failure", True)):
+            self.gh.commit_and_push(f"wip: quality gate failed for #{issue['number']} [gitbot]", branch)
+        self.gh.checkout_base()
+        self.gh.comment(
+            issue["number"],
+            f"🚧 **质量门禁未通过**（{verb}），不进入测试/合并，转修复循环。\n\n{gate_report[:1500]}",
+        )
+        state.artifacts["fix_context"] = f"质量门禁失败（lint/test 未过），必须先修复：\n{gate_report[:3000]}"
+        state.note(state.phase, "质量门禁未通过")
+        state.phase = Phase.FIX
+        return False
 
     def _merge_pr_after_evaluation(self, state: BotState, issue: dict[str, Any]) -> bool:
         """评估全绿后的 PR 合并门。返回 False 表示本次不收尾（转自愈/转人工）。"""

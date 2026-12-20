@@ -218,3 +218,76 @@ def test_red_ci_blocks_merge_and_routes_to_fix(machine_factory, fake_gh, setting
     assert st.phase is Phase.FIX and not fake_gh.merged
     assert "ci/test" in st.artifacts.get("fix_context", "")
     assert 53 not in fake_gh.closed
+
+
+def test_quality_gate_blocks_impl_and_routes_to_fix(machine_factory, fake_gh, settings, stub_agents):
+    """lint/test 不绿：不建 PR、不进测试，带报告转修复。"""
+    settings.raw["quality"] = {"test_command": "false", "lint_command": "true", "timeout_seconds": 30}
+    fake_gh.issues[60] = {
+        "number": 60, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    reset_for_new_issue(st, 60, "f")
+    st.phase = Phase.IMPLEMENT
+    m.run(st, steps=1)
+    assert st.phase is Phase.FIX
+    assert not fake_gh.prs, "门禁未过不应创建 PR"
+    assert "质量门禁失败" in st.artifacts.get("fix_context", "")
+    bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
+    assert any("质量门禁未通过" in b for b in bodies)
+
+
+def test_quality_gate_pass_flows_to_test(machine_factory, fake_gh, settings, stub_agents):
+    settings.raw["quality"] = {"test_command": "true", "lint_command": "true", "timeout_seconds": 30}
+    fake_gh.issues[61] = {
+        "number": 61, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 61, "f")
+    st.phase = Phase.IMPLEMENT
+    m.run(st, steps=1)
+    assert st.phase is Phase.TEST and fake_gh.prs, "门禁通过应建 PR 并进测试"
+
+
+def test_quality_gate_absent_is_passthrough(machine_factory, fake_gh, settings, stub_agents):
+    fake_gh.issues[62] = {
+        "number": 62, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 62, "f")
+    st.phase = Phase.IMPLEMENT
+    m.run(st, steps=1)
+    assert st.phase is Phase.TEST
+
+
+def test_quality_gate_fail_in_fix_respects_cycle_cap(machine_factory, fake_gh, settings, stub_agents):
+    settings.raw["quality"] = {"test_command": "false", "lint_command": "", "timeout_seconds": 30}
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 2, "auto_file_bugs": False}
+    fake_gh.issues[63] = {
+        "number": 63, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 63, "f")
+    st.phase = Phase.FIX
+    for _ in range(8):
+        m.run(st, steps=1)
+        if st.phase is Phase.WAITING_ISSUE:
+            break
+    assert stub_agents["dev"] == 2
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(63, [])

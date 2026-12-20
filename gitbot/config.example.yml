@@ -70,6 +70,16 @@ implementation:
   # 内置 agent 单条命令超时（秒）
   turn_timeout: 120
 
+quality:
+  # 开发/修复「提交前」硬门禁：在功能分支上执行，任何一项失败则不进入测试/合并，转修复循环。
+  # 与 AGENTS.md 里声明的命令保持一致；留空则跳过（不建议）。
+  test_command: ""            # 如：pytest -q / npm test / make test
+  lint_command: ""            # 如：ruff check . / npm run lint / make lint
+  # 单条门禁命令超时（秒）
+  timeout_seconds: 600
+  # 门禁失败时是否仍把 WIP 推到功能分支保存（防止 runner 回收丢代码；不进主干、不开 PR）
+  commit_wip_on_failure: true
+
 labels:
   # 由 gitbot 管理的 issue 标签
   target: "gitbot:target"          # 待处理的产品需求

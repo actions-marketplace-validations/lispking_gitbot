@@ -181,6 +181,7 @@ workflow 申明 `contents: write` + `issues: write` + `pull-requests: write`（G
 5. **误伤生产**：`auto_merge` 只在评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后执行合并；合并失败 park 转人工；`auto_merge: false` 可退回人工合并。bot 写的代码永不绕过评估直接进主干。
 6. **WIP 隔离**：崩溃兜底提交只暂存 `gitbot/state` 与 `gitbot/docs`，agent 半成品不会混入基线分支。
 7. **裁决从严**：测试结论解析末行 `VERDICT`（缺行按 FAIL）；红队 findings 解析失败**不放行**，转人工，避免「解析坏了 → 误判通过 → 关 issue」。
+8. **出口标准硬门禁**：开发/修复提交前编排器复检 `quality.lint_command` + `quality.test_command`（与 AGENTS.md 一致），失败仅把 WIP 留在功能分支并转修复循环——「自测通过、符合规范」由机器强制，不靠 agent 自觉。
 
 ## 7. 扩展点
 
@@ -226,5 +227,6 @@ workflow 申明 `contents: write` + `issues: write` + `pull-requests: write`（G
 | 红队量化（逃逸率/FRR） | CyberSecEval | `bots.redteam_bot` metrics JSON → `state.redteam_metrics` |
 | 项目约定文件 `AGENTS.md` | Codex / Jules 惯例 | 根目录 `AGENTS.md`，分析/开发/测试 bot 共同引用 |
 | 供应链防护（Codex 钉版本） | GPT-Pilot 投毒事件教训 | workflow `vars.CODEX_VERSION` → npm 钉版本 |
+| 开发提交硬门禁（lint+test 复检） | 「自测+规范才提交」的工程底线；独立验证优于自觉 | `machine._run_quality_gates`，失败留 WIP 于功能分支并转修复，不进测试/合并 |
 
 **刻意不学的**：多轮辩论（MAD 消融实验显示不稳定优于采样集成，[arXiv:2311.17371](https://arxiv.org/abs/2311.17371)）——本项目多角色的价值在可问责决策记录与跨视角否决，而非辩论轮数；MAST 的失败模式研究（[arXiv:2503.13657](https://arxiv.org/abs/2503.13657)）同样指向「验证缺失」是主要失败源，故优先投资证据化验证而非更多评审角色。

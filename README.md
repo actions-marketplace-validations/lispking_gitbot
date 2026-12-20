@@ -31,6 +31,7 @@ GitBot is an **open-source, GitHub-native multi-agent software engineering pipel
 - [Agent Skills](#agent-skills)
 - [Configuration](#configuration)
 - [Workflow State Machine](#workflow-state-machine)
+- [Quality Gates](#quality-gates--every-stage-earns-its-exit)
 - [Human-in-the-Loop Commands](#human-in-the-loop-commands)
 - [Directory Structure](#directory-structure)
 - [Customization](#customization)
@@ -240,6 +241,12 @@ policy:
   max_fix_cycles: 3           # then escalate to needs-human
   pr_self_heal: true          # failing CI on a gitbot PR auto-triggers the fix loop
 
+quality:
+  test_command: ""            # hard gate before commit: e.g. "pytest -q" / "npm test"
+  lint_command: ""            # hard gate before commit: e.g. "ruff check ." / "npm run lint"
+  timeout_seconds: 600        # per gate command
+  commit_wip_on_failure: true # keep WIP on the feature branch (never reaches main)
+
 implementation:
   mode: codex                 # codex | builtin | cli
   codex_sandbox: danger-full-access  # safe in Actions; use workspace-write locally
@@ -318,6 +325,27 @@ Phases advance one step per run (configurable). State persists in `gitbot/state/
 - Job `timeout-minutes` and `workflow.max_run_seconds` bound each run; state is saved before exit.
 - `concurrency: group: gitbot` + `cancel-in-progress: false` — one orchestrator at a time, queue instead of stomping.
 - If auto-fix exceeds `policy.max_fix_cycles`, the issue gets `gitbot:needs-human` and the pipeline releases for the next issue.
+
+---
+
+## Quality Gates — every stage earns its exit
+
+Each hand-off has a hard exit criterion; work that misses it never flows downstream:
+
+| Stage | Exit criterion (enforced) |
+|-------|---------------------------|
+| Requirements | Acceptance criteria are testable; ambiguities flagged with assumptions |
+| Design | ≥2 real alternatives; test strategy covers every acceptance criterion |
+| Review | Findings are evidence-gated (test / repro / file:line); no open high-severity items |
+| **Implementation** | **`quality.lint_command` + `quality.test_command` both green** (orchestrator re-runs them as a hard gate before commit; failures loop back to fix) |
+| Testing | Every acceptance criterion PASS with evidence; final `VERDICT: PASS` line |
+| Release prep | Checklist is executable (owner + verify method per item) |
+| Red team | Quantified metrics (attempted/escaped/FRR) + parseable findings |
+| Merge | Full chain green + PR CI clean; merge failure parks for human |
+
+The development bar is "self-tested and lint-clean **before** commit" — enforced by the
+orchestrator, not by good intentions. Set `quality.test_command` and
+`quality.lint_command` (mirror your `AGENTS.md`) to switch the gate on.
 
 ---
 
