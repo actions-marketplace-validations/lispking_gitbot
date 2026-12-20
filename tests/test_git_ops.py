@@ -136,7 +136,7 @@ def test_paths_commit_discards_staged_wip(tmp_path):
 
 def test_merge_pr_returns_false_on_not_mergeable_status(tmp_path):
     """真实 GitHub 语义：不可合并返回 405/409/422，merge_pr 须返回 False 而非抛崩整轮。"""
-    work, gh = _mk_repo_with_origin(tmp_path)
+    _, gh = _mk_repo_with_origin(tmp_path)
     from gitbot.orchestrator.github_ops import GithubAPIError
 
     def raise_not_mergeable(method, path, **kw):
@@ -154,7 +154,7 @@ def test_merge_pr_returns_false_on_not_mergeable_status(tmp_path):
 
 def test_merge_pr_still_raises_on_server_errors(tmp_path):
     """服务端/鉴权类错误不能被吞成'未合并'，须继续抛出让上层显式处理。"""
-    work, gh = _mk_repo_with_origin(tmp_path)
+    _, gh = _mk_repo_with_origin(tmp_path)
     from gitbot.orchestrator.github_ops import GithubAPIError
 
     def raise_server(method, path, **kw):
@@ -171,7 +171,7 @@ def test_merge_pr_still_raises_on_server_errors(tmp_path):
 
 def test_get_ci_failures_paginates_check_runs(tmp_path):
     """check-runs 超过一页时不得漏掉后续页的失败项（合并门假绿防线）。"""
-    work, gh = _mk_repo_with_origin(tmp_path)
+    _, gh = _mk_repo_with_origin(tmp_path)
     pages = {
         1: {"check_runs": [{"status": "completed", "conclusion": "failure", "name": "ci/a"}] + [
             {"status": "completed", "conclusion": "success", "name": f"ok/{i}"} for i in range(99)
