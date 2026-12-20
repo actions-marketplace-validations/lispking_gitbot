@@ -22,6 +22,8 @@ _LABEL_DEFAULTS = {
     "in_progress": "gitbot:working",
     "done": "gitbot:done",
     "needs_human": "gitbot:needs-human",
+    "triaged": "gitbot:triaged",
+    "report": "gitbot:report",
 }
 
 
@@ -228,6 +230,7 @@ class Machine:
         self._close_finished_parents()
         if self._sweep_parked_commands(state):
             return True
+        triaged = self._triage_new_issues(state)
         issue = self._pick_issue(state)
         if issue:
             ck = state.checkpoints.pop(str(issue["number"]), None)
@@ -290,7 +293,51 @@ class Machine:
             state.note(Phase.BRAINSTORM, "空闲触发脑洞讨论")
             return True
         state.note(Phase.WAITING_ISSUE, f"暂无待处理 issue（第 {state.idle_runs} 次空转）")
-        return False
+        return triaged
+
+    def _triage_new_issues(self, state: BotState) -> bool:
+        """自动分诊：未打任何 gitbot 标签的新 issue 由 LLM 分类，高置信自动打标接管。"""
+        if not bool(self.settings.get("policy.auto_triage", True)):
+            return False
+        try:
+            issues = self.gh.list_issues(state="open")
+        except Exception:  # noqa: BLE001
+            return False
+        managed = set(self.labels.values())
+        budget = int(self.settings.get("policy.triage_batch", 3) or 3)
+        acted = False
+        for issue in issues:
+            if budget <= 0:
+                break
+            names = {lbl["name"] for lbl in issue.get("labels", [])}
+            if names & managed:
+                continue  # 已带 gitbot 标签（含 triaged/report）：分诊过或在流程内
+            budget -= 1
+            num = issue["number"]
+            try:
+                verdict = bots.triage_bot(self.llm, issue)
+            except Exception:  # noqa: BLE001, S112 - 单条分诊失败不打断整轮，下次再试
+                continue
+            if verdict["confidence"] == "high" and verdict["kind"] in ("bug", "feature"):
+                label = self.labels["bug"] if verdict["kind"] == "bug" else self.labels["target"]
+                self.gh.add_labels(num, [self.labels["triaged"], label])
+                self.gh.comment(
+                    num,
+                    f"🤖 **自动分诊**：判定为 `{verdict['kind']}`，已打 `{label}` 接管流水线。\n\n"
+                    f"依据：{verdict['reason'] or '（无）'}\n\n"
+                    f"_误判请移除标签（或 `/gitbot stop`），人工指定请用 `{self.labels['target']}` / `{self.labels['bug']}`。_",
+                )
+            else:
+                self.gh.add_labels(num, [self.labels["triaged"]])
+                self.gh.comment(
+                    num,
+                    f"🤖 **自动分诊**：类型不确定（`{verdict['kind']}`，置信 {verdict['confidence']}），请人工打标："
+                    f"`{self.labels['target']}`（需求）或 `{self.labels['bug']}`（缺陷）。\n\n"
+                    f"依据：{verdict['reason'] or '（无）'}",
+                )
+            state.note(state.phase, f"分诊 #{num} → {verdict['kind']}/{verdict['confidence']}")
+            acted = True
+        return acted
 
     def _brainstorm(self, state: BotState) -> None:
         ideas = bots.brainstorm_bot(self.llm, state)

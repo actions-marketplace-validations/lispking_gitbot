@@ -159,10 +159,11 @@ class FakeLLM:
     """可控评审口径的 LLM 替身；usage 可驱动预算熔断。"""
 
     def __init__(self):
-        self.mode = "approve"  # approve | revise
+        self.mode = "approve"  # approve | revise | revise_soft
         self.mode_by_prompt: dict[str, str] = {}  # prompt 名片段 -> 裁决
         self.calls = 0
         self.usage = {"in": 0, "out": 0}
+        self.triage_response = {"kind": "feature", "confidence": "high", "reason": "需求清晰"}
 
     def load_prompt(self, name):
         from gitbot.orchestrator.config import PROMPTS_DIR
@@ -199,6 +200,8 @@ class FakeLLM:
         return "ok"
 
     def chat_json(self, system, user, **kw):
+        if "[prompt:triage]" in system:
+            return dict(self.triage_response)
         if "[prompt:brainstorm]" in system:
             return {"ideas": []}
         return {"selected": "A", "rationale": "r", "alternatives": []}

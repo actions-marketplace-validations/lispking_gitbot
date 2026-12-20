@@ -904,3 +904,54 @@ def test_redteam_fix_invalidates_pass_flag(machine_factory, fake_gh, settings, s
     st.phase = Phase.FIX
     m.run(st, steps=1)
     assert not st.artifacts.get("redteam_passed"), "修复入口必须清掉红队通过标记"
+
+
+def test_auto_triage_labels_confident_new_issue(machine_factory, fake_gh, settings, fake_llm):
+    """高置信新 issue 自动打标接管，并打 triaged 防重复分诊。"""
+    fake_llm.triage_response = {"kind": "bug", "confidence": "high", "reason": "正文写明报错"}
+    fake_gh.issues[90] = {
+        "number": 90, "title": "登录报错", "body": "点击登录直接 500", "state": "open", "labels": [],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)
+    names = [lbl["name"] for lbl in fake_gh.issues[90]["labels"]]
+    assert "gitbot:bug" in names and "gitbot:triaged" in names
+    assert any("自动分诊" in c["body"] for c in fake_gh.comments[90])
+
+
+def test_auto_triage_defers_low_confidence_to_human(machine_factory, fake_gh, settings, fake_llm):
+    """低置信只请人工打标，不自动接管（不得进入实施）。"""
+    fake_llm.triage_response = {"kind": "question", "confidence": "low", "reason": "描述含糊"}
+    fake_gh.issues[91] = {
+        "number": 91, "title": "？", "body": "随便问问", "state": "open", "labels": [],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)
+    names = [lbl["name"] for lbl in fake_gh.issues[91]["labels"]]
+    assert names == ["gitbot:triaged"], "低置信不得自动打 target/bug"
+    assert any("人工打标" in c["body"] for c in fake_gh.comments[91])
+    assert st.issue_number is None, "不得接管待人工的 issue"
+
+
+def test_triage_skips_labeled_issues_and_is_idempotent(machine_factory, fake_gh, settings, fake_llm):
+    """已带 gitbot 标签的 issue 不重复分诊；triaged 标记也不再触发 LLM。"""
+    fake_gh.issues[92] = {
+        "number": 92, "title": "旧任务", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    fake_gh.issues[93] = {
+        "number": 93, "title": "已分诊", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:triaged"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)  # 会接管 92（有 target），93/92 都不应被分诊
+    calls = fake_llm.calls
+    m2 = machine_factory()
+    st2 = BotState()
+    fake_gh.issues[92]["labels"] = [{"name": "gitbot:target"}, {"name": "gitbot:done"}]
+    fake_gh.issues[93]["state"] = "closed"
+    m2.run(st2, steps=1)  # 空转一轮
+    assert fake_llm.calls == calls, "已分诊/已打标的 issue 不得再消耗 LLM"

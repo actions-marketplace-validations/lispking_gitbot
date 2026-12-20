@@ -45,6 +45,10 @@ policy:
   #   plan-gate  - 设计+评审后等 /gitbot approve 才实施；bug 除外
   #   manual     - 所有 issue（含 bug）都在计划门等人工批准
   autonomy: full
+  # 自动分诊：新开且未打 gitbot 标签的 issue 由 LLM 分类，高置信自动打标接管；
+  # 低置信只评论请人工打标（triage_batch = 每次运行最多分诊几条）
+  auto_triage: true
+  triage_batch: 3
   # 子任务快速通道：gitbot:subtask 继承父任务设计与验收，跳过需求/设计/评审/发布准备，
   # 直接实施→测试→红蓝（拆分粒度保证单会话可完成，落地更快）
   fast_track_subtasks: true
@@ -107,3 +111,5 @@ labels:
   in_progress: "gitbot:working"    # 正在处理
   done: "gitbot:done"
   needs_human: "gitbot:needs-human"  # 自动流程卡住，待人工；移除此标签可恢复
+  triaged: "gitbot:triaged"        # 已分诊（不再重复分类；低置信也打此标请人工）
+  report: "gitbot:report"          # 周报/汇总类产出，不进流水线

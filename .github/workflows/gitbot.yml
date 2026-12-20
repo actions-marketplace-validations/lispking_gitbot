@@ -35,12 +35,12 @@ jobs:
   orchestrate:
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    # 事件触发只在与 gitbot 相关时启动：带 gitbot 标签的 issue 变更、/gitbot 指令评论，
-    # 或 gitbot 功能分支的 check_suite 出结果（自愈/合并重试即时响应）
+    # 事件触发只在与 gitbot 相关时启动：新开 issue（自动分诊）、带 gitbot 标签的 issue 变更、
+    # /gitbot 指令评论，或 gitbot 功能分支/主干的 check_suite 出结果（自愈/合并重试/回滚）
     if: >-
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'issues' && contains(join(github.event.issue.labels.*.name, ','), 'gitbot')) ||
+      (github.event_name == 'issues' && (github.event.action == 'opened' || contains(join(github.event.issue.labels.*.name, ','), 'gitbot'))) ||
       (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot')) ||
       (github.event_name == 'check_suite' && startsWith(github.event.check_suite.head_branch, 'gitbot/'))
     env:
