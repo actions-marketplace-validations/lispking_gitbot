@@ -389,6 +389,7 @@ Post as a **comment on the issue** being processed — these work at **any pipel
 .github/workflows/reusable.yml # Reusable workflow for dependency adoption
 action.yml                     # Composite action for dependency adoption
 examples/consumer-gitbot.yml   # Ready-to-copy consumer workflow
+scripts/release_notes.py       # Conventional-commit release notes generator
 skills/gitbot/SKILL.md         # Agent skill: install & operate the pipeline
 skills/gitbot-review/SKILL.md  # Agent skill: standalone review panel
 tests/                         # pytest suite (state machine, commands, safety, git ops)
@@ -482,6 +483,17 @@ Summary of the three layers:
 Change personality → prompts. Change flow → state machine. They stay decoupled.
 
 ---
+
+## Releasing (maintainers)
+
+One click replaces the manual release form. **Actions → release → Run workflow**:
+
+- pick `bump` (`patch`/`minor`/`major`) or type an explicit `version` — computed automatically otherwise
+- release notes are generated from the Conventional Commit history since the last tag (grouped by type)
+- the annotated tag, the GitHub Release ("Latest"), and the moving `vN` major tag (`uses: OWNER/gitbot@vN` consumers follow it) are all created for you
+- empty releases are refused (`--fail-on-no-commits`)
+
+The **Publish to the Marketplace** checkbox has no API — tick it once on the first release; every later release updates the Marketplace listing automatically.
 
 ## Advanced: self-host the pipeline (template mode)
 

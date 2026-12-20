@@ -1,0 +1,91 @@
+# 一键发布：自动计算版本号、生成更新说明、打 tag、创建 GitHub Release、移动 vN 主版本 tag
+# 用法：Actions → release → Run workflow → 选 bump（patch/minor/major）或填显式版本号
+# 首次发布请在生成的 release 页面勾选 "Publish this Action to the GitHub Marketplace"（仅首次需要）
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "显式版本号（如 1.2.0 或 v1.2.0），留空则按 bump 自动递增"
+        required: false
+        default: ""
+      bump:
+        description: "自动递增方式（version 留空时生效）"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute version and notes
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          GH_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_VERSION" ]; then
+            VER="${INPUT_VERSION#v}"
+          else
+            LAST=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1)
+            BASE="${LAST:-v0.0.0}"
+            IFS=. read -r MAJ MIN PAT <<< "${BASE#v}"
+            case "${INPUT_BUMP:-patch}" in
+              major) MAJ=$((MAJ+1)); MIN=0; PAT=0 ;;
+              minor) MIN=$((MIN+1)); PAT=0 ;;
+              *)     PAT=$((PAT+1)) ;;
+            esac
+            VER="$MAJ.$MIN.$PAT"
+          fi
+          LAST_TAG=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1)
+          COUNT=$(git rev-list --count ${LAST_TAG:+$LAST_TAG..}HEAD)
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::error::自上一 release 以来没有新提交，取消发布。"
+            exit 1
+          fi
+          python3 scripts/release_notes.py ${LAST_TAG:+--since "$LAST_TAG"} --repo "$GH_REPOSITORY" > notes.md
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          {
+            echo "notes<<EOF_MARK"
+            cat notes.md
+            echo "EOF_MARK"
+          } >> "$GITHUB_OUTPUT"
+          echo "—— 生成的更新说明 ——"; cat notes.md
+
+      - name: Create tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ steps.meta.outputs.version }}
+          NOTES: ${{ steps.meta.outputs.notes }}
+        run: |
+          set -euo pipefail
+          git config user.name "gitbot[bot]"
+          git config user.email "gitbot@users.noreply.github.com"
+          git tag -a "v$VER" -m "Release v$VER"
+          git push origin "v$VER"
+          printf '%s' "$NOTES" > notes.md
+          gh release create "v$VER" \
+            --title "GitBot v$VER" \
+            --notes-file notes.md \
+            --latest \
+            --fail-on-no-commits \
+            --verify-tag
+          # 移动 vN 主版本浮动 tag，供 uses: OWNER/gitbot@vN 消费方跟随
+          MAJOR="${VER%%.*}"
+          git tag -fa "v$MAJOR" -m "Release v$VER"
+          git push -f origin "v$MAJOR"
+          echo "已发布 v$VER，并更新 v$MAJOR → v$VER"

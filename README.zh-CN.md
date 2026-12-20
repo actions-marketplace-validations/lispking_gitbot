@@ -386,6 +386,7 @@ wire_api = "chat"
 .github/workflows/reusable.yml # 依赖式接入的可复用工作流
 action.yml                     # 依赖式接入的 composite action
 examples/consumer-gitbot.yml   # 调用方 workflow 模板
+scripts/release_notes.py       # Conventional Commits 更新说明生成器
 skills/gitbot/SKILL.md         # Agent skill：接入与运维流水线
 skills/gitbot-review/SKILL.md  # Agent skill：独立三方评审面板
 tests/                         # pytest 套件（状态机/指令/安全/git 操作）
@@ -479,6 +480,17 @@ Workflow 仅申请 `contents: write`、`issues: write`、`pull-requests: write`�
 改性格改提示词，改流程改状态机，互不干扰。
 
 ---
+
+## 发布（维护者）
+
+一键替代手动填表。**Actions → release → Run workflow**：
+
+- 选 `bump`（`patch`/`minor`/`major`）或填显式 `version`——留空则自动递增
+- 更新说明由上个 tag 以来的 Conventional Commits 自动生成（按类型分组）
+- annotated tag、GitHub Release（Latest）、`vN` 主版本浮动 tag（`uses: OWNER/gitbot@vN` 的消费方自动跟随）全部自动创建
+- 无新提交时拒绝发布（`--fail-on-no-commits`）
+
+**Publish to the Marketplace** 勾选没有 API——首次发布时在页面勾一次即可，之后的 release 会自动同步到 Marketplace。
 
 ## 进阶：自托管整套流水线（模板模式）
 
