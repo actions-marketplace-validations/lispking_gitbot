@@ -55,11 +55,11 @@ jobs:
     steps:
       - name: 检查配置
         env:
-          GITBOT_BASE_URL: ${{ secrets.GITBOT_BASE_URL }}
+          GITBOT_BASE_URL: ${{ vars.GITBOT_BASE_URL || secrets.GITBOT_BASE_URL }}
           GITBOT_API_KEY: ${{ secrets.GITBOT_API_KEY }}
         run: |
           if [ -z "$GITBOT_BASE_URL" ] || [ -z "$GITBOT_API_KEY" ]; then
-            echo "::error::未配置 GITBOT_BASE_URL / GITBOT_API_KEY。请到 Settings → Secrets and variables → Actions 添加。详见 README.md。"
+            echo "::error::未配置 GITBOT_BASE_URL / GITBOT_API_KEY。GITBOT_BASE_URL 可明文配置（vars 或 workflow 内联），GITBOT_API_KEY 请到 Settings → Secrets 添加。详见 README.md。"
             exit 1
           fi
 
@@ -97,9 +97,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          GITBOT_BASE_URL: ${{ secrets.GITBOT_BASE_URL }}
+          GITBOT_BASE_URL: ${{ vars.GITBOT_BASE_URL || secrets.GITBOT_BASE_URL }}
           GITBOT_API_KEY: ${{ secrets.GITBOT_API_KEY }}
-          GITBOT_MODEL: ${{ secrets.GITBOT_MODEL }}
+          GITBOT_MODEL: ${{ vars.GITBOT_MODEL || secrets.GITBOT_MODEL }}
         run: python -m gitbot.orchestrator
 
       - name: 兜底保存状态与文档

@@ -2,7 +2,7 @@
 # 把 OWNER/gitbot 替换为实际的 GitBot 模板仓库（owner/name）
 #
 # 前置条件：
-#   1. Settings → Secrets 添加 GITBOT_BASE_URL / GITBOT_API_KEY（可选 GITBOT_MODEL）
+#   1. Settings → Secrets 添加 GITBOT_API_KEY；GITBOT_BASE_URL / GITBOT_MODEL 明文写在 with 中即可
 #   2. Settings → Actions → Workflow permissions 设为 Read and write
 #   3. 仓库里放一个 AGENTS.md（测试/构建命令），测试 bot 据此验收
 #
@@ -64,9 +64,9 @@ jobs:
 
       - uses: OWNER/gitbot@v1     # ← 换成实际 owner；钉版本而非分支
         with:
-          base_url: ${{ secrets.GITBOT_BASE_URL }}
+          base_url: https://api.deepseek.com   # 明文配置，按需修改
           api_key: ${{ secrets.GITBOT_API_KEY }}
-          model: ${{ secrets.GITBOT_MODEL }}
+          model: deepseek-flash                # 明文配置，可省略
           steps: ${{ github.event.inputs.steps }}
 
 # ---------------------------------------------------------------------------
@@ -84,5 +84,7 @@ jobs:
 #     uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
 #     with:
 #       gitbot_repo: OWNER/gitbot
-#     secrets: inherit
+#       base_url: https://api.deepseek.com
+#       model: deepseek-flash
+#     secrets: inherit   # 需包含 GITBOT_API_KEY
 # ---------------------------------------------------------------------------

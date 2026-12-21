@@ -19,13 +19,18 @@ on:
         type: string
         required: false
         default: ""
-    secrets:
-      GITBOT_BASE_URL:
+      base_url:
+        description: "OpenAI 兼容接口地址（明文传入即可）"
+        type: string
         required: true
+      model:
+        description: "模型名（明文传入即可，默认 deepseek-flash）"
+        type: string
+        required: false
+        default: "deepseek-flash"
+    secrets:
       GITBOT_API_KEY:
         required: true
-      GITBOT_MODEL:
-        required: false
 
 permissions:
   contents: write
@@ -59,7 +64,7 @@ jobs:
       - name: Run GitBot pipeline
         uses: ./.gitbot-deps
         with:
-          base_url: ${{ secrets.GITBOT_BASE_URL }}
+          base_url: ${{ inputs.base_url }}
           api_key: ${{ secrets.GITBOT_API_KEY }}
-          model: ${{ secrets.GITBOT_MODEL }}
+          model: ${{ inputs.model }}
           steps: ${{ inputs.steps }}

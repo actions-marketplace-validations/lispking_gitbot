@@ -7,13 +7,13 @@ branding:
 
 inputs:
   base_url:
-    description: "OpenAI-compatible API base URL (e.g. https://api.deepseek.com)"
+    description: "OpenAI-compatible API base URL (plaintext is fine, e.g. https://api.deepseek.com)"
     required: true
   api_key:
     description: "API key for the endpoint (prefer passing from Secrets)"
     required: true
   model:
-    description: "Model id served by the endpoint"
+    description: "Model id served by the endpoint (plaintext is fine)"
     required: false
     default: "deepseek-flash"
   steps:
