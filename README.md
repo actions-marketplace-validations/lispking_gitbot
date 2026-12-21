@@ -155,9 +155,9 @@ GitBot is consumed as a **workflow dependency**: your repo keeps one workflow fi
   with: {fetch-depth: 0}
 - uses: OWNER/gitbot@v1        # pin a tag, not a branch
   with:
-    base_url: ${{ secrets.GITBOT_BASE_URL }}
+    base_url: https://api.deepseek.com   # plaintext config, edit as needed
     api_key: ${{ secrets.GITBOT_API_KEY }}
-    model: ${{ secrets.GITBOT_MODEL }}
+    model: deepseek-flash                # plaintext config, optional
 ```
 
 (Steps fragment only — the full workflow with `permissions` (incl. `checks`/`statuses` read) and event filters lives in [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml).)
@@ -170,24 +170,26 @@ jobs:
     uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
     with:
       gitbot_repo: OWNER/gitbot
-    secrets: inherit
+      base_url: https://api.deepseek.com
+      model: deepseek-flash
+    secrets: inherit   # must include GITBOT_API_KEY
 ```
 
 Upgrades are a tag bump (`@v1` → `@v2`). Your overrides live in **your** repo (`gitbot/prompts/`, `gitbot/templates/`, `gitbot/config.yml`), so upgrading never touches your customizations — and state (`gitbot/state/`) and process docs stay in your repo as your own audit trail.
 
 ### 2. Configure the model (OpenAI-compatible)
 
-Repository **Settings → Secrets and variables → Actions**:
+Repository **Settings → Secrets and variables → Actions**: only `GITBOT_API_KEY` needs to be a Secret; `base_url` and `model` can be plaintext (inline in the workflow's `with:` block, or stored as Variables):
 
-| Secret | Required | Description | Example |
-|--------|----------|-------------|---------|
-| `GITBOT_BASE_URL` | ✅ | OpenAI-compatible API base URL | `https://api.openai.com/v1` |
-| `GITBOT_API_KEY` | ✅ | API key | `sk-...` |
-| `GITBOT_MODEL` | optional | Model id (default `deepseek-flash`) | `deepseek-flash` |
+| Name | Type | Required | Description | Example |
+|------|------|----------|-------------|---------|
+| `GITBOT_API_KEY` | Secret | ✅ | API key | `sk-...` |
+| `GITBOT_BASE_URL` | plaintext / Variable | ✅ | OpenAI-compatible API base URL | `https://api.openai.com/v1` |
+| `GITBOT_MODEL` | plaintext / Variable | optional | Model id (default `deepseek-flash`) | `deepseek-flash` |
 
 Works with any OpenAI-compatible service: OpenAI, DeepSeek, Moonshot, Qwen, Xiaomi LLM, third-party gateways, vLLM/Ollama, etc.
 
-Implementation and test bots use **Codex CLI** by default. Codex speaks the OpenAI protocol natively — same `base_url` + key, no protocol proxy. If secrets are missing, the workflow fails fast with a clear setup hint.
+Implementation and test bots use **Codex CLI** by default. Codex speaks the OpenAI protocol natively — same `base_url` + key, no protocol proxy. If configuration is missing, the workflow fails fast with a clear setup hint.
 
 ### 3. Enable Actions write permissions
 
