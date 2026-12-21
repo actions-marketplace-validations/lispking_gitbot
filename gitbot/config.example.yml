@@ -1,5 +1,6 @@
 # GitBot 配置（非敏感部分）。
-# 敏感项（base_url / api_key / model）通过仓库 Secrets 注入环境变量，不要写进本文件。
+# 敏感项（api_key）通过仓库 Secrets 注入环境变量，不要写进本文件；
+# base_url / model 明文配置即可（workflow 的 with: / 仓库 Variables），无需存为 Secret。
 # 复制为 config.yml 后按需修改；config.yml 会被 gitbot 读取。
 
 workflow:
