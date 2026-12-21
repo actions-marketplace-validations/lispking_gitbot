@@ -41,13 +41,15 @@ jobs:
     timeout-minutes: 120
     # 事件触发只在与 gitbot 相关时启动：新开 issue（自动分诊）、带 gitbot 标签的 issue 变更、
     # /gitbot 指令评论，或本仓 gitbot 功能分支/主干的检查出结果（自愈/合并重试/回滚）
+    # 本仓库自身不运行该流水线（模板仓库只作为依赖被其他仓库消费）
     if: >-
-      github.event_name == 'schedule' ||
+      github.repository != 'lispking/gitbot' &&
+      (github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issues' && (github.event.action == 'opened' || contains(join(github.event.issue.labels.*.name, ','), 'gitbot'))) ||
       (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot')) ||
       (github.event_name == 'check_suite' && (startsWith(github.event.check_suite.head_branch, 'gitbot/') || (github.event.check_suite.conclusion == 'failure' && github.event.check_suite.head_branch == github.event.repository.default_branch))) ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && (startsWith(github.event.workflow_run.head_branch, 'gitbot/') || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_branch == github.event.repository.default_branch)))
+      (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && (startsWith(github.event.workflow_run.head_branch, 'gitbot/') || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_branch == github.event.repository.default_branch))))
     env:
       GITBOT_BASE_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}  # schedule 无 payload，回退 ref_name（即默认分支）
       GITBOT_STEPS: ${{ github.event.inputs.steps }}
