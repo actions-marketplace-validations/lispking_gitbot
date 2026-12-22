@@ -181,6 +181,10 @@ def _clean_attempts(raw: Any) -> dict[str, int]:
 
 
 def load_state() -> BotState:
+    parent = STATE_PATH.parent
+    if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+        _prepare_parent(STATE_PATH)
+        return BotState()
     if STATE_PATH.is_symlink() or (STATE_PATH.exists() and not STATE_PATH.is_file()):
         _prepare_file(STATE_PATH)
         return BotState()

@@ -313,3 +313,19 @@ def test_load_state_rejects_symlinked_state_file(tmp_path, monkeypatch):
     st = sm.load_state()
     assert st.phase is Phase.WAITING_ISSUE and st.issue_number is None
     assert not link.exists() and target.read_text(encoding="utf-8") == '{"phase": "done", "issue_number": 99}'
+
+
+def test_load_state_rejects_symlinked_state_directory(tmp_path, monkeypatch):
+    from gitbot.orchestrator import state as sm
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    crafted = outside / "state.json"
+    crafted.write_text('{"phase": "done", "issue_number": 99}', encoding="utf-8")
+    link_dir = tmp_path / "state-link"
+    link_dir.symlink_to(outside)
+    monkeypatch.setattr(sm, "STATE_PATH", link_dir / "state.json")
+    st = sm.load_state()
+    assert st.phase is Phase.WAITING_ISSUE and st.issue_number is None
+    assert not link_dir.is_symlink() and link_dir.is_dir()
+    assert crafted.read_text(encoding="utf-8") == '{"phase": "done", "issue_number": 99}'
