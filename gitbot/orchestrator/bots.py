@@ -229,12 +229,14 @@ def _context_budget(llm: Any = None) -> int:
 
 
 def _issue_context(issue: dict[str, Any], state: Any, llm: Any = None) -> str:
+    """拼装阶段提示词上下文：issue 与所有 artifact 字符串统一按不可信数据包裹后装箱。
+
+    不只 human_feedback：需求/设计摘要、fix_context、评审衍生内容同样来自外部输入
+    或模型回声，都可能夹带注入指令或边界标记，必须与 issue 正文同等对待。
+    """
     budget = _context_budget(llm)
     items = [
-        (
-            f"### {k}\n{untrusted(v) if k == 'human_feedback' else v}",
-            _PRIO.get(k, 50),
-        )
+        (f"### {k}\n{untrusted(v)}", _PRIO.get(k, 50))
         for k, v in (state.artifacts or {}).items()
         if isinstance(v, str) and not k.startswith("_") and k != "subtasks"
     ]
