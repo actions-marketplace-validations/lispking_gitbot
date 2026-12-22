@@ -177,3 +177,29 @@ def test_quality_gate_unexecutable_command_is_failure_not_crash(machine_factory,
     monkeypatch.setattr(gates, "_run_guarded", boom)
     ok, report = machine_factory()._run_quality_gates()
     assert ok is False and "无法执行" in report
+
+
+def test_tool_loop_reports_malformed_json_arguments():
+    tc = SimpleNamespace(id="1", function=SimpleNamespace(name="t", arguments="{bad json"))
+    first = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[tc]))], usage=None)
+    second = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="完成", tool_calls=None))], usage=None)
+    replies = [first, second]
+    captured: list[list[dict]] = []
+
+    def create(**kw):
+        captured.append([dict(m) for m in kw["messages"]])
+        return replies.pop(0)
+
+    llm = LLM.__new__(LLM)
+    llm.settings = cfg.load_settings()
+    llm.model = "m"
+    llm.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    llm._usage = {"in": 0, "out": 0}
+    llm._duration = 0.0
+    llm._lock = threading.Lock()
+    called: list = []
+    tools = [{"type": "function", "function": {"name": "t", "parameters": {}}}]
+    out = llm.tool_loop("s", "u", tools, {"t": lambda **kw: called.append(kw) or "ok"}, max_turns=4)
+    assert out == "完成" and called == [], "参数 JSON 解析失败不得用空参数调用工具"
+    tool_msgs = [m for m in captured[-1] if m.get("role") == "tool"]
+    assert tool_msgs and "不是合法 JSON" in tool_msgs[-1]["content"]

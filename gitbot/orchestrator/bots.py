@@ -546,6 +546,8 @@ def redteam_bot(llm: LLM, issue: dict[str, Any], state: Any) -> tuple[str, list[
     save_doc(issue["number"], "07-redteam-report.md", report)
     if payload is None or not isinstance(payload.get("findings"), list):
         return report, None  # 缺 findings 键或为 null 视为解析失败，宁可转人工不放行
+    if not all(isinstance(f, dict) for f in payload["findings"]):
+        return report, None  # 含非对象条目同样是解析失败：不得让后续 f.get 崩掉流水线
     metrics = payload.get("metrics") or {}
 
     def _as_int(v: Any) -> int:
@@ -561,7 +563,9 @@ def redteam_bot(llm: LLM, issue: dict[str, Any], state: Any) -> tuple[str, list[
         metrics["escaped"] = escaped
         metrics["escape_rate"] = round(escaped / attempted, 3) if attempted else 0.0
         state.redteam_metrics = metrics
-    return report, list(payload.get("findings") or [])
+    else:
+        state.redteam_metrics = {}  # 脏/缺失指标不得沿用上一轮旧值
+    return report, list(payload["findings"])
 
 
 # ---------- diff 级代码评审（合并前实现质量门） ----------
@@ -574,6 +578,7 @@ def split_diff_chunks(diff: str, max_chars: int = DIFF_CHUNK_CHARS) -> list[str]
 
     保证所有内容都被审到（不再静默截断丢尾部），每片不超过 max_chars。
     """
+    max_chars = max(1, max_chars)
     if len(diff) <= max_chars:
         return [diff]
     parts = [p for p in re.split(r"(?=^diff --git )", diff, flags=re.MULTILINE) if p]
@@ -624,8 +629,13 @@ def diff_review_bot(
             save_doc(issue["number"], "08-diff-review.md", report)
             return report, None  # 缺 findings 键或为 null：无法裁决，宁可转人工不放行
         # 证据门：detail 是证据载体（file:line/diff 片段），纯风格意见不计问题单
-        for f in payload.get("findings") or []:
-            if isinstance(f, dict) and str(f.get("detail") or "").strip():
+        raw_findings = payload["findings"]
+        if not all(isinstance(f, dict) for f in raw_findings):
+            report = "\n\n".join(reports)
+            save_doc(issue["number"], "08-diff-review.md", report)
+            return report, None  # 非对象条目属于解析失败，宁可转人工不放行
+        for f in raw_findings:
+            if str(f.get("detail") or "").strip():
                 findings.append(f)
     report = "\n\n".join(reports)
     save_doc(issue["number"], "08-diff-review.md", report)
@@ -650,12 +660,18 @@ def brainstorm_bot(llm: LLM, state: Any) -> list[dict[str, str]]:
         discussion.append(f"### {persona}\n{text}")
 
     summarizer = "\n".join(discussion)
-    picked = llm.chat_json(
-        system + "\n你是主持人，负责收敛结论。",
-        f"{summarizer}\n\n请选出最值得立刻开工的 1-3 个点子，输出 JSON："
-        f'{{"ideas": [{{"title": "...", "audience": "...", "pain": "...", "mvp": "...", "why_now": "...", "issue_body": "可直接当 issue 的完整描述"}}]}}',
-        temperature=0.4,
-    )
-    ideas = picked.get("ideas", []) if isinstance(picked, dict) else []
+    try:
+        picked = llm.chat_json(
+            system + "\n你是主持人，负责收敛结论。",
+            f"{summarizer}\n\n请选出最值得立刻开工的 1-3 个点子，输出 JSON："
+            f'{{"ideas": [{{"title": "...", "audience": "...", "pain": "...", "mvp": "...", "why_now": "...", "issue_body": "可直接当 issue 的完整描述"}}]}}',
+            temperature=0.4,
+        )
+    except (ValueError, TypeError):
+        picked = {}  # 脑洞是空闲增强路径：收敛 JSON 解析失败不得炸掉整轮运行
+    if not isinstance(picked, dict):
+        picked = {}
+    raw_ideas = picked.get("ideas")
+    ideas = [i for i in raw_ideas if isinstance(i, dict)] if isinstance(raw_ideas, list) else []
     save_doc(0, "brainstorm.md", summarizer + "\n\n## 收敛结论\n" + json.dumps(picked, ensure_ascii=False, indent=2))
     return ideas

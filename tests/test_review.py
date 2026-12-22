@@ -245,3 +245,63 @@ def test_register_findings_counts_only_new():
     n2 = bots._register_findings(st, "架构师", 2, [{"issue": "a", "evidence": "e2", "severity": "low"}])
     n3 = bots._register_findings(st, "架构师", 2, [{"issue": "b", "evidence": "e", "severity": "low"}])
     assert (n1, n2, n3) == (1, 0, 1), "reopen 不计新增，早停判据只看新问题"
+
+
+def test_redteam_rejects_non_object_findings_and_clears_stale_metrics():
+    class _LLM:
+        def __init__(self, reply):
+            self.reply = reply
+
+        def load_prompt(self, name):
+            return "p"
+
+        def chat(self, *a, **k):
+            return self.reply
+
+    issue = {"number": 1, "title": "t", "body": "b"}
+    st = BotState()
+    _, findings = bots.redteam_bot(_LLM('```json\n{"findings": ["坏条目"]}\n```'), issue, st)
+    assert findings is None, "findings 含非对象条目须按解析失败转人工，不得放任崩溃/放行"
+    st.redteam_metrics = {"escaped": 9}
+    _, findings = bots.redteam_bot(_LLM('```json\n{"findings": [], "metrics": "oops"}\n```'), issue, st)
+    assert findings == [] and st.redteam_metrics == {}, "脏指标不得沿用上一轮旧值"
+
+
+def test_brainstorm_tolerates_bad_convergence_payload():
+    class _LLM:
+        def __init__(self, payload=None, error=False):
+            self.payload = payload
+            self.error = error
+
+        def load_prompt(self, name):
+            return "p"
+
+        def chat(self, *a, **k):
+            return "发言"
+
+        def chat_json(self, *a, **k):
+            if self.error:
+                raise ValueError("bad json")
+            return self.payload
+
+    assert bots.brainstorm_bot(_LLM({"ideas": "not-a-list"}), BotState()) == []
+    assert bots.brainstorm_bot(_LLM(error=True), BotState()) == []
+    mixed = [{"title": "ok"}, "bad"]
+    assert bots.brainstorm_bot(_LLM({"ideas": mixed}), BotState()) == [{"title": "ok"}]
+
+
+def test_split_diff_chunks_clamps_nonpositive_limit():
+    chunks = bots.split_diff_chunks("abcdef", max_chars=0)
+    assert "".join(chunks) == "abcdef" and all(len(c) == 1 for c in chunks)
+
+
+def test_diff_review_rejects_non_object_findings():
+    class _LLM:
+        def load_prompt(self, name):
+            return "p"
+
+        def chat(self, *a, **k):
+            return '```json\n{"findings": ["坏条目"]}\n```'
+
+    report, findings = bots.diff_review_bot(_LLM(), {"number": 2, "title": "t", "body": "b"}, BotState(), "diff --git a b")
+    assert "坏条目" in report and findings is None

@@ -184,15 +184,24 @@ class LLM:
 
             for tc in msg.tool_calls:
                 name = tc.function.name
-                try:
-                    args = json.loads(tc.function.arguments or "{}")
-                except json.JSONDecodeError:
-                    args = {}
+                raw_args = tc.function.arguments
+                error = ""
+                if isinstance(raw_args, dict):
+                    args = raw_args
+                else:
+                    try:
+                        args = json.loads(raw_args or "{}")
+                    except (json.JSONDecodeError, TypeError):
+                        args = {}
+                        error = "错误: 工具参数不是合法 JSON"
+                    else:
+                        if not isinstance(args, dict):
+                            error = "错误: 工具参数必须是 JSON 对象"
                 fn = executor.get(name)
                 if fn is None:
                     result = f"错误: 未知工具 {name}"
-                elif not isinstance(args, dict):
-                    result = "错误: 工具参数必须是 JSON 对象"
+                elif error:
+                    result = error
                 else:
                     try:
                         result = str(fn(**args))
