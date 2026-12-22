@@ -37,7 +37,28 @@ SERVER_HOST=$(printf '%s' "$SERVER_URL" \
   | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://##; s#/.*$##' | tr -cd 'A-Za-z0-9.:-')
 if [ -z "$SERVER_HOST" ]; then SERVER_HOST="github.com"; fi
 ASKPASS="$ASKPASS_DIR/askpass.sh"
-printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*)\n    case "$1" in\n      *//%s/*|*@%s/*|*//%s:*/*|*@%s:*/*) echo "${GITBOT_GIT_TOKEN}" ;;\n      *) false ;;\n    esac ;;\nesac\n' "$SERVER_HOST" "$SERVER_HOST" "$SERVER_HOST" "$SERVER_HOST" > "$ASKPASS"
+cat > "$ASKPASS" <<EOF
+#!/bin/sh
+HOST="$SERVER_HOST"
+case "\$1" in
+  *[Uu]sername*) echo "x-access-token" ;;
+  *[Pp]assword*)
+    rest=\${1#*://}
+    case "\$rest" in
+      "\$1") false ;;
+      *)
+        authority=\${rest%%[/?#]*}
+        authority=\${authority%%\'*}
+        authority=\${authority%%\"*}
+        authority=\${authority%% *}
+        authority=\${authority##*@}
+        case "\$authority" in
+          "\$HOST"|"\$HOST":*) echo "\${GITBOT_GIT_TOKEN}" ;;
+          *) false ;;
+        esac ;;
+    esac ;;
+esac
+EOF
 chmod 700 "$ASKPASS"
 export GIT_ASKPASS="$ASKPASS"
 

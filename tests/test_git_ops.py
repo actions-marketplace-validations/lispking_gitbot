@@ -361,7 +361,12 @@ def test_askpass_only_answers_exact_platform_host(tmp_path, monkeypatch):
     assert run("Password for 'https://ghe.example.com/':").stdout.strip() == "tok-secret"
     assert run("Password for 'https://user@ghe.example.com/':").stdout.strip() == "tok-secret"
     assert run("Password for 'https://ghe.example.com:8443/':").stdout.strip() == "tok-secret"
-    for evil in ("https://ghe.example.com.evil.com/", "https://evil.example.com/ghe.example.com/"):
+    for evil in (
+        "https://ghe.example.com.evil.com/",
+        "https://evil.example.com/ghe.example.com/",
+        "https://evil.example.com/@ghe.example.com/",
+        "https://evil.example.com?x=@ghe.example.com/",
+    ):
         res = run(f"Password for '{evil}':")
         assert res.returncode != 0 and res.stdout.strip() == ""
 

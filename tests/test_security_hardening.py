@@ -66,7 +66,7 @@ def test_snapshot_script_hardened():
     assert "export GIT_CONFIG_KEY_1=credential.helper" in script, "导出环境须禁用 credential helper"
     assert "export GIT_CONFIG_KEY_2=core.fsmonitor" in script, "导出环境须禁用 fsmonitor"
     assert "SERVER_HOST" in script and "*) false ;;" in script, "askpass 须按平台 host 白名单吐 token"
-    assert "*//%s/*|*@%s/*" in script, "askpass host 必须按边界匹配，不能子串匹配"
+    assert r'authority=\${rest%%[/?#]*}' in script, "askpass 必须按 URL 边界解析 host，不能做子串匹配"
     assert "SERVER_URL=" in script and "remote.origin.url" in script, "快照推送前须钉死 origin，防 remote 被改指向外域"
     assert "exit 1" not in script
 

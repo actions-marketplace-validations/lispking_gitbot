@@ -495,13 +495,22 @@ class Github:
         ask = Path(askdir) / "askpass.sh"
         ask.write_text(
             "#!/bin/sh\n"
-            'case "$1" in\n'
+            "case \"$1\" in\n"
             "  *[Uu]sername*) echo \"x-access-token\" ;;\n"
             "  *[Pp]assword*)\n"
-            f"    case \"$1\" in\n"
-            # 必须以 //host/ 或 @host/ 边界出现：避免 github.com.evil.com 之类的子串绕过
-            f"      *//{host}/*|*@{host}/*|*//{host}:*/*|*@{host}:*/*) echo \"${{GITBOT_GIT_TOKEN}}\" ;;\n"
-            "      *) false ;;\n"
+            "    rest=${1#*://}\n"
+            "    case \"$rest\" in\n"
+            "      \"$1\") false ;;\n"
+            "      *)\n"
+            "        authority=${rest%%[/?#]*}\n"
+            "        authority=${authority%%\\'*}\n"
+            "        authority=${authority%%\\\"*}\n"
+            "        authority=${authority%% *}\n"
+            "        authority=${authority##*@}\n"
+            "        case \"$authority\" in\n"
+            f"          \"{host}\"|\"{host}\":*) echo \"${{GITBOT_GIT_TOKEN}}\" ;;\n"
+            "          *) false ;;\n"
+            "        esac ;;\n"
             "    esac ;;\n"
             "esac\n",
             encoding="utf-8",
