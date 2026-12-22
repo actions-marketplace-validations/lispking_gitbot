@@ -503,3 +503,32 @@ def test_find_pr_skips_malformed_entries(monkeypatch):
 
     monkeypatch.setattr(gh, "_req", lambda *a, **k: [{"number": float("inf")}, "junk"])
     assert gh.find_pr("o:branch", "main") is None
+
+
+def test_save_doc_replaces_symlinked_dirs_and_files(tmp_path, monkeypatch):
+    docs = bots.DOCS_DIR
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setattr(bots, "DOCS_DIR", docs)
+    issue_dir = docs / "issue-8"
+    issue_dir.symlink_to(outside)
+    p = bots.save_doc(8, "x.md", "doc content")
+    assert p == docs / "issue-8" / "x.md"
+    assert not issue_dir.is_symlink() and p.read_text(encoding="utf-8") == "doc content"
+    assert not (outside / "x.md").exists()
+
+    target = outside / "target.txt"
+    target.write_text("KEEP", encoding="utf-8")
+    link = docs / "issue-8" / "y.md"
+    link.symlink_to(target)
+    p2 = bots.save_doc(8, "y.md", "new content")
+    assert p2 == link and not link.is_symlink()
+    assert link.read_text(encoding="utf-8") == "new content"
+    assert target.read_text(encoding="utf-8") == "KEEP"
+
+    bad_docs = tmp_path / "bad-docs"
+    bad_docs.symlink_to(outside)
+    monkeypatch.setattr(bots, "DOCS_DIR", bad_docs)
+    p3 = bots.save_doc(9, "z.md", "safe")
+    assert not bad_docs.is_symlink() and p3.read_text(encoding="utf-8") == "safe"
+    assert not (outside / "z.md").exists()

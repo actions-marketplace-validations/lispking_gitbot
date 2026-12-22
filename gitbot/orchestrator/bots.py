@@ -43,10 +43,20 @@ def _clip(text: str, limit: int) -> str:
 
 
 def save_doc(issue_num: int, name: str, content: str) -> Path:
-    """落盘过程文档：与评论/issue 一样统一擦除疑似密钥（agent 报告可能回声凭据）。"""
+    """落盘过程文档：与评论/issue 一样统一擦除疑似密钥（agent 报告可能回声凭据）。
+
+    同时清理 agent 可能在 docs/issue-* 或目标文件位置植入的符号链接/目录，
+    防止写文档时越出工作区覆盖任意文件。
+    """
+    if DOCS_DIR.is_symlink() or (DOCS_DIR.exists() and not DOCS_DIR.is_dir()):
+        _reset_path(DOCS_DIR)
+    DOCS_DIR.mkdir(parents=True, exist_ok=True)
     d = DOCS_DIR / f"issue-{issue_num}"
+    if d.is_symlink() or (d.exists() and not d.is_dir()):
+        _reset_path(d)
     d.mkdir(parents=True, exist_ok=True)
     p = d / name
+    _reset_path(p)
     p.write_text(redact_secrets(content), encoding="utf-8")
     return p
 
