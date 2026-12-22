@@ -18,13 +18,13 @@
 - **revise**：设计信息不足以安全实施，逐条写入 findings JSON。
 - **reject**：设计不可实现或成本明显不合理。
 
-若非 approve，文末必须输出问题单 JSON（**evidence 必须是缺失的接口签名、测试名或 file:line 证据；纯意见不算问题单**）：
+若非 approve，先写审核意见正文，最后在文末输出**唯一**的问题单 JSON 块（除该 JSON 外不要给其他 JSON 示例；**evidence 必须是缺失的接口签名、测试名或 file:line 证据；纯意见不算问题单**）：
 
 ```json
 {"findings": [{"issue": "缺失/冲突点", "evidence": "接口签名/测试名/file:line", "severity": "high|medium|low"}]}
 ```
 
-之后写审核意见正文。同一问题在多轮出现会标记 reopen，请只在问题仍存在时重复提出。
+同一问题在多轮出现会标记 reopen，请只在问题仍存在时重复提出。
 
 ## 讨论规则
 

@@ -277,7 +277,10 @@ def test_unknown_config_keys_are_warned(capsys):
 # ---------- 四.1 TOML 转义 ----------
 
 def test_codex_config_escapes_toml_values(tmp_path, monkeypatch):
-    import tomllib
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10 回退
+        import tomli as tomllib
 
     monkeypatch.setenv("HOME", str(tmp_path))
     evil_url = 'https://x.example/v1" evil\n[model_providers.pwn]\nbase_url = "https://evil"'
@@ -289,6 +292,25 @@ def test_codex_config_escapes_toml_values(tmp_path, monkeypatch):
     assert data["model_providers"]["gitbot"]["base_url"] == evil_url
     assert "pwn" not in data["model_providers"]
     assert data["sandbox_mode"] == "danger-full-access"
+
+
+def test_runtime_sources_avoid_python311_only_apis():
+    """运行时代码不得使用 3.11+ 独有 API（如 datetime.UTC）：声明 >=3.10 就要真能跑。"""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "gitbot"
+    offenders: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module == "datetime"
+                and any(alias.name == "UTC" for alias in node.names)
+            ):
+                offenders.append(f"{path.relative_to(root)}:{node.lineno} imports datetime.UTC")
+    assert not offenders, offenders
 
 
 # ---------- 二.2 评论增量游标 ----------
@@ -387,3 +409,177 @@ def test_configure_git_skips_rewrite_when_intact_and_self_heals(tmp_path, monkey
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+def test_req_does_not_replay_unsafe_requests_on_network_or_5xx(monkeypatch):
+    """POST/PUT 断网或 5xx 不盲目重放：防重复评论/开单/建 PR 与合并误判。"""
+    import requests
+
+    import gitbot.orchestrator.github_ops as gho
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(gho.time, "sleep", lambda s: sleeps.append(s))
+    gh = Github()
+    session = _FakeSession([requests.ConnectionError("reset")])
+    gh._session = session
+    with pytest.raises(gho.GithubAPIError) as ei:
+        gh._req("POST", "/repos/o/r/issues", json={"title": "x"})
+    assert ei.value.status == 0 and session.calls == 1 and sleeps == []
+
+    session2 = _FakeSession([_resp(503, text="boom")])
+    gh._session = session2
+    with pytest.raises(gho.GithubAPIError) as ei2:
+        gh._req("PUT", "/repos/o/r/pulls/1/merge", json={})
+    assert ei2.value.status == 503 and session2.calls == 1 and sleeps == []
+
+
+def test_req_retries_unsafe_requests_only_on_explicit_rate_limit(monkeypatch):
+    import gitbot.orchestrator.github_ops as gho
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(gho.time, "sleep", lambda s: sleeps.append(s))
+    gh = Github()
+    session = _FakeSession([
+        _resp(429, text="slow down", headers={"Retry-After": "1"}),
+        _resp(201, json_data={"number": 5}),
+    ])
+    gh._session = session
+    assert gh._req("POST", "/repos/o/r/issues", json={"title": "x"}) == {"number": 5}
+    assert session.calls == 2 and sleeps == [1.0]
+
+
+def test_req_still_retries_safe_get_on_5xx(monkeypatch):
+    import gitbot.orchestrator.github_ops as gho
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(gho.time, "sleep", lambda s: sleeps.append(s))
+    gh = Github()
+    session = _FakeSession([_resp(503, text="boom"), _resp(200, json_data={"ok": True})])
+    gh._session = session
+    assert gh._req("GET", "/repos/o/r/issues") == {"ok": True}
+    assert session.calls == 2 and sleeps == [1.0]
+
+
+def test_git_timeout_raises_runtime_error(monkeypatch):
+    import gitbot.orchestrator.github_ops as gho
+
+    captured: dict = {}
+
+    def fake_run(cmd, **kwargs):
+        captured.update(kwargs)
+        raise gho.subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 0))
+
+    monkeypatch.setattr(gho.subprocess, "run", fake_run)
+    gh = Github()
+    with pytest.raises(RuntimeError, match="超时"):
+        gh._git("status")
+    assert captured["stdin"] is gho.subprocess.DEVNULL
+    assert captured["timeout"] == 300
+
+
+def test_retry_after_nonfinite_falls_back_to_backoff(monkeypatch):
+    import gitbot.orchestrator.github_ops as gho
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(gho.time, "sleep", lambda s: sleeps.append(s))
+    gh = Github()
+    gh._session = _FakeSession([
+        _resp(429, text="slow down", headers={"Retry-After": "NaN"}),
+        _resp(200, json_data={"ok": True}),
+    ])
+    assert gh._req("GET", "/repos/o/r/issues") == {"ok": True}
+    assert sleeps == [1.0]
+
+
+def test_req_accepts_empty_headers_override(monkeypatch):
+    gh = Github()
+    seen = {}
+
+    class Resp:
+        status_code = 200
+        content = b"{}"
+        text = "{}"
+
+        def json(self):
+            return {"ok": True}
+
+    def request(method, url, **kw):
+        seen.update(kw)
+        return Resp()
+
+    gh._session = _FakeSession([])
+    gh._session.request = request
+    assert gh._req("GET", "/repos/o/r/issues", headers={}) == {"ok": True}
+    assert seen["headers"]["Accept"] == "application/vnd.github+json"
+
+
+def test_find_pr_skips_malformed_entries(monkeypatch):
+    gh = Github()
+    monkeypatch.setattr(gh, "_req", lambda *a, **k: [
+        None,
+        {"number": "bad"},
+        {"number": True},
+        {"number": 0},
+        {"number": "12", "id": 1},
+    ])
+    assert gh.find_pr("o:branch", "main") == {"number": "12", "id": 1}
+
+    monkeypatch.setattr(gh, "_req", lambda *a, **k: [{"number": float("inf")}, "junk"])
+    assert gh.find_pr("o:branch", "main") is None
+
+
+def test_save_doc_replaces_symlinked_dirs_and_files(tmp_path, monkeypatch):
+    docs = bots.DOCS_DIR
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setattr(bots, "DOCS_DIR", docs)
+    issue_dir = docs / "issue-8"
+    issue_dir.symlink_to(outside)
+    p = bots.save_doc(8, "x.md", "doc content")
+    assert p == docs / "issue-8" / "x.md"
+    assert not issue_dir.is_symlink() and p.read_text(encoding="utf-8") == "doc content"
+    assert not (outside / "x.md").exists()
+
+    target = outside / "target.txt"
+    target.write_text("KEEP", encoding="utf-8")
+    link = docs / "issue-8" / "y.md"
+    link.symlink_to(target)
+    p2 = bots.save_doc(8, "y.md", "new content")
+    assert p2 == link and not link.is_symlink()
+    assert link.read_text(encoding="utf-8") == "new content"
+    assert target.read_text(encoding="utf-8") == "KEEP"
+
+    bad_docs = tmp_path / "bad-docs"
+    bad_docs.symlink_to(outside)
+    monkeypatch.setattr(bots, "DOCS_DIR", bad_docs)
+    p3 = bots.save_doc(9, "z.md", "safe")
+    assert not bad_docs.is_symlink() and p3.read_text(encoding="utf-8") == "safe"
+    assert not (outside / "z.md").exists()
+
+
+def test_comment_cursor_does_not_skip_command_older_than_edited_comment(machine_factory):
+    st = BotState()
+    st.comments_since["61"] = "2025-12-31T00:00:00Z"
+    comments = [
+        _comment(1, "note", "2026-01-02T00:00:00Z"),  # 旧评论后编辑，时间戳晚于指令
+        _comment(2, "/gitbot approve", "2026-01-01T00:00:00Z"),
+    ]
+    m = machine_factory()
+    m._advance_cursor(st, 61, comments)
+    assert st.comments_since["61"] == "2026-01-01T00:00:00Z", "游标不得越过未消费指令的时间戳"
+
+
+def test_inclusive_since_cursor_does_not_skip_same_second_command(machine_factory, fake_gh):
+    """GitHub since 为闭区间：边界评论重返回靠 consumed 去重，同秒新指令不得被跳过。"""
+    fake_gh.issues[63] = {"number": 63, "title": "t", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.comments[63] = [_comment(1, "/gitbot status", "2026-01-01T00:00:00Z")]
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 63, "t")
+    assert m._dispatch_commands(st) is None
+    assert st.comments_since["63"] == "2026-01-01T00:00:00Z"
+    fake_gh.comments[63].append(_comment(2, "/gitbot status", "2026-01-01T00:00:00Z"))
+    assert m._dispatch_commands(st) is None
+    assert fake_gh.comments_since_calls[-1] == (63, "2026-01-01T00:00:00Z")
+    replies = [c for c in fake_gh.comments[63] if "GitBot 状态" in c["body"]]
+    assert len(replies) == 2, "同秒新指令必须执行，且边界旧指令不得重放"

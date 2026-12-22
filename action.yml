@@ -21,7 +21,7 @@ inputs:
     required: false
     default: ""
   token:
-    description: "GitHub token with contents/issues/pull-requests write (defaults to github.token)"
+    description: "GitHub token with contents/issues/pull-requests write (defaults to github.token). Pass a PAT/App token if you rely on PR CI gates, CI self-heal, or the post-merge safety net: pushes and PRs made with github.token do not trigger repository workflows."
     required: false
     default: ""
   codex_version:

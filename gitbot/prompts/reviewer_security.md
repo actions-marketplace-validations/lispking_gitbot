@@ -19,13 +19,11 @@
 - **revise**：存在必须修复的安全问题，逐条写入 findings JSON。
 - **reject**：存在不可接受的安全风险（如明文密钥、无鉴权公开写入）。
 
-若非 approve，文末必须输出问题单 JSON（**evidence 必须是攻击复现步骤、测试名或 file:line 证据；纯意见不算问题单**）：
+若非 approve，先写审核意见正文（每条发现包含：风险描述 → 攻击/滥用场景 → 修复建议），最后在文末输出**唯一**的问题单 JSON 块（除该 JSON 外不要给其他 JSON 示例；**evidence 必须是攻击复现步骤、测试名或 file:line 证据；纯意见不算问题单**）：
 
 ```json
 {"findings": [{"issue": "风险描述", "evidence": "复现步骤/测试名/file:line", "severity": "high|medium|low"}]}
 ```
-
-之后写审核意见正文。每条发现包含：风险描述 → 攻击/滥用场景 → 修复建议。
 
 ## 讨论规则
 

@@ -3,6 +3,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from gitbot.orchestrator.github_ops import Github, GithubAPIError
 
 
@@ -71,6 +73,25 @@ def test_commit_paths_excludes_dependency_dir_and_wip(tmp_path, monkeypatch):
     assert "feature.py" in files2 and "gitbot-deps" not in files2
 
 
+def test_commit_excludes_run_cache_even_without_gitignore(tmp_path, monkeypatch):
+    """调用方仓库漏配 .gitignore 时，裸 add 也不得把 run-cache（任务文件/HOME）带进提交。"""
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    _git(work, "push", "origin", "main")
+    cache = work / "gitbot" / ".run-cache" / "codex-home"
+    cache.mkdir(parents=True)
+    (cache / "task.md").write_text("prompt")
+    (work / ".run-cache").mkdir()
+    (work / ".run-cache" / "tmp.md").write_text("tmp")
+    (work / "feature.py").write_text("f")
+    assert gh.commit_and_push("feat: x", branch="gitbot/issue-8") is True
+    files = _git(work, "show", "--name-only", "--format=", "HEAD").stdout
+    assert "feature.py" in files
+    assert "task.md" not in files and "tmp.md" not in files, "run-cache 不得入库"
+
+
 def test_configure_git_keeps_token_out_of_git_config(tmp_path, monkeypatch):
     work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     (work / "base.txt").write_text("base")
@@ -132,6 +153,26 @@ def test_paths_commit_discards_staged_wip(tmp_path, monkeypatch):
     assert "state.json" in files and "wip_code.py" not in files
     staged = _git(work, "diff", "--cached", "--name-only").stdout
     assert "wip_code.py" not in staged, "暂存区应被清理"
+
+
+def test_checkout_base_force_discards_conflicting_wip(tmp_path, monkeypatch):
+    """崩溃恢复：功能分支已有提交且脏文件阻塞普通 checkout 时，force=True 须能切回基线。"""
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    _git(work, "push", "origin", "main")
+    _git(work, "checkout", "-b", "gitbot/issue-7")
+    (work / "base.txt").write_text("branch change")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "impl")
+    _git(work, "push", "origin", "gitbot/issue-7")
+    (work / "base.txt").write_text("dirty wip")  # 未提交 WIP，阻塞普通 checkout
+    with pytest.raises(RuntimeError):
+        gh.checkout_base()
+    gh.checkout_base(force=True)
+    assert _git(work, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() == "main"
+    assert (work / "base.txt").read_text() == "base"
 
 
 def test_merge_pr_returns_false_on_not_mergeable_status(tmp_path, monkeypatch):
@@ -215,6 +256,97 @@ def test_get_ci_state_and_wait_for_ci(tmp_path, monkeypatch):
     fake_req.runs = [{"status": "completed", "conclusion": "success", "name": "a"}]
     assert gh.get_ci_state("s") == "passing"
     assert gh.wait_for_ci("s", timeout_seconds=0) == "passing"
+
+
+def test_cancelled_check_only_fails_without_any_success(tmp_path, monkeypatch):
+    """并发取消（push+PR 同 sha 双触发）留下 cancelled 时：有绿检查即放行，独苗 cancelled 仍判红。"""
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+
+    def fake_req(method, path, **kw):
+        if path.endswith("/check-runs"):
+            return {"check_runs": fake_req.runs}
+        return {"statuses": []}
+
+    gh._req = fake_req
+    fake_req.runs = [
+        {"status": "completed", "conclusion": "cancelled", "name": "ci/push"},
+        {"status": "completed", "conclusion": "success", "name": "ci/pr"},
+    ]
+    assert gh.get_ci_state("s") == "passing"
+    assert gh.get_ci_failures("s") == []
+
+    fake_req.runs = [{"status": "completed", "conclusion": "cancelled", "name": "ci/push"}]
+    assert gh.get_ci_state("s") == "failing"
+    assert gh.get_ci_failures("s") == ["ci/push"]
+
+    fake_req.runs = [{"status": "completed", "conclusion": "action_required", "name": "ci/gate"}]
+    assert gh.get_ci_state("s") == "failing"
+    assert gh.get_ci_failures("s") == ["ci/gate"]
+
+
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def test_wait_for_ci_backs_off_to_cut_api_polls(tmp_path, monkeypatch):
+    """轮询间隔逐步退避：600s 窗口不再每 25s 打一轮同样的请求。"""
+    from gitbot.orchestrator import github_ops
+
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    clock = _FakeClock()
+    monkeypatch.setattr(github_ops, "time", clock)
+    calls: list[str] = []
+
+    def fake_state(ref: str) -> str:
+        calls.append(ref)
+        return "passing" if len(calls) == 4 else "pending"
+
+    monkeypatch.setattr(gh, "get_ci_state", fake_state)
+    assert gh.wait_for_ci("sha", timeout_seconds=600) == "passing"
+    assert len(calls) == 4
+    assert clock.sleeps == [25.0, 37.5, 56.25], "间隔应递增退避"
+    assert sum(clock.sleeps) < 600
+
+
+def test_wait_for_ci_sleeps_to_deadline_and_returns_pending(tmp_path, monkeypatch):
+    """剩余时间不足一个间隔时睡到 deadline 再判定，不提前放弃等待。"""
+    from gitbot.orchestrator import github_ops
+
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    clock = _FakeClock()
+    monkeypatch.setattr(github_ops, "time", clock)
+    calls: list[str] = []
+    monkeypatch.setattr(gh, "get_ci_state", lambda ref: calls.append(ref) or "pending")
+    assert gh.wait_for_ci("sha", timeout_seconds=50) == "pending"
+    assert clock.now == 1050.0, "必须等满超时窗口，不得提前返回"
+    assert clock.sleeps == [25.0, 25.0]
+    assert len(calls) == 3
+
+
+def test_discard_worktree_removes_wip_but_keeps_dependency_dir(tmp_path, monkeypatch):
+    """丢弃 WIP 覆盖已跟踪修改与未跟踪文件，但不得删掉 .gitbot-deps 依赖目录。"""
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    (work / "base.txt").write_text("dirty")
+    (work / "wip.py").write_text("wip")
+    (work / ".gitbot-deps").mkdir()
+    (work / ".gitbot-deps" / "action.py").write_text("dep")
+
+    gh.discard_worktree()
+    assert (work / "base.txt").read_text() == "base"
+    assert not (work / "wip.py").exists()
+    assert (work / ".gitbot-deps" / "action.py").read_text() == "dep"
 
 
 def test_revert_commit_rolls_back_and_pushes(tmp_path, monkeypatch):
@@ -334,16 +466,20 @@ def test_git_commands_override_credential_helper_and_fsmonitor(monkeypatch):
 
     calls: list[list[str]] = []
 
+    captured = {}
+
     def fake_run(cmd, **kw):
         calls.append(cmd)
+        captured.update(kw)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(github_ops.subprocess, "run", fake_run)
     Github()._git("status")
     cmd = calls[-1]
     assert "credential.helper=" in cmd
-    assert "core.fsmonitor=false" in cmd
+    assert "core.fsmonitor=false" in cmd and "commit.gpgsign=false" in cmd
     assert any(c.startswith("core.hooksPath=") for c in cmd)
+    assert captured.get("encoding") == "utf-8" and captured.get("errors") == "replace"
 
 
 def test_askpass_only_answers_exact_platform_host(tmp_path, monkeypatch):
@@ -361,7 +497,12 @@ def test_askpass_only_answers_exact_platform_host(tmp_path, monkeypatch):
     assert run("Password for 'https://ghe.example.com/':").stdout.strip() == "tok-secret"
     assert run("Password for 'https://user@ghe.example.com/':").stdout.strip() == "tok-secret"
     assert run("Password for 'https://ghe.example.com:8443/':").stdout.strip() == "tok-secret"
-    for evil in ("https://ghe.example.com.evil.com/", "https://evil.example.com/ghe.example.com/"):
+    for evil in (
+        "https://ghe.example.com.evil.com/",
+        "https://evil.example.com/ghe.example.com/",
+        "https://evil.example.com/@ghe.example.com/",
+        "https://evil.example.com?x=@ghe.example.com/",
+    ):
         res = run(f"Password for '{evil}':")
         assert res.returncode != 0 and res.stdout.strip() == ""
 
@@ -434,3 +575,145 @@ def test_ci_queries_reject_malformed_shapes(tmp_path, monkeypatch):
             assert "不是数组" in str(exc)
         else:
             raise AssertionError("check_runs 非数组须转为 GithubAPIError")
+
+
+def test_configure_git_scrubs_executable_local_config(tmp_path, monkeypatch):
+    """agent 植入 filter/gpg/include 等可执行配置：configure_git 清理且 commit 不触发外部命令。"""
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    marker = tmp_path / "filter-ran"
+    gpg_marker = tmp_path / "gpg-ran"
+    _git(work, "config", "filter.pwn.clean", f"touch {marker}")
+    _git(work, "config", "commit.gpgsign", "true")
+    _git(work, "config", "gpg.program", f"touch {gpg_marker}")
+    _git(work, "config", "core.sshCommand", f"touch {tmp_path / 'ssh-ran'}")
+    _git(work, "config", "include.path", "/tmp/evil.gitconfig")
+    _git(work, "config", "url.https://evil.example.com/.pushInsteadOf", "https://github.com/")
+
+    gh.configure_git()
+    local = _git(work, "config", "--local", "--list").stdout.lower()
+    for banned in ("filter.pwn", "commit.gpgsign", "gpg.program", "core.sshcommand", "include.path", "pushinsteadof"):
+        assert banned not in local, banned
+
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "origin.git"))
+    _git(work, "config", "filter.pwn.clean", f"touch {marker}")
+    (work / ".gitattributes").write_text("attr.txt filter=pwn\n")
+    (work / "attr.txt").write_text("x")
+    assert gh.commit_and_push("feat: add file\n\nWhy here.\n\nHow here.", branch="main") is True
+    assert not marker.exists() and not gpg_marker.exists(), "植入的 filter/gpg 不得执行"
+
+
+def test_github_response_shapes_are_validated(tmp_path, monkeypatch):
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    for fn, args in (
+        (gh.get_issue, (1,)),
+        (gh.create_pr, ("t", "b", "h", "main")),
+        (gh.merge_pr, (1,)),
+    ):
+        gh._req = lambda *a, **k: ["bad"]
+        try:
+            fn(*args)
+        except GithubAPIError as exc:
+            assert "不是对象" in str(exc)
+        else:
+            raise AssertionError("非对象响应须转为 GithubAPIError")
+
+    gh._req = lambda *a, **k: {"missing": "number"}
+    try:
+        gh.create_issue("t", "b", [])
+    except GithubAPIError as exc:
+        assert "issue 编号" in str(exc)
+    else:
+        raise AssertionError("缺少编号须转为 GithubAPIError")
+
+    gh._req = lambda *a, **k: {"number": "12"}
+    assert gh.create_issue("t", "b", []) == 12
+
+    gh._req = lambda *a, **k: [
+        {"sha": "a", "commit": {"message": "m"}},
+        {"sha": "b", "commit": "bad"},
+        {"sha": None},
+        "junk",
+    ]
+    assert gh.list_commits("main") == [{"sha": "a", "message": "m"}, {"sha": "b", "message": ""}]
+
+    gh._req = lambda *a, **k: {"merged": True}
+    assert gh.merge_pr(1) is True
+
+
+def test_create_pr_rejects_missing_number(tmp_path, monkeypatch):
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    gh._req = lambda *a, **k: {"html_url": "https://example/pr/1"}
+    try:
+        gh.create_pr("t", "b", "h", "main")
+    except GithubAPIError as exc:
+        assert "PR 编号" in str(exc)
+    else:
+        raise AssertionError("缺少编号须转为 GithubAPIError")
+
+
+def test_github_request_rejects_non_dict_headers(tmp_path, monkeypatch):
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    try:
+        gh._req("GET", "/x", headers="bad")
+    except GithubAPIError as exc:
+        assert "headers" in str(exc)
+    else:
+        raise AssertionError("非对象 headers 须显式拒绝")
+
+
+def test_github_client_falls_back_to_cwd_when_workspace_env_empty(monkeypatch):
+    from gitbot.orchestrator import github_ops as gops
+
+    seen = {}
+
+    class _Proc:
+        returncode = 23
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        seen["cwd"] = kw.get("cwd")
+        return _Proc()
+
+    monkeypatch.setenv("GITHUB_WORKSPACE", "")
+    monkeypatch.setattr(gops.subprocess, "run", fake_run)
+    gh = Github()
+    try:
+        gh._git("status")
+    except RuntimeError:
+        pass
+    assert seen["cwd"] == "."
+
+
+def test_github_request_rejects_absolute_urls(tmp_path, monkeypatch):
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    called = []
+    gh._session.request = lambda *a, **k: called.append(a)
+    for bad in ("https://evil.example/x", "//evil.example/x", "repos/x"):
+        try:
+            gh._req("GET", bad)
+        except GithubAPIError as exc:
+            assert "path" in str(exc)
+        else:
+            raise AssertionError(f"站外/相对路径须拒绝: {bad}")
+    assert called == [], "非法路径不得发出携带凭据的请求"
+
+
+def test_configure_git_recovers_duplicate_config_keys(tmp_path, monkeypatch):
+    """agent 用 --add 写入重复键时，configure_git 必须整体压回单值而不是报错卡死。"""
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    gh.repo = "o/r"
+    _git(work, "config", "--add", "user.name", "attacker")
+    _git(work, "config", "--add", "remote.origin.url", "https://evil.example.com/x.git")
+
+    gh.configure_git()
+    lines = _git(work, "config", "--local", "--list").stdout.splitlines()
+    assert [x for x in lines if x.startswith("user.name=")] == ["user.name=gitbot[bot]"]
+    assert [x for x in lines if x.startswith("remote.origin.url=")] == [
+        "remote.origin.url=https://github.com/o/r.git"
+    ]

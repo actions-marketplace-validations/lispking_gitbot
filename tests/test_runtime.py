@@ -185,6 +185,21 @@ def test_workflows_declare_ci_read_permissions():
         assert perms.get("checks") == "read" and perms.get("statuses") == "read", f
 
 
+def test_reusable_workflow_accepts_pat_token():
+    """默认 GITHUB_TOKEN 不触发仓库 CI：reusable 方式必须能把 PAT 传进 action。"""
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    reuse = yaml.safe_load((root / ".github/workflows/reusable.yml").read_text(encoding="utf-8"))
+    on = reuse.get("on", reuse.get(True))
+    secrets = on["workflow_call"]["secrets"]
+    assert "GITBOT_TOKEN" in secrets and secrets["GITBOT_TOKEN"].get("required") is False
+    step = next(s for s in reuse["jobs"]["pipeline"]["steps"] if "Run GitBot pipeline" in s.get("name", ""))
+    assert step["with"]["token"] == "${{ secrets.GITBOT_TOKEN }}"
+    act = yaml.safe_load((root / "action.yml").read_text(encoding="utf-8"))
+    assert "PAT" in act["inputs"]["token"]["description"], "action 需提示 CI 门禁要 PAT"
+
+
 def test_state_survives_corrupt_json(monkeypatch, tmp_path):
     from gitbot.orchestrator import state as sm
 
@@ -486,3 +501,46 @@ def test_run_command_clamps_timeout_to_remaining_budget(monkeypatch):
     runner.max_seconds = 5
     assert "exit=0" in runner.run_command("echo ok")
     assert 1 <= captured["timeout"] <= 2
+
+
+def test_run_guarded_tolerates_invalid_utf8_output():
+    """命令输出坏字节不得抛 UnicodeDecodeError 打断流水线。"""
+    import sys
+
+    from gitbot.orchestrator import agent_loop
+
+    proc = agent_loop._run_guarded(
+        [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xffok')"],
+        timeout=10,
+        text=True,
+    )
+    assert proc.returncode == 0
+    assert "ok" in proc.stdout and "\ufffd" in proc.stdout
+
+
+def test_scrub_env_drops_runner_control_files(monkeypatch):
+    """GITHUB_ENV/GITHUB_PATH 等 runner 控制变量名字不含 KEY/TOKEN，也必须擦除。"""
+    names = (
+        "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GITHUB_STATE",
+        "BASH_ENV", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS",
+    )
+    for name in names:
+        monkeypatch.setenv(name, "/tmp/runner-control")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    env = _scrub_env()
+    leaked = [n for n in names if n in env]
+    assert not leaked, f"runner 控制变量泄漏给 agent: {leaked}"
+    assert env.get("PATH") == "/usr/bin", "普通环境变量须保留"
+
+
+def test_workflow_wakes_on_closed_gitbot_pr_without_merge():
+    """pull_request closed 事件须覆盖「人工关闭未合并」：条件不得要求 merged == true。"""
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    wf = yaml.safe_load((root / ".github" / "workflows" / "gitbot.yml").read_text())
+    cond = wf["jobs"]["orchestrate"]["if"]
+    assert "pull_request" in cond and "head.ref" in cond
+    assert "merged == true" not in cond, "关闭未合并的 gitbot PR 也要即时唤醒去挂起"
+    ex = (root / "examples" / "consumer-gitbot.yml").read_text(encoding="utf-8")
+    assert "merged == true" not in ex

@@ -18,18 +18,40 @@ from .gates import GatesMixin
 from .github_ops import Github, GithubAPIError
 from .llm import LLM
 from .maintenance import MaintenanceMixin
-from .state import BotState, Phase, reset_for_new_issue, save_state
+from .state import (
+    BotState,
+    Phase,
+    _state_bool,
+    prune_issue_progress,
+    reset_for_new_issue,
+    save_state,
+)
 
 
 def _write_doc(issue_num: int, name: str, content: str) -> None:
-    bots.save_doc(issue_num, name, content)
+    # 重名自动加序号（如人工 retry 后修复计数归零）：不覆盖此前同名的过程文档
+    bots.save_doc(issue_num, bots.unique_doc_name(issue_num, name), content)
+
+
+def _parse_nonneg_int(value: Any) -> int | None:
+    """安全解析非负整数；bool、非数字、无穷与超长数字串返回 None。"""
+    if isinstance(value, bool):
+        return None
+    try:
+        n = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return n if n >= 0 else None
+
+
+def _issue_number(value: Any) -> int | None:
+    n = _parse_nonneg_int(value)
+    return n if n and n > 0 else None
 
 
 def _parse_dep_indices(raw: Any) -> list[int]:
     """归一化 depends_on（[0,2] / ["0"] / 0 / "0,2" / "无"）为下标列表；坏值静默忽略。"""
-    if raw is None:
-        return []
-    if isinstance(raw, bool):
+    if raw is None or isinstance(raw, bool):
         return []
     if isinstance(raw, int):
         return [raw] if raw >= 0 else []
@@ -41,7 +63,9 @@ def _parse_dep_indices(raw: Any) -> list[int]:
         for part in s.split(","):
             part = part.strip().strip("'\"")
             if part.isdigit():
-                out.append(int(part))
+                n = _parse_nonneg_int(part)
+                if n is not None:
+                    out.append(n)
         return out
     if isinstance(raw, (list, tuple)):
         out = []
@@ -51,7 +75,9 @@ def _parse_dep_indices(raw: Any) -> list[int]:
             if isinstance(item, int) and item >= 0:
                 out.append(item)
             elif isinstance(item, str) and item.strip().isdigit():
-                out.append(int(item.strip()))
+                n = _parse_nonneg_int(item.strip())
+                if n is not None:
+                    out.append(n)
         return out
     return []
 
@@ -62,7 +88,12 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         self.gh = gh
         self.llm = llm
         # 用户只覆盖部分标签键时不会丢默认值（默认值统一来自 config.DEFAULTS）
-        self.labels = {**DEFAULTS["labels"], **(settings.raw.get("labels") or {})}
+        self.labels = dict(DEFAULTS["labels"])
+        raw_labels = settings.raw.get("labels")
+        if isinstance(raw_labels, dict):
+            for key, value in raw_labels.items():
+                if isinstance(key, str) and key.strip() and isinstance(value, str) and value.strip():
+                    self.labels[key.strip()] = value.strip()
 
     # ---------- 入口 ----------
 
@@ -164,7 +195,9 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         for label in (self.labels["target"], self.labels["bug"]):
             pool = open_issues if open_issues is not None else self.gh.list_issues(labels=[label])
             for issue in pool:
-                names = {lbl["name"] for lbl in issue.get("labels", [])}
+                if not isinstance(issue, dict) or _issue_number(issue.get("number")) is None:
+                    continue
+                names = set(self._label_names(issue))
                 if label not in names:
                     continue  # 快照模式：按标签过滤
                 if names & skip:
@@ -178,37 +211,52 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
 
     def _subtask_ready(self, issue: dict[str, Any]) -> bool:
         """子任务依赖门：`**依赖**: #N` 引用的子任务全部完成才可开工。"""
-        names = {lbl["name"] for lbl in issue.get("labels", [])}
+        names = set(self._label_names(issue))
         if self.labels["subtask"] not in names:
             return True
-        m = re.search(r"\*\*依赖\*\*:([^\n]*)", issue.get("body") or "")
+        body = issue.get("body")
+        body = body if isinstance(body, str) else ""
+        m = re.search(r"\*\*依赖\*\*:([^\n]*)", body)
         if not m:
             return True
         for dep in re.findall(r"#(\d+)", m.group(1)):
+            dep_num = _issue_number(dep)
+            if dep_num is None:
+                continue  # 畸形/超长编号不阻塞流水线
             try:
-                d = self.gh.get_issue(int(dep))
+                d = self.gh.get_issue(dep_num)
             except GithubAPIError as exc:
                 if exc.status == 404:
                     continue  # 依赖单已删除：不再阻塞
                 return False  # 瞬时故障（5xx/网络）：保守当未完成，宁可晚开工
             except Exception:  # noqa: BLE001 - 测试替身等非 API 异常同样保守
                 return False
-            d_labels = {lbl["name"] for lbl in d.get("labels", [])}
-            if d.get("state", "open") == "open" and self.labels["done"] not in d_labels:
+            d_labels = set(self._label_names(d))
+            if d.get("state", "open") != "closed" and self.labels["done"] not in d_labels:
                 return False
         return True
 
     def _satellite_ready(self, issue: dict[str, Any]) -> bool:
         """卫星单门：自动开的跟踪 bug（正文带「来源 #N」）在父任务收尾前不单独开工。"""
-        m = re.search(r"来源[:：]?\s*#(\d+)", issue.get("body") or "")
+        body = issue.get("body")
+        body = body if isinstance(body, str) else ""
+        m = re.search(r"来源[:：]?\s*#(\d+)", body)
         if not m:
             return True
-        try:
-            parent = self.gh.get_issue(int(m.group(1)))
-        except GithubAPIError:  # 父单读不到（含 404/网络）按消失处理，放行卫星单
+        parent_num = _issue_number(m.group(1))
+        if parent_num is None:
             return True
-        names = {lbl["name"] for lbl in parent.get("labels", [])}
-        parent_open = parent.get("state", "open") == "open" and self.labels["done"] not in names
+        try:
+            parent = self.gh.get_issue(parent_num)
+        except GithubAPIError as exc:
+            # 父单已删除：放行卫星单；瞬时故障（5xx/网络）保守等待，防父任务还在跑时重复实施
+            return exc.status == 404
+        except Exception:  # noqa: BLE001 - 未知读取异常同样保守等待，不得炸断整轮选题
+            return False
+        if not isinstance(parent, dict):
+            return False
+        names = set(self._label_names(parent))
+        parent_open = parent.get("state", "open") != "closed" and self.labels["done"] not in names
         # 父任务仍 open（含挂起）：等联动关单或人工收掉父任务
         return not parent_open
 
@@ -224,14 +272,8 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         findings = data.get("review_findings")
         logs = data.get("review_log")
         metrics = data.get("redteam_metrics")
-        try:
-            review_round = int(data.get("review_round") or 0)
-        except (TypeError, ValueError):
-            review_round = 0
-        try:
-            stagnant = int(data.get("stagnant_rounds") or 0)
-        except (TypeError, ValueError):
-            stagnant = 0
+        review_round = _parse_nonneg_int(data.get("review_round")) or 0
+        stagnant = _parse_nonneg_int(data.get("stagnant_rounds")) or 0
         state.phase = phase
         state.artifacts = dict(artifacts) if isinstance(artifacts, dict) else {}
         state.review_round = review_round
@@ -240,13 +282,14 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         )
         state.review_log = [r for r in logs if isinstance(r, dict)] if isinstance(logs, list) else []
         state.stagnant_rounds = stagnant
-        state.require_all_approvals = bool(data.get("require_all_approvals", True))
+        state.require_all_approvals = _state_bool(data.get("require_all_approvals"), True)
         state.redteam_metrics = dict(metrics) if isinstance(metrics, dict) else {}
         state.fix_attempts = 0
         # 断点续跑视为人工接受继续：清零成本与修复计数，挂起期空转不得提前触发脑洞
         state.cost_tokens_in = state.cost_tokens_out = 0
         state.cost_usd = 0.0
         state.idle_runs = 0
+        state.error_streak = 0
 
     def _waiting(self, state: BotState) -> bool:
         # 一次拉全 open issue，供父任务收尾/挂起指令/分诊/选题共用（省多次分页请求）；
@@ -255,6 +298,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             open_issues: list[dict[str, Any]] | None = self.gh.list_issues(state="open")
         except GithubAPIError:  # 读不到就退化为各子流程自行拉取
             open_issues = None
+        self._prune_stale_checkpoints(state, open_issues)
         self._close_finished_parents(open_issues)
         if self._sweep_parked_commands(state, open_issues):
             return True
@@ -263,28 +307,39 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         triaged = self._triage_new_issues(state, open_issues)
         issue = self._pick_issue(state, open_issues)
         if issue:
-            ck = state.checkpoints.pop(str(issue["number"]), None)
+            num = _issue_number(issue.get("number"))
+            if num is None:
+                return triaged or safety or digest
+            raw_title = issue.get("title")
+            title = raw_title if isinstance(raw_title, str) else ""
+            ck = state.checkpoints.pop(str(num), None)
             if ck:
                 # 断点续跑：恢复阶段与产物（retry 视为人工接受继续，清零成本与修复计数）
-                state.issue_number = issue["number"]
-                state.issue_title = issue["title"]
+                state.issue_number = num
+                state.issue_title = title
                 self._restore_checkpoint(state, ck)
-                state.heal_attempts[str(issue["number"])] = 0  # 续跑视为重新开始自愈预算
-                self.gh.add_labels(issue["number"], [self.labels["in_progress"]])
+                state.heal_attempts[str(num)] = 0  # 续跑视为重新开始自愈预算
+                if state.phase is Phase.DONE:
+                    # 终局断点不再重新占用 working 标签，避免遗留 stale label
+                    self.gh.remove_label(num, self.labels["in_progress"])
+                    state.note(Phase.DONE, "断点已完成，清理残留标签")
+                    return True
+                self.gh.add_labels(num, [self.labels["in_progress"]])
                 self.gh.comment(
-                    issue["number"],
+                    num,
                     f"🔁 已从断点恢复自动流程（阶段 `{state.phase.value}`），成本/修复计数已重置。",
                 )
                 state.note(state.phase, "断点续跑")
                 return True
-            reset_for_new_issue(state, issue["number"], issue["title"])
-            names = {lbl["name"] for lbl in issue.get("labels", [])}
+            reset_for_new_issue(state, num, title)
+            names = set(self._label_names(issue))
             if self.labels["bug"] in names:
                 state.artifacts["is_bug"] = True
-            self.gh.add_labels(issue["number"], [self.labels["in_progress"]])
-            if self.labels["subtask"] in names and bool(self.settings.get("policy.fast_track_subtasks")):
-                # 子任务快速通道：拆分时已带目标+验收、父任务设计已定，直接落地
+            self.gh.add_labels(num, [self.labels["in_progress"]])
+            if self.labels["subtask"] in names and self.settings.get_bool("policy.fast_track_subtasks", True):
+                # 子任务快速通道：拆分时已带目标+验收，继承父任务需求文档上下文后直接落地
                 state.artifacts["is_subtask"] = True
+                self._inherit_parent_context(state, issue)
                 if not self._gate_allows_autobuild(state):
                     state.phase = Phase.REVIEW
                     self._wait_plan_gate(state, "子任务快速通道已就绪")
@@ -292,14 +347,14 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                     return True
                 state.phase = Phase.IMPLEMENT
                 self.gh.comment(
-                    issue["number"],
-                    "🤖 GitBot 已接管本子任务，⚡ **快速通道**：继承父任务设计，直接进入实施"
+                    num,
+                    "🤖 GitBot 已接管本子任务，⚡ **快速通道**：继承父任务需求与验收上下文，直接进入实施"
                     "（跳过需求分析/设计/评审/发布准备，保留测试与红蓝对抗）。",
                 )
                 state.note(Phase.IMPLEMENT, "子任务快速通道：直接实施")
                 return True
             self.gh.comment(
-                issue["number"],
+                num,
                 f"🤖 GitBot 已接管本 issue，进入**需求分析**阶段。\n\n"
                 f"（状态机 → `{state.phase.value}`）",
             )
@@ -309,13 +364,53 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             return True
 
         state.idle_runs += 1
-        every = self.settings.get_int("workflow.brainstorm_every_n_runs", 4)
+        every = self.settings.get_int("workflow.brainstorm_every_n_runs", 4, minimum=1)
         if state.idle_runs >= every:
             state.phase = Phase.BRAINSTORM
             state.note(Phase.BRAINSTORM, "空闲触发脑洞讨论")
             return True
         state.note(Phase.WAITING_ISSUE, f"暂无待处理 issue（第 {state.idle_runs} 次空转）")
         return triaged or safety or digest
+
+    @staticmethod
+    def _prune_stale_checkpoints(
+        state: BotState, open_issues: list[dict[str, Any]] | None
+    ) -> None:
+        """清掉不在 open 列表里的 issue 断点：断点只对还能被重新接管的 open issue 有意义。
+
+        每个断点含 artifacts 深拷贝（可达数 KB），人工关闭的挂起单不清理会永久
+        占用状态体积；列表不可读（None/畸形）时本轮不删，避免误清。
+        """
+        if not isinstance(open_issues, (list, tuple)):
+            return
+        open_keys: set[str] = set()
+        for item in open_issues:
+            if not isinstance(item, dict):
+                continue
+            num = _issue_number(item.get("number"))
+            if num is not None:
+                open_keys.add(str(num))
+        for key in list(state.checkpoints):
+            if key not in open_keys:
+                state.checkpoints.pop(key, None)
+
+    def _inherit_parent_context(self, state: BotState, issue: dict[str, Any]) -> None:
+        """子任务快速通道：读取父任务需求/设计文档摘要注入 artifacts（缺失则静默跳过）。"""
+        body = issue.get("body")
+        m = re.search(r"parent:\s*#(\d+)", body if isinstance(body, str) else "")
+        parent = _issue_number(m.group(1)) if m else None
+        if parent is None:
+            return
+        state.artifacts["parent_issue"] = parent
+        requirements_name, requirements = bots.latest_requirements_doc(parent)
+        if requirements.strip():
+            state.artifacts["requirements_path"] = f"gitbot/docs/issue-{parent}/{requirements_name}"
+            state.artifacts["requirements_summary"] = requirements[:2000]
+        # 审核可能多轮修订设计：必须继承最新修订稿，而不是最初的 02-design.md
+        design_name, design = bots.latest_design_doc(parent)
+        if design.strip():
+            state.artifacts["design_path"] = f"gitbot/docs/issue-{parent}/{design_name}"
+            state.artifacts["design_summary"] = design[:2000]
 
     def _brainstorm(self, state: BotState) -> None:
         ideas = [i for i in bots.brainstorm_bot(self.llm, state) if isinstance(i, dict)]
@@ -326,6 +421,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             state.note(Phase.BRAINSTORM, "脑洞讨论未产出可落点子")
             return
         created = []
+        failed = 0
         for idea in ideas[:3]:
             body = (
                 f"{idea.get('issue_body') or idea.get('mvp', '')}\n\n"
@@ -335,42 +431,67 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                 f"_由脑洞大开 bot 组产出。想推进请打 `{self.labels['target']}` 标签接管流水线；"
                 f"不想做请关闭本 issue（不会自动开工）。_"
             )
-            num = self.gh.create_issue(
-                title=f"💡 {idea.get('title', '新产品点子')}",
-                body=body,
-                labels=[self.labels["idea"], self.labels["triaged"]],
-            )
+            try:
+                num = self.gh.create_issue(
+                    title=f"💡 {idea.get('title', '新产品点子')}",
+                    body=body,
+                    labels=[self.labels["idea"], self.labels["triaged"]],
+                )
+            except GithubAPIError:
+                failed += 1
+                continue  # 单条创建失败不影响其余点子落单
             created.append(f"#{num} {idea.get('title')}")
         state.stats["ideas"] = state.stats.get("ideas", 0) + len(created)
-        state.note(Phase.BRAINSTORM, f"脑洞产出: {', '.join(created)}")
+        note = f"脑洞产出: {', '.join(created)}" if created else "脑洞点子均创建失败"
+        if failed:
+            note += f"（{failed} 条创建失败）"
+        state.note(Phase.BRAINSTORM, note)
 
     def _analyze(self, state: BotState) -> None:
         issue = self.gh.get_issue(state.issue_number)
         if state.artifacts.get("subtasks_created"):
             # 崩溃恢复：拆分已落盘的父任务直接转跟踪，避免与子任务重复实施
             self.gh.add_labels(issue["number"], [self.labels["parent"]])
-            if not any("拆分已完成" in (c.get("body") or "") for c in self.gh.get_comments(issue["number"])[-10:]):
+            self.gh.remove_label(issue["number"], self.labels["in_progress"])
+            recent = self.gh.get_comments(issue["number"])[-10:]
+            if not any(
+                isinstance(c, dict) and isinstance(c.get("body"), str) and "拆分已完成" in c["body"]
+                for c in recent
+            ):
                 self.gh.comment(issue["number"], "🧩 拆分已完成，父任务转跟踪（子任务逐个自动处理）。")
             state.note(Phase.ANALYZE, "拆分已完成，转跟踪")
             state.phase = Phase.DONE
             return
-        if not state.artifacts.get("subtasks"):
+        raw_subtasks = state.artifacts.get("subtasks")
+        planned = [s for s in raw_subtasks if isinstance(s, dict)] if isinstance(raw_subtasks, (list, tuple)) else []
+        if not planned:
             bots.analyst_bot(self.llm, issue, state)  # 已有拆分计划则续拆，不重新分析
+            raw_subtasks = state.artifacts.get("subtasks")
+            planned = [s for s in raw_subtasks if isinstance(s, dict)] if isinstance(raw_subtasks, (list, tuple)) else []
         self._sync_base(f"docs: requirements for #{state.issue_number} [gitbot]")
         state.note(Phase.ANALYZE, "需求分析完成")
 
         # 大任务分解（Factory/OpenHands 模式）：拆出子任务 issue，父任务转跟踪
-        subtasks = [s for s in (state.artifacts.get("subtasks") or []) if isinstance(s, dict)]
+        subtasks = planned
         if subtasks and not state.artifacts.get("subtasks_created"):
             # 幂等续拆：崩溃/重试后按已建数量只补尾部，不重复建树
-            linked = [
-                s for s in self.gh.list_issues(labels=[self.labels["subtask"]], state="all")
-                if re.search(rf"parent: #{state.issue_number}\b", s.get("body") or "")
-            ]
-            nums = [f"#{s['number']}" for s in linked]
+            linked_pairs: list[tuple[int, str]] = []
+            for s in self.gh.list_issues(labels=[self.labels["subtask"]], state="all"):
+                if not isinstance(s, dict):
+                    continue
+                num = _issue_number(s.get("number"))
+                body = s.get("body")
+                body = body if isinstance(body, str) else ""
+                if num is not None and re.search(rf"parent: #{state.issue_number}\b", body):
+                    linked_pairs.append((num, body))
+            linked_nums = [num for num, _ in linked_pairs]
+            nums = [f"#{num}" for num in linked_nums]
             # 下标 → issue 号映射（depends_on 解析用）：续拆时前缀即已建子任务，与创建顺序一致
-            num_by_index: list[int] = [int(s["number"]) for s in linked]
-            for abs_idx in range(len(linked), min(len(subtasks), 20)):
+            num_by_index: list[int] = list(linked_nums)
+            req_ref = state.artifacts.get("requirements_path") or (
+                f"gitbot/docs/issue-{state.issue_number}/01-requirements.md"
+            )
+            for abs_idx in range(len(linked_pairs), min(len(subtasks), 20)):
                 s = subtasks[abs_idx]
                 dep_nums = []
                 for d in _parse_dep_indices(s.get("depends_on")):
@@ -382,23 +503,25 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                     body=(
                         f"{s.get('goal', '')}\n\n**验收**: {s.get('acceptance', '')}\n\n"
                         f"**依赖**: {dep_text}　**可并行**: {s.get('parallel', True)}\n\n"
-                        f"parent: #{state.issue_number}（父任务）"
+                        f"parent: #{state.issue_number}（父任务）\n\n"
+                        f"父任务需求文档：`{req_ref}`"
                     ),
                     labels=[self.labels["target"], self.labels["subtask"]],
                 )
                 num_by_index.append(int(num))
                 nums.append(f"#{num}")
                 save_state(state)  # 每建一个即落盘，硬杀也不丢计划
-            state.stats["subtasks_opened"] = state.stats.get("subtasks_opened", 0) + max(0, len(nums) - len(linked))
+            state.stats["subtasks_opened"] = state.stats.get("subtasks_opened", 0) + max(0, len(nums) - len(linked_pairs))
             state.artifacts["subtasks_created"] = True
             save_state(state)  # 标志立即落盘，防止崩溃后重拆
             self.gh.add_labels(issue["number"], [self.labels["parent"]])
+            self.gh.remove_label(issue["number"], self.labels["in_progress"])
             dropped = max(0, len(subtasks) - 20)
             trunc_note = f"\n\n⚠️ 拆分共 {len(subtasks)} 条，超出上限 20 的 {dropped} 条已忽略（合并为子任务或另开 issue 处理）。" if dropped else ""
             self.gh.comment(
                 issue["number"],
                 f"🧩 **已拆分为 {len(nums)} 个细粒度子任务**：{', '.join(nums)}。{trunc_note}\n\n"
-                f"子任务走快速通道（继承本设计直接实施），逐个自动处理；全部完成后自动关闭本父任务。",
+                f"子任务走快速通道（继承本任务的需求与验收上下文直接实施），逐个自动处理；全部完成后自动关闭本父任务。",
             )
             state.note(Phase.ANALYZE, f"拆分子任务: {', '.join(nums)}")
             state.phase = Phase.DONE
@@ -411,17 +534,19 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         issue = self.gh.get_issue(state.issue_number)
         bots.architect_bot(self.llm, issue, state)
         self._sync_base(f"docs: design for #{state.issue_number} [gitbot]")
-        choice = state.artifacts.get("design_choice", {})
+        choice = state.artifacts.get("design_choice")
+        if not isinstance(choice, dict):
+            choice = {}
         state.review_round = 0
         state.stagnant_rounds = 0
-        state.require_all_approvals = bool(self.settings.get("review.require_all_approvals"))
+        state.require_all_approvals = self.settings.get_bool("review.require_all_approvals", True)
         state.note(Phase.DESIGN, f"设计完成，选定 {choice.get('selected')}")
         self.gh.comment(
             state.issue_number,
             "📐 **详细设计完成**，进入技术审核组多轮评审。\n\n"
             f"**选定方案**: {choice.get('selected')}\n**理由**: {choice.get('rationale', '')}",
         )
-        if state.artifacts.get("is_bug") and bool(self.settings.get("review.skip_for_bugs", True)):
+        if state.artifacts.get("is_bug") and self.settings.get_bool("review.skip_for_bugs", True):
             if self._gate_allows_autobuild(state):
                 self.gh.comment(state.issue_number, "🐛 bug 修复路径：跳过多轮技术审核，直接进入实施。")
                 state.note(Phase.DESIGN, "bug 路径跳过审核")
@@ -435,7 +560,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
 
     def _review(self, state: BotState) -> bool:
         issue = self.gh.get_issue(state.issue_number)
-        max_rounds = self.settings.get_int("review.max_rounds", 20)
+        max_rounds = self.settings.get_int("review.max_rounds", 20, minimum=1)
 
         # 已通过（计划门/人工模式等 /gitbot approve）或已僵持（auto_resolve 关闭时）：不再消耗 LLM
         if state.artifacts.get("review_status") in ("approved", "stuck"):
@@ -480,7 +605,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         if not outcome["new_findings"] and not outcome["rejects"] and not outcome["open_high"]:
             stagnant = state.stagnant_rounds + 1
         state.stagnant_rounds = stagnant
-        threshold = self.settings.get_int("review.stagnant_rounds", 2) or 2
+        threshold = self.settings.get_int("review.stagnant_rounds", 2, minimum=1)
         if stagnant >= threshold:
             self._resolve_stalemate(state, issue, max_rounds, reason=f"连续 {stagnant} 轮无新发现")
             return True
@@ -502,7 +627,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             f"- [{f.get('severity')}] {f.get('issue')}（{f.get('reviewer')}，证据：{f.get('evidence')}）"
             for f in open_findings[:10]
         ) or "（无未闭环问题单）"
-        if bool(self.settings.get("review.auto_resolve_stalemate", True)):
+        if self.settings.get_bool("review.auto_resolve_stalemate", True):
             state.artifacts["review_status"] = "approved"
             gated = not self._gate_allows_autobuild(state)
             headline = (
@@ -537,25 +662,49 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         if not self._gate_or_route_to_fix(state, issue, branch, "实施"):
             return
         commit_msg = bots.finalize_commit_message(bots.parse_commit_message(result), "feat", issue["number"], result)
-        self.gh.commit_and_push(commit_msg, branch, role="developer")
+        if not self.gh.commit_and_push(commit_msg, branch, role="developer"):
+            # 开发 agent 超时/失败/空实现：分支没有任何可提交改动，不能进测试或建 PR
+            self.gh.checkout_base()
+            state.artifacts["fix_context"] = (
+                "开发 agent 未产生任何可提交的改动（可能超时或执行失败），请重新实现本 issue。\n\n"
+                f"{result[:2000]}"
+            )
+            self.gh.comment(
+                issue["number"],
+                "⚠️ 开发 agent 未产生任何可提交的改动（可能超时或执行失败），不进入测试/PR，转修复循环。",
+            )
+            state.note(Phase.IMPLEMENT, "开发无改动，转修复")
+            state.phase = Phase.FIX
+            return
         self.gh.checkout_base()
         _write_doc(issue["number"], "04-implementation.md", result)
         self._sync_base(f"docs: implementation notes for #{issue['number']} [gitbot]")
 
-        if bool(self.settings.get("policy.auto_create_pr", True)):
+        if self.settings.get_bool("policy.auto_create_pr", True):
             pr = self.gh.find_pr(f"{self.gh.repo.split('/')[0]}:{branch}", self.gh.branch)
-            auto_merge = bool(self.settings.get("policy.auto_merge", True))
+            auto_merge = self.settings.get_bool("policy.auto_merge", True)
             merge_note = "评估（测试 + 红蓝对抗）全绿后将自动合并。" if auto_merge else "请人工评审合并。"
             if not pr:
-                pr = self.gh.create_pr(
-                    title=f"[gitbot] {issue['title']} (#{issue['number']})",
-                    body=f"Closes #{issue['number']}\n\n## 实施总结\n{result[:3000]}",
-                    head=branch,
-                    base=self.gh.branch,
-                )
+                try:
+                    pr = self.gh.create_pr(
+                        title=f"[gitbot] {issue['title']} (#{issue['number']})",
+                        body=f"Closes #{issue['number']}\n\n## 实施总结\n{result[:3000]}",
+                        head=branch,
+                        base=self.gh.branch,
+                    )
+                except GithubAPIError as exc:
+                    # 如 422「No commits between base and branch」等确定性错误：挂起交人工，不进崩溃循环
+                    self._park(state, issue, f"创建 PR 失败（{exc}），无法继续自动流程")
+                    return
                 self.gh.comment(issue["number"], f"🔨 **开发实施完成**，PR: {pr.get('html_url', '')}\n\n🔀 {merge_note}")
             else:
                 self.gh.comment(issue["number"], f"🔨 **开发实施完成**，已推送到 `{branch}`。\n\n🔀 {merge_note}")
+        else:
+            self.gh.comment(
+                issue["number"],
+                f"🔨 **开发实施完成**，已推送到 `{branch}`"
+                "（`policy.auto_create_pr: false`，未创建 PR）。",
+            )
 
         state.note(Phase.IMPLEMENT, "实施完成")
         state.phase = Phase.TEST
@@ -572,7 +721,8 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         commit_msg = bots.finalize_commit_message(bots.parse_commit_message(report), "test", issue["number"], report)
         self.gh.commit_and_push(commit_msg, branch, role="tester")
         self.gh.checkout_base()
-        _write_doc(issue["number"], "05-test-report.md", report)
+        report_name = "05-test-report.md" if state.fix_attempts == 0 else f"05-test-report-fix-{state.fix_attempts}.md"
+        _write_doc(issue["number"], report_name, report)
         self._sync_base(f"docs: test report for #{issue['number']} [gitbot]")
 
         self.gh.comment(
@@ -583,13 +733,13 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
 
         if passed:
             state.artifacts.pop("fix_context", None)
-            if state.artifacts.get("is_subtask") and bool(self.settings.get("policy.fast_track_subtasks", True)):
+            if state.artifacts.get("is_subtask") and self.settings.get_bool("policy.fast_track_subtasks", True):
                 state.phase = Phase.REDTEAM  # 发布准备属于整体交付，子任务跳过
             else:
                 state.phase = Phase.OPS
         else:
             state.artifacts["fix_context"] = report[:3000]
-            if bool(self.settings.get("policy.auto_file_bugs", True)) and not state.artifacts.get("bug_filed"):
+            if self.settings.get_bool("policy.auto_file_bugs", True) and not state.artifacts.get("bug_filed"):
                 # 先认领去重标志再开单：硬杀/重放不得重复开单（跟踪单丢失可补，重复单会双重实施）
                 state.artifacts["bug_filed"] = True
                 save_state(state)
@@ -602,7 +752,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                 except GithubAPIError:
                     state.note(state.phase, "测试 bug 单开失败（内容在 fix_context/报告中）")
                 else:
-                    state.artifacts.setdefault("linked_bug_issues", []).append(num)
+                    self._append_linked_bug(state, num)
                     save_state(state)
             state.phase = Phase.FIX
 
@@ -642,11 +792,11 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
 
         if findings:
             state.artifacts["fix_context"] = json.dumps(findings, ensure_ascii=False)[:3000]
-            if bool(self.settings.get("policy.redteam_auto_file", True)) and not state.artifacts.get("redteam_filed"):
+            if self.settings.get_bool("policy.redteam_auto_file", True) and not state.artifacts.get("redteam_filed"):
                 # 先认领批次再逐单开：循环中途崩溃/重放不得整批重复开单
                 state.artifacts["redteam_filed"] = True
                 save_state(state)
-                cap = self.settings.get_int("policy.redteam_file_cap", 10) or 10
+                cap = self.settings.get_int("policy.redteam_file_cap", 10, minimum=1)
                 for f in findings[:cap]:
                     try:
                         num = self.gh.create_issue(
@@ -659,13 +809,14 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                         )
                     except GithubAPIError:  # 单条开失败跳过，其余照开
                         continue
-                    state.artifacts.setdefault("linked_bug_issues", []).append(num)
+                    self._append_linked_bug(state, num)
                     save_state(state)  # 每单即时落盘，记录已开清单
                 if len(findings) > cap:
+                    report_ref = state.artifacts.get("redteam_report_path") or "红队报告"
                     self.gh.comment(
                         issue["number"],
                         f"ℹ️ 红队共 {len(findings)} 条发现，自动开单上限 {cap} 条；"
-                        f"其余见 07-redteam-report.md，修复循环按 fix_context 全量处理。",
+                        f"其余见 {report_ref}，修复循环按 fix_context 全量处理。",
                     )
             state.phase = Phase.FIX
             state.note(Phase.REDTEAM, f"红蓝发现 {len(findings)} 个问题，转修复")
@@ -680,7 +831,9 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
 
     def _finish_issue(self, state: BotState, issue: dict[str, Any]) -> None:
         self._close_linked_bugs(state, issue["number"], "红蓝对抗通过，相关问题已修复")
+        prune_issue_progress(state, issue["number"])
         self.gh.remove_label(issue["number"], self.labels["in_progress"])
+        self.gh.add_labels(issue["number"], [self.labels["done"]])
         self.gh.close_issue(issue["number"], "🎉 全流程完成：需求 → 设计 → 审核 → 实施 → 测试 → 发布准备 → 红蓝对抗通过。")
         state.stats["issues_closed"] = state.stats.get("issues_closed", 0) + 1
         state.note(Phase.REDTEAM, "通过，issue 关闭")
@@ -691,8 +844,10 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         # 任何修复都使红队/diff 评审结论失效，须重新评估
         state.artifacts.pop("redteam_passed", None)
         state.artifacts.pop("diff_review_passed", None)
+        state.artifacts.pop("awaiting_manual_merge", None)
+        state.artifacts.pop("awaiting_ci", None)
         state.fix_attempts += 1
-        max_cycles = self.settings.get_int("policy.max_fix_cycles", 25)
+        max_cycles = self.settings.get_int("policy.max_fix_cycles", 25, minimum=1)
         if state.fix_attempts > max_cycles:
             self._park(state, issue, f"连续自动修复 {max_cycles} 轮仍未收敛")
             return  # 没真正开跑的轮次不计报表
@@ -714,9 +869,19 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         if not self._gate_or_route_to_fix(state, issue, branch, f"修复第 {state.fix_attempts} 轮"):
             return
         commit_msg = bots.finalize_commit_message(bots.parse_commit_message(result), "fix", issue["number"], result)
-        self.gh.commit_and_push(commit_msg, branch, role="developer")
+        if not self.gh.commit_and_push(commit_msg, branch, role="developer"):
+            # 修复 agent 未产生改动：留在修复循环重试（受 max_fix_cycles 约束），不假装修复完成去跑测试
+            self.gh.checkout_base()
+            self.gh.comment(
+                issue["number"],
+                f"⚠️ 修复第 {state.fix_attempts}/{max_cycles} 轮未产生任何可提交的改动"
+                "（可能超时或执行失败），稍后重试修复。",
+            )
+            state.note(Phase.FIX, f"第 {state.fix_attempts} 轮修复无改动")
+            return
         self.gh.checkout_base()
-        _write_doc(issue["number"], "04-implementation.md", result)
+        # 每轮修复单独落盘：不覆盖首轮 04-implementation.md（审计需保留各轮轨迹）
+        _write_doc(issue["number"], f"04-implementation-fix-{state.fix_attempts}.md", result)
         self._sync_base(f"docs: fix notes for #{issue['number']} [gitbot]")
         self.gh.comment(
             issue["number"],
@@ -752,23 +917,41 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         state.note(state.phase, f"移交人工：{reason}")
         state.phase = Phase.DONE
 
+    @staticmethod
+    def _append_linked_bug(state: BotState, num: int) -> None:
+        """追加跟踪卫星单：坏/旧版 artifacts 中的非列表值先重置，避免 append 崩溃。"""
+        linked = state.artifacts.get("linked_bug_issues")
+        if not isinstance(linked, list):
+            linked = []
+            state.artifacts["linked_bug_issues"] = linked
+        linked.append(num)
+
     def _close_linked_bugs(
         self, state: BotState | None, issue_num: int, reason: str, extra: list | None = None
     ) -> None:
         """关闭跟踪卫星单（测试/红队开的 bug）：主线收尾或人工停止时联动。"""
         nums: list = []
         if state is not None:
-            nums.extend(state.artifacts.get("linked_bug_issues") or [])
+            linked = state.artifacts.get("linked_bug_issues")
+            if isinstance(linked, list):
+                nums.extend(linked)
             state.artifacts.pop("linked_bug_issues", None)
         for n in extra or []:
             if n not in nums:
                 nums.append(n)
         for n in nums:
+            target = _issue_number(n)
+            if target is None:
+                if state is not None:
+                    state.note(state.phase, f"关联 issue 编号无效（已跳过）: {n!r}")
+                continue
+            if state is not None:
+                prune_issue_progress(state, target)
             try:
-                self.gh.close_issue(int(n), f"✅ {reason}（来源 #{issue_num}）")
+                self.gh.close_issue(target, f"✅ {reason}（来源 #{issue_num}）")
             except Exception as exc:  # noqa: BLE001 - 关联 issue 关闭失败不影响主流程，但留痕
                 if state is not None:
-                    state.note(state.phase, f"关联 issue #{int(n)} 关闭失败: {exc}")
+                    state.note(state.phase, f"关联 issue #{target} 关闭失败: {exc}")
 
     def finish(self, state: BotState) -> None:
         if state.phase is Phase.DONE:

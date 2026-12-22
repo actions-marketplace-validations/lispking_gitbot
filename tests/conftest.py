@@ -94,6 +94,7 @@ class FakeGH:
         self.commit_roles: list = []
         self.comments_since_calls: list[tuple] = []  # (issue号, since) 记录：断言增量拉取
         self.list_calls: list[tuple] = []  # (labels, state) 记录：断言列表请求次数
+        self.discarded = 0  # discard_worktree 调用次数（门禁失败不保存 WIP 时）
         self._cid = 1000
 
     def list_issues(self, labels=None, state="open"):
@@ -111,7 +112,20 @@ class FakeGH:
 
     def get_comments(self, n, since=None):
         self.comments_since_calls.append((n, since))
-        return self.comments.get(n, [])
+        items = self.comments.get(n, [])
+        if not isinstance(since, str):
+            return items
+        # 对齐 GitHub 实测语义：since 是闭区间（updated_at >= since）；无时间戳的替身评论不参与过滤
+        out = []
+        for c in items:
+            if not isinstance(c, dict):
+                out.append(c)
+                continue
+            ts = c.get("updated_at") or c.get("created_at")
+            if isinstance(ts, str) and ts < since:
+                continue
+            out.append(c)
+        return out
 
     def add_comment(self, n, body, cid=None, association="OWNER"):
         self._cid += 1
@@ -188,7 +202,10 @@ class FakeGH:
     def ensure_branch(self, name):
         pass
 
-    def checkout_base(self):
+    def discard_worktree(self):
+        self.discarded += 1
+
+    def checkout_base(self, force=False):
         pass
 
     def list_open_prs(self):

@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import time
@@ -54,14 +55,32 @@ BLOCKED_PATTERNS = (
 LIST_SKIP_DIRS = frozenset({"__pycache__", ".git", "node_modules", ".venv", ".gitbot-deps"})
 # 擦除面宁宽勿漏：凭证/口令/授权类环境变量一律不进 agent 进程
 SENSITIVE_ENV = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "ASKPASS", "PASSPHRASE", "NETRC", "AUTH")
+# GitHub Actions runner 控制文件/注入装载变量：名字不含 KEY/TOKEN 等关键词，但泄漏给 agent 后，
+# 子进程可向 GITHUB_ENV/GITHUB_PATH 追加内容污染后续步骤环境，或借 shell/动态库预加载注入
+RUNNER_CONTROL_ENV = frozenset({
+    "GITHUB_ENV",
+    "GITHUB_OUTPUT",
+    "GITHUB_PATH",
+    "GITHUB_STEP_SUMMARY",
+    "GITHUB_STATE",
+    "BASH_ENV",
+    "ENV",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "NODE_OPTIONS",
+    "PYTHONSTARTUP",
+})
 
 
 def _scrub_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """给执行 agent 的命令一个擦除密钥的环境（密钥生命周期：工具进程拿不到凭据）。"""
+    """给执行 agent 的命令一个擦除密钥与 runner 控制变量的环境（工具进程拿不到凭据/注入面）。"""
     env = {
         k: v
         for k, v in os.environ.items()
-        if not any(s in k.upper() for s in SENSITIVE_ENV)
+        if k.upper() not in RUNNER_CONTROL_ENV
+        and not any(s in k.upper() for s in SENSITIVE_ENV)
     }
     if extra:
         env.update(extra)
@@ -147,6 +166,10 @@ def _safe_path(rel: str) -> Path:
 
 def _run_guarded(cmd: Any, *, timeout: int, input_text: str | None = None, **popen_kw: Any) -> Any:
     """独立进程组执行：超时杀整个组，防 `cmd &` 孙进程存活到后续 commit/push。"""
+    if popen_kw.get("text"):
+        # 命令输出可能含日志/二进制乱码：严格解码会抛 UnicodeDecodeError 打断整轮
+        popen_kw.setdefault("encoding", "utf-8")
+        popen_kw.setdefault("errors", "replace")
     proc = subprocess.Popen(
         cmd,
         start_new_session=True,
@@ -167,7 +190,20 @@ def _run_guarded(cmd: Any, *, timeout: int, input_text: str | None = None, **pop
             except (ProcessLookupError, OSError):
                 pass
         try:
-            proc.communicate()  # 排空并关闭管道：否则 stdout/stderr fd 泄漏到 GC
+            proc.communicate(timeout=5)  # 排空并关闭管道：否则 stdout/stderr fd 泄漏到 GC
+        except subprocess.TimeoutExpired:
+            # 逃逸进程组仍持有管道：再杀并关闭句柄，超时必须能返回而不是无限阻塞
+            try:
+                proc.kill()
+            except (ProcessLookupError, OSError):
+                pass
+            for stream_name in ("stdin", "stdout", "stderr"):
+                stream = getattr(proc, stream_name, None)
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
         except Exception:  # noqa: BLE001, S110
             pass
         raise
@@ -182,7 +218,7 @@ def _int_setting(settings: Settings, key: str, default: int) -> int:
         return getter(key, default)
     try:
         return int(settings.get(key, default))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -304,9 +340,33 @@ def run_builtin_agent(llm: LLM, settings: Settings, system_prompt: str, task: st
 
 def _codex_home() -> Path:
     """隔离的 CODEX_HOME：不覆盖用户本机的 ~/.codex 配置。"""
-    home = WORKSPACE / "gitbot" / ".run-cache" / "codex-home"
-    home.mkdir(parents=True, exist_ok=True)
-    return home
+    cur = WORKSPACE.resolve()
+    for part in ("gitbot", ".run-cache", "codex-home"):
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"拒绝使用符号链接运行缓存: {cur}")
+        if cur.exists() and not cur.is_dir():
+            raise ValueError(f"运行缓存路径不是目录: {cur}")
+        cur.mkdir(exist_ok=True)
+    return cur
+
+
+def _reset_path(path: Path) -> None:
+    """写入/读取前清理运行缓存目标，避免 agent 留下的符号链接或目录导向任意路径。"""
+    if path.is_symlink():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+    elif path.exists():
+        path.unlink()
+
+
+def _read_bounded(path: Path, limit: int) -> str | None:
+    """有界读取普通文件；拒绝符号链接/目录，防止读取工作区外的任意文件。"""
+    if path.is_symlink() or not path.is_file():
+        return None
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        return fh.read(limit)
 
 
 def _toml_str(value: Any) -> str:
@@ -341,6 +401,7 @@ def ensure_codex_config(settings: Settings) -> Path:
     sandbox = settings.get("implementation.codex_sandbox", "danger-full-access")
     wire_api = settings.get("implementation.codex_wire_api", "chat")
     cfg = home / "config.toml"
+    _reset_path(cfg)
     cfg.write_text(
         "# 由 GitBot 自动生成，勿手改（每次运行覆盖）\n"
         f"model = {_toml_str(settings.model)}\n"
@@ -385,15 +446,19 @@ def run_codex_agent(settings: Settings, task: str) -> str:
     ensure_codex_config(settings)
     task_file = home / "task.md"
     out_file = home / "last-message.md"
+    _reset_path(task_file)
     task_file.write_text(task, encoding="utf-8")
-    if out_file.exists():
-        out_file.unlink()
+    _reset_path(out_file)
 
     timeout = max(1, _int_setting(settings, "implementation.codex_timeout_seconds", 3600))
     extra = settings.get("implementation.codex_extra_flags", "") or ""
-    cmd = ["codex", "exec", "--ephemeral", "-o", str(out_file)]
-    if extra:
-        cmd += shlex.split(extra)
+    flags: list[str] = []
+    if isinstance(extra, str) and extra.strip():
+        try:
+            flags = shlex.split(extra)
+        except ValueError:
+            flags = []
+    cmd = ["codex", "exec", "--ephemeral", "-o", str(out_file)] + flags
 
     # 只给 codex 进程 API 凭据（env_key 引用），GITHUB_TOKEN 等不进它的环境
     env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
@@ -413,7 +478,8 @@ def run_codex_agent(settings: Settings, task: str) -> str:
         _record_external(task, "（超时中断）", time.time() - started)  # 超时成本也入账
         raise
 
-    summary = out_file.read_text(encoding="utf-8") if out_file.exists() else (proc.stdout or "").strip()
+    output = _read_bounded(out_file, 200_000)
+    summary = output if output is not None else (proc.stdout or "").strip()
     _record_external(task, summary, time.time() - started)
     if proc.returncode != 0:
         err = (proc.stderr or "")[-3000:]
@@ -424,12 +490,12 @@ def run_codex_agent(settings: Settings, task: str) -> str:
 def run_external_cli(settings: Settings, task_file: Path) -> str:
     """调用外部 agent CLI。命令模板中的 {task} 替换为任务文件路径。"""
     tmpl = settings.get("implementation.cli_command", "") or ""
-    if not tmpl:
+    if not isinstance(tmpl, str) or not tmpl.strip():
         return "未配置 implementation.cli_command"
     cmd = tmpl.replace("{task}", shlex.quote(str(task_file)))
     env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
     started = time.time()
-    task_text = task_file.read_text(encoding="utf-8")[:2000]
+    task_text = (_read_bounded(task_file, 2000) or "")[:2000]
     timeout = max(1, _int_setting(settings, "implementation.cli_timeout_seconds", 3000) or 3000)
     try:
         proc = _run_guarded(cmd, timeout=timeout, shell=True, cwd=WORKSPACE, text=True, env=env)

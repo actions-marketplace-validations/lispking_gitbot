@@ -123,6 +123,7 @@ def test_subtasks_created_and_parent_auto_closes(machine_factory, fake_gh, setti
     subs = [c for c in fake_gh.created if "gitbot:subtask" in c[2]]
     assert len(subs) == 2
     assert "gitbot:parent" in fake_gh.labels_added.get(20, [])
+    assert (20, "gitbot:working") in fake_gh.labels_removed, "父任务转跟踪后应释放 working 标签"
     assert "parent: #20" in fake_gh.issues[subs[0][0]]["body"]
 
     fake_gh.close_issue(subs[0][0])
@@ -174,7 +175,116 @@ def test_auto_merge_after_full_evaluation(machine_factory, fake_gh, settings, st
     assert 50 in fake_gh.closed
 
 
-def test_auto_merge_false_leaves_pr_to_human(machine_factory, fake_gh, settings, stub_agents):
+def test_implement_without_changes_routes_to_fix(machine_factory, fake_gh, settings, stub_agents, make_state):
+    """开发 agent 超时/失败导致分支无改动：不得建空 PR 崩溃，转修复循环。"""
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}
+    fake_gh.issues[55] = {
+        "number": 55, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    fake_gh.commit_and_push = lambda *a, **k: False
+    m = machine_factory()
+    st = make_state(num=55, phase=Phase.IMPLEMENT)
+    m.run(st, steps=1)
+    assert st.phase is Phase.FIX
+    assert not fake_gh.prs and not fake_gh.created
+    assert "未产生任何可提交的改动" in fake_gh.comments[55][-1]["body"]
+    assert "未产生" in st.artifacts["fix_context"]
+
+
+def test_implement_without_pr_comments_pushed_branch(
+    machine_factory, fake_gh, settings, stub_agents, make_state
+):
+    """auto_create_pr=false：不建 PR，但仍要在 issue 留言告知已推送的分支（避免全程静默）。"""
+    settings.raw["policy"] = {
+        "autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": False,
+    }
+    fake_gh.issues[57] = {
+        "number": 57, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = make_state(num=57, phase=Phase.IMPLEMENT)
+    m.run(st, steps=1)
+    assert st.phase is Phase.TEST
+    assert not fake_gh.prs
+    assert any("auto_create_pr: false" in c["body"] for c in fake_gh.comments[57])
+
+
+def test_implement_create_pr_failure_parks(machine_factory, fake_gh, settings, stub_agents, make_state):
+    """建 PR 返回 422 等确定性错误：挂起交人工，不在事件/定时触发下重复崩溃。"""
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}
+    fake_gh.issues[56] = {
+        "number": 56, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+
+    def fail_pr(**_kw):
+        raise GithubAPIError("422 No commits between main and gitbot/issue-56", 422)
+
+    fake_gh.create_pr = fail_pr
+    m = machine_factory()
+    st = make_state(num=56, phase=Phase.IMPLEMENT)
+    m.run(st, steps=1)
+    assert st.phase is Phase.DONE
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(56, [])
+    assert 56 not in fake_gh.closed
+    assert any("创建 PR 失败" in c["body"] for c in fake_gh.comments[56])
+
+
+def test_fix_without_changes_stays_in_fix(machine_factory, fake_gh, settings, stub_agents, make_state):
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}
+    fake_gh.issues[57] = {
+        "number": 57, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    fake_gh.commit_and_push = lambda *a, **k: False
+    m = machine_factory()
+    st = make_state(num=57, phase=Phase.FIX)
+    m.run(st, steps=1)
+    assert st.phase is Phase.FIX
+    assert st.fix_attempts == 1 and stub_agents["test"] == 0
+    assert "未产生任何可提交的改动" in fake_gh.comments[57][-1]["body"]
+
+
+def test_fix_round_docs_do_not_overwrite_history(machine_factory, fake_gh, settings, stub_agents, make_state):
+    """修复轮与回归测试报告按轮次落盘，不覆盖首轮 04-implementation.md / 05-test-report.md。"""
+    from gitbot.orchestrator import bots
+
+    fake_gh.issues[58] = {
+        "number": 58, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = make_state(num=58, phase=Phase.FIX)
+    m.run(st, steps=1)
+    assert st.phase is Phase.TEST
+    m.run(st, steps=1)
+    d = bots.DOCS_DIR / "issue-58"
+    assert (d / "04-implementation-fix-1.md").is_file()
+    assert (d / "05-test-report-fix-1.md").is_file()
+    assert not (d / "04-implementation.md").exists()
+
+
+def test_first_round_docs_use_base_names(machine_factory, fake_gh, settings, stub_agents, make_state):
+    from gitbot.orchestrator import bots
+
+    fake_gh.issues[59] = {
+        "number": 59, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = make_state(num=59, phase=Phase.IMPLEMENT)
+    m.run(st, steps=1)
+    assert st.phase is Phase.TEST
+    m.run(st, steps=1)
+    d = bots.DOCS_DIR / "issue-59"
+    assert (d / "04-implementation.md").is_file()
+    assert (d / "05-test-report.md").is_file()
+    assert not (d / "04-implementation-fix-1.md").exists()
+
+
+def test_auto_merge_false_waits_for_human_merge(machine_factory, fake_gh, settings, stub_agents):
     settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": False, "auto_create_pr": True}
     fake_gh.issues[51] = {
         "number": 51, "title": "f", "body": "b", "state": "open",
@@ -182,9 +292,23 @@ def test_auto_merge_false_leaves_pr_to_human(machine_factory, fake_gh, settings,
     }
     m = machine_factory()
     st = BotState()
-    m.run(st, steps=15)
+    m.run(st, steps=20)
     assert not fake_gh.merged
-    assert 51 in fake_gh.closed  # 流水线照常收尾，PR 留人工
+    assert 51 not in fake_gh.closed, "PR 未合并前不得关闭 issue"
+    assert st.phase is Phase.REDTEAM
+    assert any("等待人工合并" in c["body"] for c in fake_gh.comments[51])
+
+    # 人工合并 PR 后，下次运行（pull_request closed 事件或 cron）收尾并关闭 issue
+    pr = fake_gh.prs.pop(0)
+    pr["state"] = "closed"
+    pr["merged_at"] = "2026-01-01T00:00:00Z"
+    fake_gh.closed_prs.append(pr)
+    m.run(st, steps=1)
+    assert 51 in fake_gh.closed
+    assert st.phase is Phase.DONE
+    assert not any("未找到可合并的 PR" in c["body"] for c in fake_gh.comments[51]), (
+        "人工合并后的收尾不应再发误导性的“未找到可合并的 PR”评论"
+    )
 
 
 def test_merge_failure_auto_fixes_until_cap(machine_factory, fake_gh, settings, stub_agents):
@@ -244,6 +368,30 @@ def test_quality_gate_blocks_impl_and_routes_to_fix(machine_factory, fake_gh, se
     assert "质量门禁失败" in st.artifacts.get("fix_context", "")
     bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
     assert any("质量门禁未通过" in b for b in bodies)
+
+
+def test_quality_gate_failure_without_wip_commit_discards_worktree(
+    machine_factory, fake_gh, settings, stub_agents
+):
+    """commit_wip_on_failure=false 时门禁失败须清理脏工作区，不能把 WIP 带进基线/下次提交。"""
+    settings.raw["quality"] = {
+        "test_command": "false", "lint_command": "true", "timeout_seconds": 30,
+        "commit_wip_on_failure": False,
+    }
+    fake_gh.issues[62] = {
+        "number": 62, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    reset_for_new_issue(st, 62, "f")
+    st.phase = Phase.IMPLEMENT
+    m.run(st, steps=1)
+    assert st.phase is Phase.FIX
+    assert fake_gh.discarded == 1
+    assert not any(m.startswith("wip:") for m in fake_gh.commit_messages)
 
 
 def test_quality_gate_pass_flows_to_test(machine_factory, fake_gh, settings, stub_agents):
@@ -354,6 +502,74 @@ def test_subtask_fast_track_skips_heavy_stages(machine_factory, fake_gh, setting
     assert stub_agents["dev"] == 1 and stub_agents["test"] == 1
     bodies = [c["body"] for cs in fake_gh.comments.values() for c in cs]
     assert any("快速通道" in b for b in bodies)
+
+
+def test_subtask_fast_track_inherits_parent_requirements(machine_factory, fake_gh, settings, stub_agents):
+    """子任务快速通道：读取父任务需求文档摘要注入 artifacts，不再只靠两行子任务正文。"""
+    from gitbot.orchestrator import bots
+
+    d = bots.DOCS_DIR / "issue-90"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "01-requirements.md").write_text("# 需求\n父任务完整需求与验收标准", encoding="utf-8")
+    fake_gh.issues[91] = {
+        "number": 91, "title": "子C", "body": "goal\n\nparent: #90（父任务）", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)
+    assert st.phase is Phase.IMPLEMENT
+    assert st.artifacts.get("parent_issue") == 90
+    assert st.artifacts.get("requirements_path") == "gitbot/docs/issue-90/01-requirements.md"
+    assert "父任务完整需求与验收标准" in st.artifacts.get("requirements_summary", "")
+
+
+def test_subtask_fast_track_inherits_latest_parent_design(
+    machine_factory, fake_gh, settings, stub_agents
+):
+    """父任务多轮审核后应继承最新修订稿，且按数字轮次而非文件名字典序挑选。"""
+    from gitbot.orchestrator import bots
+
+    d = bots.DOCS_DIR / "issue-93"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "02-design.md").write_text("最初设计 v1", encoding="utf-8")
+    (d / "02-design-rev2.md").write_text("修订设计 v2", encoding="utf-8")
+    (d / "02-design-rev10.md").write_text("最终设计 v10", encoding="utf-8")
+    (d / "02-design-rev10-2.md").write_text("人工修订设计 v10-2", encoding="utf-8")
+    fake_gh.issues[94] = {
+        "number": 94, "title": "子E", "body": "goal\n\nparent: #93（父任务）", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)
+    assert st.phase is Phase.IMPLEMENT
+    assert st.artifacts.get("design_path") == "gitbot/docs/issue-93/02-design-rev10-2.md"
+    assert "人工修订设计 v10-2" in st.artifacts.get("design_summary", "")
+
+
+def test_latest_design_doc_falls_back_to_original():
+    from gitbot.orchestrator import bots
+
+    d = bots.DOCS_DIR / "issue-96"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "02-design.md").write_text("原始设计", encoding="utf-8")
+    assert bots.latest_design_doc(96) == ("02-design.md", "原始设计")
+    assert bots.latest_design_doc(999) == ("", "")
+    assert bots.latest_design_doc(True) == ("", "")
+
+
+def test_subtask_fast_track_without_parent_doc_still_works(machine_factory, fake_gh, settings, stub_agents):
+    fake_gh.issues[92] = {
+        "number": 92, "title": "子D", "body": "goal\n\nparent: #999", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)
+    assert st.phase is Phase.IMPLEMENT
+    assert st.artifacts.get("parent_issue") == 999
+    assert "requirements_summary" not in st.artifacts
 
 
 def test_subtask_fast_track_can_be_disabled(machine_factory, fake_gh, settings, stub_agents):
@@ -494,6 +710,7 @@ def test_analyze_resume_after_split_skips_reimplementation(machine_factory, fake
     assert st.phase in (Phase.WAITING_ISSUE, Phase.DONE)
     assert not analyst_calls and stub_agents["dev"] == 0, "父任务不得重复分析/实施"
     assert "gitbot:parent" in fake_gh.labels_added.get(21, [])
+    assert (21, "gitbot:working") in fake_gh.labels_removed, "崩溃恢复转跟踪后同样释放 working 标签"
 
 
 def test_pr_self_heal_skips_stopped_issues(machine_factory, fake_gh, settings):
@@ -598,7 +815,9 @@ def test_events_log_rotates(monkeypatch, tmp_path):
     st = BotState()
     st.note(Phase.ANALYZE, "轮转测试")
     lines = [ln for ln in events.read_text().splitlines() if ln.strip()]
-    assert events.stat().st_size <= 512 * 1024 + 200, f"轮转后应回到体积上限内，实际 {events.stat().st_size}"
+    assert events.stat().st_size <= 512 * 1024 * 3 // 4 + 200, (
+        f"轮转应留出余量（≤ 75% 上限），避免后续每条 note 重写整份日志，实际 {events.stat().st_size}"
+    )
     assert "轮转测试" in lines[-1]
 
 
@@ -1095,7 +1314,7 @@ def test_safety_net_files_bug_even_when_revert_fails(machine_factory, fake_gh, s
 
 def test_digest_posts_when_due_and_resets_stats(machine_factory, fake_gh, settings):
     """到点出报表（report 标签不进流水线），出完清零统计。"""
-    from datetime import UTC, datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     fake_gh.issues[95] = {
         "number": 95, "title": "x", "body": "y", "state": "open",
@@ -1103,7 +1322,7 @@ def test_digest_posts_when_due_and_resets_stats(machine_factory, fake_gh, settin
     }
     m = machine_factory()
     st = BotState()
-    old = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old = (datetime.now(timezone.utc) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
     st.last_digest_at = old
     st.stats = {"issues_closed": 2, "tokens_in": 100, "tokens_out": 50, "usd": 0.001}
     m.run(st, steps=1)  # 空闲 → 出报表后空转停链
@@ -1118,14 +1337,14 @@ def test_digest_posts_when_due_and_resets_stats(machine_factory, fake_gh, settin
 
 def test_digest_grace_period_and_interval(machine_factory, fake_gh, settings):
     """首次见到只起算观察期；间隔未到不出报。"""
-    from datetime import UTC, datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     m = machine_factory()
     st = BotState()
     assert m._maybe_post_digest(st) is False and st.last_digest_at, "首次不出零数据报"
     assert not any("gitbot:report" in labels for _n, _t, labels in fake_gh.created)
 
-    st.last_digest_at = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st.last_digest_at = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     assert m._maybe_post_digest(st) is False, "间隔未到不得出报"
 
 
@@ -1262,11 +1481,11 @@ def test_triage_injection_tell_forces_low_confidence(fake_llm):
 
 def test_digest_report_body_contains_period_numbers(machine_factory, fake_gh, settings):
     """报表正文必须真实渲染区间指标（数字坏了要红，不是只看标签）。"""
-    from datetime import UTC, datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     m = machine_factory()
     st = BotState()
-    st.last_digest_at = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st.last_digest_at = (datetime.now(timezone.utc) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
     st.stats = {"issues_closed": 2, "tokens_in": 100, "tokens_out": 50, "fix_rounds": 3, "usd": 0.5}
     assert m._maybe_post_digest(st) is True
     report = next(fake_gh.issues[n] for n, _t, labels in fake_gh.created if "gitbot:report" in labels)
@@ -1315,7 +1534,7 @@ def test_revert_records_and_falls_back_when_tracking_issue_fails(machine_factory
 
 def test_digest_create_failure_does_not_crash(machine_factory, fake_gh, settings, monkeypatch):
     """出报 API 失败：不炸断链式续跑，统计保留并入下期。"""
-    from datetime import UTC, datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     def boom(*a, **k):
         raise GithubAPIError("-> 500", 500)
@@ -1323,7 +1542,7 @@ def test_digest_create_failure_does_not_crash(machine_factory, fake_gh, settings
     monkeypatch.setattr(fake_gh, "create_issue", boom)
     m = machine_factory()
     st = BotState()
-    st.last_digest_at = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st.last_digest_at = (datetime.now(timezone.utc) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
     st.stats = {"issues_closed": 1}
     assert m._maybe_post_digest(st) is False
     assert st.stats == {"issues_closed": 1}, "本期未出报：累计并入下期"
@@ -1703,7 +1922,7 @@ def test_diff_unreadable_parks_fail_closed(machine_factory, fake_gh, settings, m
 
 def test_full_session_integration(machine_factory, fake_gh, settings, fake_llm, stub_agents, monkeypatch):
     """全链路演练：一次链式运行里走完 分诊→拆分(带依赖)→双子任务→评估合并→父任务收尾→周期报表。"""
-    from datetime import UTC, datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     from gitbot.orchestrator import bots
     from gitbot.orchestrator.state import BotState
@@ -1724,7 +1943,7 @@ def test_full_session_integration(machine_factory, fake_gh, settings, fake_llm, 
     monkeypatch.setattr(bots, "analyst_bot", analyst_with_split)
     m = machine_factory()
     st = BotState()
-    st.last_digest_at = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st.last_digest_at = (datetime.now(timezone.utc) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
     m.run(st, steps=40)
 
     # 分诊接管
@@ -1745,3 +1964,340 @@ def test_full_session_integration(machine_factory, fake_gh, settings, fake_llm, 
     reports = [(n, t) for n, t, labels in fake_gh.created if "gitbot:report" in labels]
     assert len(reports) == 1, reports
     assert st.phase is Phase.WAITING_ISSUE
+
+
+def test_parse_dep_indices_ignores_oversized_numbers():
+    from gitbot.orchestrator.machine import _parse_dep_indices
+
+    assert _parse_dep_indices("0, " + "9" * 5000 + ", 2") == [0, 2]
+    assert _parse_dep_indices(["1", "8" * 5000, True]) == [1]
+
+
+def test_analyze_and_design_tolerate_malformed_artifacts(machine_factory, fake_gh, settings, monkeypatch):
+    from gitbot.orchestrator import bots
+    from gitbot.orchestrator.state import BotState
+
+    fake_gh.issues[82] = {"number": 82, "title": "t", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    st.issue_number = 82
+    st.issue_title = "t"
+    st.phase = Phase.ANALYZE
+    st.artifacts["subtasks"] = 123
+    called = []
+    monkeypatch.setattr(bots, "analyst_bot", lambda *a, **k: called.append("analyst") or "doc")
+    monkeypatch.setattr(m, "_sync_base", lambda *a, **k: None)
+    m._analyze(st)
+    assert called == ["analyst"] and st.phase is Phase.DESIGN
+
+    st.phase = Phase.DESIGN
+    st.artifacts["design_choice"] = "bad"
+    monkeypatch.setattr(bots, "architect_bot", lambda *a, **k: "doc")
+    m._design(st)
+    assert st.phase is Phase.REVIEW
+
+
+def test_merge_notification_failure_keeps_merge_result(machine_factory, fake_gh, settings, fake_llm, monkeypatch):
+    settings.raw["policy"] = {"autonomy": "full", "auto_merge": True, "auto_create_pr": True, "max_fix_cycles": 3}
+    fake_gh.issues[83] = {"number": 83, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-83", "sha": "abc"}, "title": "t"}]
+    m = machine_factory(llm=fake_llm)
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 83, "x")
+    original_comment = fake_gh.comment
+
+    def failing_comment(num, body):
+        if "PR 已自动合并" in body:
+            raise GithubAPIError("comment failed", 500)
+        return original_comment(num, body)
+
+    monkeypatch.setattr(fake_gh, "comment", failing_comment)
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(83)) is True
+    assert fake_gh.merged
+    assert st.stats["merged_prs"] == 1
+    assert any("评论通知失败" in h.get("message", "") for h in st.history)
+
+
+def test_brainstorm_tolerates_single_issue_creation_failure(machine_factory, fake_gh, fake_llm, monkeypatch):
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_llm.chat_json = lambda *a, **k: {"ideas": [{"title": "A"}, {"title": "B"}]}
+    m = machine_factory(llm=fake_llm)
+    monkeypatch.setattr(m, "_sync_base", lambda *a, **k: None)
+    original_create = fake_gh.create_issue
+
+    def flaky_create(title, body, labels):
+        if "A" in title:
+            raise GithubAPIError("boom", 500)
+        return original_create(title, body, labels)
+
+    monkeypatch.setattr(fake_gh, "create_issue", flaky_create)
+    st = BotState()
+    reset_for_new_issue(st, 1, "t")
+    m._brainstorm(st)
+    assert len(fake_gh.created) == 1 and "B" in fake_gh.created[0][1]
+    assert st.stats["ideas"] == 1
+    assert any("1 条创建失败" in h.get("message", "") for h in st.history)
+
+
+def test_close_linked_bugs_rejects_invalid_numbers(machine_factory, fake_gh):
+    m = machine_factory()
+    st = BotState()
+    st.artifacts["linked_bug_issues"] = [True, "bad", float("inf"), "9" * 5000, 90]
+    fake_gh.issues[90] = {"number": 90, "title": "b", "body": "b", "state": "open", "labels": []}
+    m._close_linked_bugs(st, 1, "完成")
+    assert fake_gh.closed == [90]
+    assert "linked_bug_issues" not in st.artifacts
+
+
+def test_test_failure_repairs_corrupt_linked_bug_artifact(machine_factory, fake_gh, settings, stub_agents):
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_file_bugs": True}
+    stub_agents["test_pass"] = False
+    fake_gh.issues[84] = {"number": 84, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 84, "x")
+    st.phase = Phase.TEST
+    st.artifacts["linked_bug_issues"] = "corrupt"
+    m.run(st, steps=1)
+    linked = st.artifacts.get("linked_bug_issues")
+    assert isinstance(linked, list) and len(linked) == 1
+    assert linked[0] in fake_gh.issues
+
+
+def test_merge_gate_parks_on_malformed_pr_number(machine_factory, fake_gh, settings, monkeypatch):
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    settings.raw["policy"] = {"autonomy": "full", "auto_create_pr": True, "auto_merge": True, "max_fix_cycles": 3}
+    fake_gh.issues[85] = {"number": 85, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 85, "x")
+    st.phase = Phase.REDTEAM
+    monkeypatch.setattr(fake_gh, "find_pr", lambda *a, **k: {"number": "bad", "head": {"sha": "s"}})
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(85)) is False
+    assert st.phase is Phase.DONE
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(85, [])
+
+
+def test_merge_gate_handles_null_title_and_head(machine_factory, fake_gh, settings, monkeypatch):
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    settings.raw["policy"] = {"autonomy": "full", "auto_create_pr": True, "auto_merge": True, "max_fix_cycles": 3}
+    settings.raw["review"] = {"diff_review": False}
+    fake_gh.issues[86] = {"number": 86, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 86, "x")
+    st.phase = Phase.REDTEAM
+    monkeypatch.setattr(fake_gh, "find_pr",
+                        lambda *a, **k: {"number": 9, "title": None, "head": "bad", "state": "open"})
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(86)) is True
+    assert fake_gh.merged[-1] == 9
+    assert fake_gh.merge_commit_titles[-1] == "[gitbot] (#9)"
+
+
+def test_finish_issue_marks_done_and_survives_reopen(machine_factory, fake_gh, settings):
+    """自动收尾须落 done 标签：人工重开也不得被重新选题重复实施。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[210] = {"number": 210, "title": "x", "body": "b", "state": "open",
+                           "labels": [{"name": "gitbot:target"}, {"name": "gitbot:working"}]}
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 210, "x")
+    m._finish_issue(st, fake_gh.issues[210])
+    names = {lbl["name"] for lbl in fake_gh.issues[210]["labels"]}
+    assert "gitbot:done" in names and "gitbot:working" not in names
+    assert 210 in fake_gh.closed
+    fake_gh.issues[210]["state"] = "open"
+    assert m._pick_issue(st) is None
+
+
+def test_subtask_fast_track_inherits_versioned_parent_requirements(
+    machine_factory, fake_gh, settings, stub_agents
+):
+    """父任务需求分析重跑生成 01-requirements-2.md 时，子任务须继承最新版。"""
+    from gitbot.orchestrator import bots
+
+    d = bots.DOCS_DIR / "issue-89"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "01-requirements.md").write_text("旧需求 v1", encoding="utf-8")
+    (d / "01-requirements-2.md").write_text("新需求 v2", encoding="utf-8")
+    fake_gh.issues[95] = {
+        "number": 95, "title": "子F", "body": "goal\n\nparent: #89（父任务）", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)
+    assert st.phase is Phase.IMPLEMENT
+    assert st.artifacts.get("requirements_path") == "gitbot/docs/issue-89/01-requirements-2.md"
+    assert "新需求 v2" in st.artifacts.get("requirements_summary", "")
+
+
+def test_subtask_body_uses_actual_versioned_requirements_path(
+    machine_factory, fake_gh, settings, monkeypatch
+):
+    """父任务拆分出的子任务正文引用实际落盘文件名（重跑后是 -2 而非被覆盖的旧名）。"""
+    from gitbot.orchestrator import bots
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[72] = {
+        "number": 72, "title": "父", "body": "需求", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+
+    def fake_analyst(llm, issue, state):
+        name = bots.save_unique_doc(issue["number"], "01-requirements.md", "需求")
+        state.artifacts["requirements_path"] = bots.doc_ref(issue["number"], name)
+        state.artifacts["subtasks"] = [{"title": "子1", "goal": "g", "acceptance": "a"}]
+        return "需求"
+
+    monkeypatch.setattr(bots, "analyst_bot", fake_analyst)
+    bots.save_doc(72, "01-requirements.md", "旧需求")
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 72, "父")
+    m._analyze(st)
+    created = [i for i in fake_gh.issues.values() if i["number"] > 72]
+    assert created and "01-requirements-2.md" in created[0]["body"]
+
+
+def _manual_pr_issue(fake_gh, num):
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[num] = {
+        "number": num, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    fake_gh.prs = [{"number": 9, "head": {"ref": f"gitbot/issue-{num}", "sha": "abc"}, "title": "t"}]
+    st = BotState()
+    reset_for_new_issue(st, num, "f")
+    st.phase = Phase.REDTEAM
+    return st
+
+
+def test_manual_merge_mode_routes_red_ci_to_fix(machine_factory, fake_gh, settings):
+    """auto_merge=false 也必须过 PR CI：CI 失败转修复循环，不得提示人工合并。"""
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": False, "auto_create_pr": True}
+    st = _manual_pr_issue(fake_gh, 53)
+    fake_gh.ci_failures = ["ci/test"]
+    m = machine_factory()
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(53)) is False
+    assert st.phase is Phase.FIX
+    assert "ci/test" in st.artifacts["fix_context"]
+    assert not st.artifacts.get("awaiting_manual_merge")
+    bodies = [c["body"] for c in fake_gh.comments.get(53, [])]
+    assert not any("等待人工合并" in b for b in bodies), "CI 红时不得说等待人工合并"
+    assert any("CI 仍有失败" in b for b in bodies)
+
+
+def test_manual_merge_mode_waits_for_pending_ci_then_asks_human(machine_factory, fake_gh, settings):
+    """auto_merge=false 遇 CI 未终态：不阻塞、不提示人工合并；转绿后才提示。"""
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": False, "auto_create_pr": True}
+    st = _manual_pr_issue(fake_gh, 54)
+    fake_gh.ci_state = "pending"
+    m = machine_factory()
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(54)) is False
+    assert st.phase is Phase.REDTEAM
+    assert not st.artifacts.get("awaiting_manual_merge")
+    bodies = [c["body"] for c in fake_gh.comments.get(54, [])]
+    assert not any("等待人工合并" in b for b in bodies), "CI 未出结果前不得交给人合并"
+
+    fake_gh.ci_state = "passing"
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(54)) is False
+    assert st.artifacts.get("awaiting_manual_merge") is True
+    bodies = [c["body"] for c in fake_gh.comments.get(54, [])]
+    assert any("等待人工合并" in b for b in bodies)
+
+
+def test_fix_entry_clears_awaiting_manual_merge(machine_factory, fake_gh, settings):
+    """进入修复循环后旧的等待标记（人工合并/CI）须清除，修复后重新评估才能再次提示。"""
+    fake_gh.issues[57] = {"number": 57, "title": "f", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    st = BotState()
+    st.issue_number = 57
+    st.phase = Phase.FIX
+    st.artifacts["awaiting_manual_merge"] = True
+    st.artifacts["awaiting_ci"] = True
+    m = machine_factory()
+    m._fix_body = lambda *a, **k: None
+    m._fix(st)
+    assert not st.artifacts.get("awaiting_manual_merge")
+    assert not st.artifacts.get("awaiting_ci")
+
+
+def test_auto_merge_pending_ci_comments_once(machine_factory, fake_gh, settings):
+    """auto_merge 等 PR CI 期间只评论一次，后续轮次仅留痕不刷屏。"""
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}
+    st = _manual_pr_issue(fake_gh, 55)
+    fake_gh.ci_state = "pending"
+    m = machine_factory()
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(55)) is False
+    assert st.artifacts.get("awaiting_ci") is True
+    bodies = [c["body"] for c in fake_gh.comments.get(55, [])]
+    assert sum("PR CI 仍在运行" in b for b in bodies) == 1
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(55)) is False
+    bodies = [c["body"] for c in fake_gh.comments.get(55, [])]
+    assert sum("PR CI 仍在运行" in b for b in bodies) == 1, "等待 CI 期间不得每轮重复评论"
+
+
+def test_waiting_prunes_checkpoints_of_closed_issues(machine_factory, fake_gh, settings):
+    """已关闭 issue 的断点快照在空闲轮清理；仍 open 的挂起单断点保留。"""
+    fake_gh.issues[120] = {
+        "number": 120, "title": "挂起", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:needs-human"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    st.checkpoints["119"] = {"phase": "fix", "artifacts": {"big": "x" * 500}}
+    st.checkpoints["120"] = {"phase": "fix", "artifacts": {}}
+    m._waiting(st)
+    assert "119" not in st.checkpoints, "已关闭 issue 的断点必须清理，防状态无界增长"
+    assert "120" in st.checkpoints, "仍 open 的挂起断点不得误清"
+
+
+def test_prune_checkpoints_skips_when_list_unavailable(machine_factory):
+    """open issue 列表不可用/畸形时不清理断点，避免误删可恢复的挂起记录。"""
+    m = machine_factory()
+    st = BotState()
+    st.checkpoints["118"] = {"phase": "fix", "artifacts": {}}
+    m._prune_stale_checkpoints(st, None)
+    m._prune_stale_checkpoints(st, {"not": "a list"})
+    assert "118" in st.checkpoints
+
+
+def test_finish_and_stop_prune_issue_progress(machine_factory, fake_gh, settings):
+    """收尾/人工停止时清掉当前 issue 的断点与自愈计数。"""
+    fake_gh.issues[121] = {"number": 121, "title": "f", "body": "b", "state": "open",
+                           "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    st.issue_number = 121
+    st.phase = Phase.REDTEAM
+    st.checkpoints["121"] = {"phase": "fix", "artifacts": {}}
+    st.heal_attempts["121"] = 3
+    m._finish_issue(st, fake_gh.get_issue(121))
+    assert "121" not in st.checkpoints and "121" not in st.heal_attempts
+
+    fake_gh.issues[122] = {"number": 122, "title": "g", "body": "b", "state": "open",
+                           "labels": [{"name": "gitbot:target"}]}
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    reset_for_new_issue(st, 122, "g")
+    st.phase = Phase.IMPLEMENT
+    st.checkpoints["122"] = {"phase": "fix", "artifacts": {}}
+    st.heal_attempts["122"] = 2
+    fake_gh.add_comment(122, "/gitbot stop", cid=556001)
+    assert m._dispatch_commands(st) == "handled"
+    assert "122" not in st.checkpoints and "122" not in st.heal_attempts

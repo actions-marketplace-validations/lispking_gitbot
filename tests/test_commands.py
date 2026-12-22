@@ -39,6 +39,30 @@ def test_retry_resets_fix_counters(machine_factory, fake_gh, settings, make_stat
     assert (7, "gitbot:needs-human") in fake_gh.labels_removed
 
 
+def test_retry_reports_hint_during_stuck_review(machine_factory, fake_gh, settings, make_state):
+    """审核僵持时 retry 不改变裁决：回复真实可用的指令，不再谎称自动流程恢复。"""
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open", "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = make_state(num=7, phase=Phase.REVIEW)
+    st.artifacts["review_status"] = "stuck"
+    fake_gh.add_comment(7, "/gitbot retry", cid=14)
+    assert m._dispatch_commands(st) is None
+    body = fake_gh.comments[7][-1]["body"]
+    assert "stuck" in body and "/gitbot approve" in body and "自动流程恢复" not in body
+    assert st.phase is Phase.REVIEW and st.artifacts["review_status"] == "stuck"
+
+
+def test_retry_reports_hint_at_plan_gate(machine_factory, fake_gh, settings, make_state):
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open", "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = make_state(num=7, phase=Phase.REVIEW)
+    st.artifacts["review_status"] = "approved"
+    fake_gh.add_comment(7, "/gitbot retry", cid=15)
+    assert m._dispatch_commands(st) is None
+    body = fake_gh.comments[7][-1]["body"]
+    assert "计划门" in body and "自动流程恢复" not in body
+
+
 def test_approve_only_in_review(machine_factory, fake_gh, settings, make_state):
     m = machine_factory()
     st = make_state(phase=Phase.IMPLEMENT)
@@ -170,3 +194,103 @@ def test_commands_run_chronologically_latest_wins(machine_factory, fake_gh, sett
     assert m._dispatch_commands(st) == "handled"
     assert st.phase is Phase.IMPLEMENT, "最新指令 approve 应生效"
     assert "7:801" in st.consumed_comments and "7:802" in st.consumed_comments
+
+
+def test_malformed_comment_ids_and_bodies_tolerated(machine_factory, fake_gh, make_state):
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open",
+                         "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = make_state(phase=Phase.IMPLEMENT)
+    fake_gh.comments[7] = [
+        {"id": "bad", "body": "/gitbot status", "author_association": "OWNER"},
+        {"id": "9" * 5000, "body": "/gitbot status", "author_association": "OWNER"},
+        {"id": 901, "body": 123, "author_association": ["OWNER"]},
+        {"id": 902, "body": "/gitbot stop", "author_association": "OWNER"},
+    ]
+    assert m._dispatch_commands(st) == "handled"
+    assert st.phase is Phase.DONE
+
+
+def test_malformed_labels_tolerated_in_status_and_sweep(machine_factory, fake_gh, make_state):
+    from gitbot.orchestrator.state import BotState
+
+    m = machine_factory()
+    make_state(phase=Phase.TEST)
+    report = m._status_report(
+        BotState(),
+        {"number": 45, "labels": ["bad", None, {"name": 5}, {"name": "gitbot:bug"}]},
+    )
+    assert "gitbot:bug" in report and "非活动" in report
+    fake_gh.issues[45] = {
+        "number": 45, "title": "挂起", "body": "y", "state": "open",
+        "labels": [None, "bad", {"name": 5}, {"name": "gitbot:needs-human"}],
+    }
+    fake_gh.add_comment(45, "/gitbot status", cid=910)
+    assert m._sweep_parked_commands(BotState(), [fake_gh.issues[45]]) is False
+    assert "非活动" in fake_gh.comments[45][-1]["body"]
+
+
+def test_non_command_slash_prefix_and_malformed_comments_ignored(machine_factory, fake_gh, make_state):
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open",
+                         "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = make_state(phase=Phase.TEST)
+    fake_gh.comments[7] = [
+        "not-a-dict",
+        None,
+        {"id": 930, "body": "/gitbotfoo", "author_association": "OWNER"},
+        {"id": 931, "body": "/gitbot status", "author_association": "OWNER"},
+    ]
+    assert m._dispatch_commands(st) is None
+    assert st.phase is Phase.TEST
+    assert "7:930" not in st.consumed_comments
+    assert "7:931" in st.consumed_comments
+    replies = [c for c in fake_gh.comments[7] if isinstance(c, dict)]
+    assert not any("无法识别" in c.get("body", "") for c in replies)
+    assert any("GitBot 状态" in c.get("body", "") for c in replies)
+
+
+def test_parked_and_status_commands_normalize_string_issue_number(machine_factory, fake_gh):
+    fake_gh.issues[77] = {"number": "77", "title": "t", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:needs-human"}]}
+    fake_gh.comments[77] = [{"id": 5, "body": "/gitbot retry", "author_association": "OWNER",
+                             "created_at": "2026-01-01T00:00:00Z"}]
+    from gitbot.orchestrator.state import BotState
+
+    m = machine_factory()
+    st = BotState()
+    assert m._sweep_parked_commands(st, [fake_gh.issues[77]]) is True
+    assert (77, "gitbot:needs-human") in fake_gh.labels_removed
+
+    st.issue_number = 77
+    report = m._status_report(st, {"number": "77", "labels": []})
+    assert "阶段：" in report and "非活动" not in report
+
+
+def test_advance_cursor_prunes_consumed_keys_before_cursor(machine_factory, fake_gh):
+    """游标之前的已消费键随游标推进裁剪；同秒边界键保留，旧指令不得重放。"""
+    from gitbot.orchestrator.state import BotState, reset_for_new_issue
+
+    fake_gh.issues[64] = {"number": 64, "title": "t", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.comments[64] = [
+        {"id": 1, "body": "/gitbot status", "author_association": "OWNER",
+         "updated_at": "2026-01-01T00:00:00Z"},
+        {"id": 2, "body": "/gitbot status", "author_association": "OWNER",
+         "updated_at": "2026-01-01T00:01:00Z"},
+    ]
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 64, "t")
+    assert m._dispatch_commands(st) is None
+    assert st.comments_since["64"] == "2026-01-01T00:01:00Z"
+    assert "64:1" not in st.consumed_comments, "游标之前的已消费键须裁剪"
+    assert "64:2" in st.consumed_comments, "与游标同秒的边界键须保留去重"
+    fake_gh.comments[64].append(
+        {"id": 3, "body": "/gitbot status", "author_association": "OWNER",
+         "updated_at": "2026-01-01T00:01:00Z"}
+    )
+    assert m._dispatch_commands(st) is None
+    replies = [c for c in fake_gh.comments[64] if "GitBot 状态" in c["body"]]
+    assert len(replies) == 3, "同秒新指令须执行、边界旧指令不得重放"
+    assert "64:1" not in st.consumed_comments

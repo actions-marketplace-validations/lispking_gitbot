@@ -28,9 +28,17 @@ on:
         type: string
         required: false
         default: "deepseek-flash"
+      codex_version:
+        description: "钉 Codex CLI 版本（可选，透传给 composite action；留空走官方安装脚本）"
+        type: string
+        required: false
+        default: ""
     secrets:
       GITBOT_API_KEY:
         required: true
+      GITBOT_TOKEN:
+        description: "可选：PAT/App token；CI 门禁、PR 自愈、合并后安全网需要（默认 github.token 不会触发仓库 CI）"
+        required: false
 
 permissions:
   contents: write
@@ -68,3 +76,5 @@ jobs:
           api_key: ${{ secrets.GITBOT_API_KEY }}
           model: ${{ inputs.model }}
           steps: ${{ inputs.steps }}
+          token: ${{ secrets.GITBOT_TOKEN }}  # 留空时 composite action 回退 github.token
+          codex_version: ${{ inputs.codex_version }}

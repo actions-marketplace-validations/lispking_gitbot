@@ -4,8 +4,9 @@
 """
 from __future__ import annotations
 
+import math
 import re
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from . import bots
@@ -13,17 +14,40 @@ from .github_ops import GithubAPIError
 from .state import BotState, Phase, reset_for_new_issue, save_state
 
 
+def _as_nonneg_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        n = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return n if n >= 0 else None
+
+
+def _as_positive_int(value: Any) -> int | None:
+    n = _as_nonneg_int(value)
+    return n if n and n > 0 else None
+
+
+def _as_text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
 class MaintenanceMixin:
     def _close_finished_parents(self, open_issues: list[dict[str, Any]] | None = None) -> None:
         """子任务全部关闭后自动关闭父任务（大任务分解的收尾）。"""
         try:
             if open_issues is not None:
+                items = open_issues if isinstance(open_issues, (list, tuple)) else []
                 parents = [
-                    i for i in open_issues
-                    if self.labels["parent"] in {lbl["name"] for lbl in i.get("labels", [])}
+                    i for i in items
+                    if isinstance(i, dict) and self.labels["parent"] in self._label_names(i)
                 ]
             else:
                 parents = self.gh.list_issues(labels=[self.labels["parent"]])
+                if not isinstance(parents, (list, tuple)):
+                    return
+                parents = [i for i in parents if isinstance(i, dict)]
         except GithubAPIError:
             return
         if not parents:
@@ -32,13 +56,22 @@ class MaintenanceMixin:
             all_subs = self.gh.list_issues(labels=[self.labels["subtask"]], state="all")
         except GithubAPIError:
             return  # 子任务列表读不到：本轮不收尾，下轮再试
+        if not isinstance(all_subs, (list, tuple)):
+            return
         for p in parents:
-            num = p["number"]
-            mine = [s for s in all_subs if re.search(rf"parent: #{num}\b", s.get("body") or "")]
+            num = _as_positive_int(p.get("number"))
+            if num is None:
+                continue
+            mine = []
+            for s in all_subs:
+                if not isinstance(s, dict):
+                    continue
+                if re.search(rf"parent: #{num}\b", _as_text(s.get("body"))):
+                    mine.append(s)
 
             def _finished(sub: dict[str, Any]) -> bool:
-                labels = {lbl["name"] for lbl in sub.get("labels", [])}
-                return sub.get("state", "open") != "open" or self.labels["done"] in labels
+                labels = set(self._label_names(sub))
+                return sub.get("state", "open") == "closed" or self.labels["done"] in labels
 
             if mine and all(_finished(s) for s in mine):
                 try:
@@ -48,20 +81,32 @@ class MaintenanceMixin:
 
     def _pr_self_heal(self, state: BotState) -> bool:
         """PR 阻塞自愈（Agent Merge 模式）：CI 失败的 gitbot PR 自动进修复循环。"""
-        if not bool(self.settings.get("policy.pr_self_heal")):
+        if not self.settings.get_bool("policy.pr_self_heal", True):
             return False
-        max_cycles = self.settings.get_int("policy.max_fix_cycles", 25)
+        max_cycles = self.settings.get_int("policy.max_fix_cycles", 25, minimum=1)
         try:
             prs = self.gh.list_open_prs()
         except GithubAPIError:
             return False
+        if not isinstance(prs, (list, tuple)):
+            return False
         for pr in prs:
-            head_ref = (pr.get("head") or {}).get("ref", "")
-            m = re.match(r"gitbot/issue-(\d+)", head_ref)
+            if not isinstance(pr, dict):
+                continue
+            head = pr.get("head")
+            if not isinstance(head, dict):
+                continue
+            head_ref = head.get("ref")
+            if not isinstance(head_ref, str):
+                continue
+            m = re.match(r"gitbot/issue-(\d+)$", head_ref)
             if not m:
                 continue
-            num = int(m.group(1))
-            sha = (pr.get("head") or {}).get("sha", "")
+            num = _as_positive_int(m.group(1))
+            if num is None:
+                continue
+            sha = head.get("sha")
+            sha = sha if isinstance(sha, str) else ""
             try:
                 failures = self.gh.get_ci_failures(sha) if sha else []
             except GithubAPIError:  # CI 状态不可读（403/网络）时跳过本轮自愈
@@ -72,21 +117,16 @@ class MaintenanceMixin:
                 issue = self.gh.get_issue(num)
             except GithubAPIError:  # 单个 issue 读取失败跳过，不影响其余
                 continue
-            names = {lbl["name"] for lbl in issue.get("labels", [])}
+            if not isinstance(issue, dict):
+                continue
+            names = set(self._label_names(issue))
             # 允许 issue 已关闭（流水线走完、PR 未合并时 CI 才可能变红），仅跳过待人工的
             if self.labels["needs_human"] in names or self.labels["done"] in names:
                 continue
             key = str(num)
             state.heal_attempts[key] = state.heal_attempts.get(key, 0) + 1
-            if state.heal_attempts[key] > max_cycles:
-                state.artifacts["fix_context"] = (
-                    f"PR #{pr.get('number')} CI 失败：{', '.join(failures)}\n请修复实现使 CI 通过。"
-                )
-                state.phase = Phase.FIX  # 断点落在修复阶段，续跑直接修
-                self._park(state, issue, f"PR CI 自愈 {max_cycles} 轮仍未通过（{', '.join(failures)}）")
-                return True  # 已挂起即结束本轮，不得再被当空闲触发脑洞
             prior = state.checkpoints.pop(str(num), None)
-            reset_for_new_issue(state, num, issue["title"])
+            reset_for_new_issue(state, num, _as_text(issue.get("title")) or f"issue #{num}")
             if prior:
                 # 自愈续跑：保留断点里的产物（快速通道标记、联动 bug 清单等）；损坏断点降级忽略
                 prior_artifacts = prior.get("artifacts") if isinstance(prior, dict) else None
@@ -100,6 +140,10 @@ class MaintenanceMixin:
                 f"PR #{pr.get('number')} CI 失败：{', '.join(failures)}\n请修复实现使 CI 通过。"
             )
             state.phase = Phase.FIX
+            if state.heal_attempts[key] > max_cycles:
+                # 断点落在修复阶段且带完整 issue 元数据，人工 retry 后可继续修复而非重走全流程
+                self._park(state, issue, f"PR CI 自愈 {max_cycles} 轮仍未通过（{', '.join(failures)}）")
+                return True  # 已挂起即结束本轮，不得再被当空闲触发脑洞
             try:
                 self.gh.comment(
                     num,
@@ -114,34 +158,51 @@ class MaintenanceMixin:
 
     def _maybe_post_digest(self, state: BotState) -> bool:
         """周期报表：到点把区间累计（吞吐/成本/迭代）出成一条汇总 issue，出完清零。"""
-        if not bool(self.settings.get("digest.enabled", True)):
+        if not self.settings.get_bool("digest.enabled", True):
             return False
-        now = datetime.now(UTC)
+        now = datetime.now(timezone.utc)
         stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
         if not state.last_digest_at:
             state.last_digest_at = stamp  # 首次见到：起算观察期，不出零数据报
             return False
         try:
-            last = datetime.strptime(state.last_digest_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+            last = datetime.strptime(state.last_digest_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         except ValueError:
             state.last_digest_at = stamp
             return False
-        hours = self.settings.get_float("digest.interval_hours", 168) or 168
+        hours = self.settings.get_float("digest.interval_hours", 168)
+        if hours <= 0:
+            hours = 168.0  # 0/负数退化为默认周期，避免每次空闲都刷日报
         if (now - last).total_seconds() < hours * 3600:
             return False
-        s = state.stats
+        s = state.stats if isinstance(state.stats, dict) else {}
         days = max(1.0, (now - last).total_seconds() / 86400)
+
+        def _stat_int(key: str) -> int:
+            return _as_nonneg_int(s.get(key)) or 0
+
+        usd_raw = s.get("usd")
+        if isinstance(usd_raw, bool):
+            usd = 0.0
+        else:
+            try:
+                usd = float(usd_raw) if usd_raw is not None else 0.0
+            except (TypeError, ValueError, OverflowError):
+                usd = 0.0
+            if not math.isfinite(usd) or usd < 0:
+                usd = 0.0
+        tokens_total = _stat_int("tokens_in") + _stat_int("tokens_out")
         body = (
             f"## 📊 GitBot 周期报表（{state.last_digest_at[:10]} ~ {stamp[:10]}，{days:.0f} 天）\n\n"
             f"| 指标 | 数值 |\n|------|------|\n"
-            f"| 关闭 issue | {int(s.get('issues_closed', 0))} |\n"
-            f"| 合并 PR | {int(s.get('merged_prs', 0))} |\n"
-            f"| 拆分子任务 | {int(s.get('subtasks_opened', 0))} |\n"
-            f"| 脑洞点子 | {int(s.get('ideas', 0))} |\n"
-            f"| 评审轮次 | {int(s.get('review_rounds', 0))} |\n"
-            f"| 修复轮次 | {int(s.get('fix_rounds', 0))} |\n"
-            f"| tokens（入+出） | {int(s.get('tokens_in', 0) + s.get('tokens_out', 0))} |\n"
-            f"| 成本估算 | ${s.get('usd', 0):.2f} |\n\n"
+            f"| 关闭 issue | {_stat_int('issues_closed')} |\n"
+            f"| 合并 PR | {_stat_int('merged_prs')} |\n"
+            f"| 拆分子任务 | {_stat_int('subtasks_opened')} |\n"
+            f"| 脑洞点子 | {_stat_int('ideas')} |\n"
+            f"| 评审轮次 | {_stat_int('review_rounds')} |\n"
+            f"| 修复轮次 | {_stat_int('fix_rounds')} |\n"
+            f"| tokens（入+出） | {tokens_total} |\n"
+            f"| 成本估算 | ${usd:.2f} |\n\n"
             f"_报表累计自上次清零；下份约在 {int(hours / 24)} 天后（`digest.interval_hours`）。_"
         )
         # 先记账防重再出报：崩溃宁可丢一期报表，也不得重复发（未出报的 stats 并入下期）
@@ -167,18 +228,21 @@ class MaintenanceMixin:
         归因规则：只回滚「自身 CI 就是红的」[gitbot] 合并——主干红若是后来的
         人工提交所致，先前绿着的 bot 合并不是肇因，绝不误伤。
         """
-        if not bool(self.settings.get("policy.auto_revert_on_red_main", True)):
+        if not self.settings.get_bool("policy.auto_revert_on_red_main", True):
             return False
         try:
             # 拉宽窗口：状态/文档提交会挤占回溯名额，候选上限只按 [gitbot] 合并计
             commits = self.gh.list_commits(self.gh.branch, limit=50)
         except GithubAPIError:
             return False
-        if not commits:
+        if not isinstance(commits, (list, tuple)) or not commits:
             return False
         tip = commits[0]
+        tip_sha = tip.get("sha") if isinstance(tip, dict) else None
+        if not isinstance(tip_sha, str) or not tip_sha:
+            return False
         try:
-            if self.gh.get_ci_state(tip.get("sha", "")) != "failing":
+            if self.gh.get_ci_state(tip_sha) != "failing":
                 return False  # 主干绿（或未终态）：无事可做
         except GithubAPIError:
             return False
@@ -187,8 +251,13 @@ class MaintenanceMixin:
         for c in commits:
             if budget <= 0:
                 break
-            sha = c.get("sha", "")
-            subject = (c.get("message") or "").splitlines()[0] if c.get("message") else ""
+            if not isinstance(c, dict):
+                continue
+            sha = c.get("sha")
+            if not isinstance(sha, str) or not sha:
+                continue
+            message = _as_text(c.get("message"))
+            subject = message.splitlines()[0] if message else ""
             # 只回滚我们自己的 PR 合并（标题以 [gitbot] 开头），状态/文档提交绝不回滚
             if not subject.startswith("[gitbot]") or sha in reverted:
                 continue
@@ -196,12 +265,14 @@ class MaintenanceMixin:
                 ci = self.gh.get_ci_state(sha)
             except GithubAPIError:  # 读不到不消耗名额，跳过不误判
                 continue
-            budget -= 1  # 只有确知终态的候选才占回溯名额，防止不可读 sha 挤掉真凶
+            if ci == "pending":
+                continue  # CI 未终态无法归因，不占回溯名额，防止挤掉更早的真凶
+            budget -= 1  # 只有确知终态的候选才占回溯名额，防止不可读/未终态 sha 挤掉真凶
             if ci != "failing":
                 continue  # 该合并自身是绿的：红是别人弄的，不背锅
             # squash 标题形如 [gitbot] {标题} (#{issue}) (#{pr})：倒数第二个才是 issue 号
             nums = re.findall(r"\(#(\d+)\)", subject)
-            issue_num = int(nums[-2]) if len(nums) >= 2 else None
+            issue_num = _as_positive_int(nums[-2]) if len(nums) >= 2 else None
             self._revert_merge(state, sha, subject, issue_num)
             return True  # 每次只处理一个，避免级联误伤
         return False
@@ -253,19 +324,23 @@ class MaintenanceMixin:
                 pass
         state.note(Phase.WAITING_ISSUE, f"安全网：回滚 {'成功' if ok else '失败'} {sha[:7]}，开单 {f'#{num}' if num else '（失败降级）'}")
 
-    @staticmethod
-    def _mirror_labels(issue: dict[str, Any], labels: list[str]) -> None:
+    def _mirror_labels(self, issue: dict[str, Any], labels: list[str]) -> None:
         """把刚加的标签同步进内存快照（快照模式下同轮选题要能看到新标签；已存在不重复加）。"""
-        names = {lbl["name"] for lbl in issue.get("labels", [])}
+        existing = issue.get("labels")
+        if not isinstance(existing, list):
+            existing = []
+            issue["labels"] = existing
+        names = set(self._label_names(issue))
         for label in labels:
             if label not in names:
-                issue.setdefault("labels", []).append({"name": label})
+                existing.append({"name": label})
+                names.add(label)
 
     def _triage_new_issues(
         self, state: BotState, open_issues: list[dict[str, Any]] | None = None
     ) -> bool:
         """自动分诊：未打任何 gitbot 标签的新 issue 由 LLM 分类，高置信自动打标接管。"""
-        if not bool(self.settings.get("policy.auto_triage", True)):
+        if not self.settings.get_bool("policy.auto_triage", True):
             return False
         if open_issues is not None:
             issues = open_issues
@@ -274,17 +349,23 @@ class MaintenanceMixin:
                 issues = self.gh.list_issues(state="open")
             except GithubAPIError:
                 return False
+        if not isinstance(issues, (list, tuple)):
+            return False
         managed = set(self.labels.values())
-        budget = self.settings.get_int("policy.triage_batch", 3) or 3
+        budget = self.settings.get_int("policy.triage_batch", 3, minimum=0) or 3
         acted = False
         for issue in issues:
             if budget <= 0:
                 break
-            names = {lbl["name"] for lbl in issue.get("labels", [])}
+            if not isinstance(issue, dict):
+                continue
+            num = _as_positive_int(issue.get("number"))
+            if num is None:
+                continue
+            names = set(self._label_names(issue))
             if names & managed:
                 continue  # 已带 gitbot 标签（含 triaged/report）：分诊过或在流程内
             budget -= 1
-            num = issue["number"]
             try:
                 verdict = bots.triage_bot(self.llm, issue)
                 if not isinstance(verdict, dict):

@@ -162,16 +162,35 @@ GitBot is consumed as a **workflow dependency**: your repo keeps one workflow fi
 
 (Steps fragment only — the full workflow with `permissions` (incl. `checks`/`statuses` read) and event filters lives in [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml).)
 
-**B. Reusable workflow** — shortest; the schedule lives in the dependency repo:
+**B. Reusable workflow** — shortest; the schedule lives in the dependency repo (same `on:` events and `if:` filter as setup A; the full copy-paste block is in the trailing comment of [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml)):
 
 ```yaml
+name: gitbot
+on:
+  schedule: [{cron: "7,37 * * * *"}]
+  issues: {types: [opened, labeled, unlabeled, reopened]}
+  issue_comment: {types: [created]}
+  check_suite: {types: [completed]}
+  workflow_run: {workflows: ["ci"], types: [completed]}   # change to your repo's CI workflow name
+  pull_request: {types: [closed]}
+  workflow_dispatch: {}
+permissions: {contents: write, issues: write, pull-requests: write, checks: read, statuses: read}
 jobs:
   gitbot:
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && (github.event.action == 'opened' || contains(join(github.event.issue.labels.*.name, ','), 'gitbot'))) ||
+      (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot')) ||
+      (github.event_name == 'pull_request' && startsWith(github.event.pull_request.head.ref, 'gitbot/')) ||
+      (github.event_name == 'check_suite' && (startsWith(github.event.check_suite.head_branch, 'gitbot/') || (github.event.check_suite.conclusion == 'failure' && github.event.check_suite.head_branch == github.event.repository.default_branch))) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && (startsWith(github.event.workflow_run.head_branch, 'gitbot/') || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_branch == github.event.repository.default_branch)))
     uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
     with:
       gitbot_repo: OWNER/gitbot
       base_url: https://api.deepseek.com
       model: deepseek-flash
+      # codex_version: "0.21.0"   # optional: pin the Codex CLI version
     secrets: inherit   # must include GITBOT_API_KEY
 ```
 
@@ -196,10 +215,16 @@ Implementation and test bots use **Codex CLI** by default. Codex speaks the Open
 **Settings → Actions → General → Workflow permissions** → **Read and write permissions**.  
 Allow Actions to create pull requests if your repo exposes that option.
 
-### 4. Start the pipeline
+### 4. Configure a PAT for CI gates (strongly recommended)
+
+GitHub does not start new workflow runs for pushes or pull requests created with `GITHUB_TOKEN`. With the default token your repository CI never runs on GitBot's PRs or merge commits, so the merge gate, PR self-heal, and post-merge safety net see zero checks, treat that as passing, and silently do nothing.
+
+To enable them: add `GITBOT_TOKEN` (a PAT or GitHub App token with `contents`, `issues`, and `pull-requests` write) under **Settings → Secrets and variables → Actions** and pass it in — composite action: `token: ${{ secrets.GITBOT_TOKEN }}` (see `examples/consumer-gitbot.yml`); reusable workflow: pass it via `secrets: inherit` or explicit secrets, and the workflow prefers it automatically.
+
+### 5. Start the pipeline
 
 - **Have a clear requirement**: open an issue and add the `gitbot:target` label (bots can also infer intent from the description).
-- **Every task is split fine (prompt-enforced)**: the analyst decomposes the issue into `gitbot:subtask` children sized for one agent session (1-3 files, independently testable, dependency-ordered) — fine granularity is what makes implementation fast. Trivial single-file fixes may declare "no split" with a reason. Subtasks fast-track straight to implementation, inheriting the parent design.
+- **Every task is split fine (prompt-enforced)**: the analyst decomposes the issue into `gitbot:subtask` children sized for one agent session (1-3 files, independently testable, dependency-ordered) — fine granularity is what makes implementation fast. Trivial single-file fixes may declare "no split" with a reason. Subtasks fast-track straight to implementation, inheriting the parent requirements and acceptance context.
 - **No ideas yet**: do nothing. After enough idle runs, the brainstorm team files `gitbot:idea` issues for you to pick.
 
 The pipeline is **event-driven with a scheduled fallback**: opening/labelling a `gitbot:target` or `gitbot:bug` issue, or posting a `/gitbot …` comment, triggers a run in seconds; the cron (`7,37 * * * *`) keeps things moving for CI self-healing and idle brainstorming.
@@ -236,14 +261,15 @@ Non-sensitive settings live in `gitbot/config.yml` (copy from `gitbot/config.exa
 
 ```yaml
 workflow:
-  steps_per_run: 1            # state-machine steps per scheduled run
+  steps_per_run: 1            # steps per scheduled run when auto_chain is off (ignored otherwise)
   auto_chain: true            # keep stepping while making progress (stops at human gates)
-  chain_max_steps: 30         # hard cap of chained steps per run
+  chain_max_steps: 30         # hard cap of chained steps per run (0 falls back to 30)
   brainstorm_every_n_runs: 4  # idle runs before brainstorming
   max_run_seconds: 5400       # soft time budget for the built-in loop
+  error_park_threshold: 3     # park the active issue after N consecutive crashes
 
 context:
-  token_budget: 3000          # context boxing budget (est. tokens) for prompts
+  token_budget: 8000          # context boxing budget (est. tokens); overflow is clipped before drop
 
 budget:
   max_tokens_per_issue: 2000000 # circuit breaker per issue (0 = off)
@@ -261,8 +287,8 @@ review:
 policy:
   autonomy: full              # full=fully autonomous (default) | plan-gate | manual
   auto_triage: true           # classify unlabeled new issues; high-confidence auto-label
-  triage_batch: 3             # max triaged per sweep
-  fast_track_subtasks: true   # subtasks inherit parent design and skip to implement
+  triage_batch: 3             # max triaged per sweep (0 falls back to 3)
+  fast_track_subtasks: true   # subtasks inherit parent requirements/acceptance context, skip to implement
   auto_file_bugs: true        # file bug issue on test FAIL (closed when fixed)
   redteam_auto_file: true     # file bug issue on red-team finding (once)
   auto_create_pr: true
@@ -280,8 +306,8 @@ digest:
 quality:
   test_command: ""            # hard gate before commit: e.g. "pytest -q" / "npm test"
   lint_command: ""            # hard gate before commit: e.g. "ruff check ." / "npm run lint"
-  timeout_seconds: 600        # per gate command
-  commit_wip_on_failure: true # keep WIP on the feature branch (never reaches main)
+  timeout_seconds: 600        # per gate command (0 falls back to 600)
+  commit_wip_on_failure: true # keep WIP on the feature branch (never reaches main); false discards WIP
 
 implementation:
   mode: codex                 # codex | builtin | cli
@@ -351,10 +377,10 @@ Phases advance one step per run (configurable). State persists in `gitbot/state/
 | `design` | Candidate comparison + detailed design `02-design.md` | `review` |
 | `review` | Three reviewers vote; each round writes `03-review-round-N.md` | all approve (or 2-of-3 with `require_all_approvals: false`) → `implement`; else revise design |
 | `implement` | Developer agent codes; push branch + open PR | `test` |
-| `test` | Tester verifies; writes `05-test-report.md` | PASS → `ops`; FAIL → `fix` |
+| `test` | Tester verifies; writes `05-test-report.md` (fix rounds: `05-test-report-fix-N.md`) | PASS → `ops`; FAIL → `fix` |
 | `ops` | Release checklist `06-release-checklist.md` | `redteam` |
 | `redteam` | Security report `07-redteam-report.md` | clean → close issue; finding → file bug → `fix` |
-| `fix` | Repair issues | `test` (regression) |
+| `fix` | Repair issues; each round writes `04-implementation-fix-N.md` | `test` (regression) |
 
 **Concurrency & recovery**
 
@@ -489,7 +515,7 @@ README.md / README.zh-CN.md    # This documentation (EN / 中文)
 - **Prompt-injection defense**: issue titles/bodies are wrapped as untrusted data (any embedded "instructions" are ignored) and secret-looking strings (`sk-…`, `ghp_…`, AWS keys, JWTs, `Bearer …`) are redacted both inbound (into prompts) and outbound (issue comments/PR bodies).
 - Red-team checks include accidental secret leakage in logs and documents; prompts forbid emitting real credentials.
 - **Supply chain (Codex install)**: by default the workflow installs Codex with `curl … install.sh | sh` (unpinned). If that matters for your threat model, pin it: set the `CODEX_VERSION` repo variable (template mode) or the `codex_version` input (action/reusable mode), or drop `implementation.mode` to `builtin` and skip the install entirely.
-- `auto_merge` merges only **after the full evaluation chain** (review → tests → red team) passes and PR CI reaches a green terminal state (the gate waits up to `ci_wait_seconds`, then retries on the next run or the CI-completion event without re-running the red team); a merge failure (conflicts) auto-loops into the fix stage until mergeable. Set `auto_merge: false` to merge deliberately.
+- `auto_merge` merges only **after the full evaluation chain** (review → tests → red team) passes and PR CI reaches a green terminal state (the gate waits up to `ci_wait_seconds`, then retries on the next run or the CI-completion event without re-running the red team); a merge failure (conflicts) auto-loops into the fix stage until mergeable. Set `auto_merge: false` to merge deliberately: the same evaluation chain and PR CI check still run (CI failures route back to the fix stage, and the gate polls a single CI snapshot instead of blocking), then the green PR stays open for a human, and the issue closes only after that PR is merged (the `pull_request` closed event or the next run finishes it). (All of these CI paths assume your repository CI runs on GitBot's PRs and merge commits — see `GITBOT_TOKEN` in quick start step 4.)
 
 **Minimal permissions**
 

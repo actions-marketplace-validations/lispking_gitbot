@@ -47,7 +47,8 @@ verdict: approve | revise | reject
 ## Step 3 — Decide and record
 
 Aggregate rule (mirrors the pipeline):
-- any `reject` → revise
+- any `reject` **with an evidence-backed finding** → revise (an evidence-less reject is
+  downgraded to a non-blocking opinion)
 - any **open high-severity finding** → revise (even if 2 of 3 approve)
 - all `approve` → approve; each reviewer's own findings auto-resolve on their approve
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,8 +26,9 @@ DEFAULTS: dict[str, Any] = {
         "chain_max_steps": 30,
         "brainstorm_every_n_runs": 4,
         "max_run_seconds": 5400,
+        "error_park_threshold": 3,
     },
-    "context": {"token_budget": 3000},
+    "context": {"token_budget": 8000},
     "budget": {
         "max_tokens_per_issue": 2000000,
         "max_usd_per_issue": 25.0,
@@ -133,7 +135,7 @@ class Settings:
             if isinstance(raw, bool):
                 raise TypeError("bool 不是数值")
             value = int(raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             print(
                 f"[gitbot] 配置项 {dotted} 必须是整数，收到 {raw!r}，回退默认值 {default}",
                 file=sys.stderr,
@@ -142,6 +144,25 @@ class Settings:
         if minimum is not None:
             value = max(minimum, value)
         return value
+
+    def get_bool(self, dotted: str, default: bool = False) -> bool:
+        """读取布尔配置：兼容 YAML 中带引号的 "false"/"true"，脏值告警并回退默认值。"""
+        raw = self.get(dotted, default)
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, int) and raw in (0, 1):
+            return bool(raw)
+        if isinstance(raw, str):
+            norm = raw.strip().lower()
+            if norm in {"true", "yes", "on", "1"}:
+                return True
+            if norm in {"false", "no", "off", "0"}:
+                return False
+        print(
+            f"[gitbot] 配置项 {dotted} 必须是布尔值，收到 {raw!r}，回退默认值 {default}",
+            file=sys.stderr,
+        )
+        return bool(default)
 
     def get_float(
         self, dotted: str, default: float = 0.0, *, minimum: float | None = None
@@ -153,7 +174,7 @@ class Settings:
             value = float(raw)
             if not math.isfinite(value):
                 raise ValueError("非有限数")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             print(
                 f"[gitbot] 配置项 {dotted} 必须是数字，收到 {raw!r}，回退默认值 {default}",
                 file=sys.stderr,
@@ -201,7 +222,7 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     try:
         with path.open("r", encoding="utf-8") as fh:
             data = yaml.safe_load(fh) or {}
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise SystemExit(f"读取配置 {path} 失败: {exc}") from None
     if not isinstance(data, dict):
         raise SystemExit(f"配置 {path} 顶层必须是映射")
@@ -245,12 +266,35 @@ def load_settings() -> Settings:
             "添加 GITBOT_API_KEY。"
         )
     if not model:
-        model = str(raw.get("model", "") or "deepseek-flash").strip() or "deepseek-flash"
+        raw_model = raw.get("model")
+        if isinstance(raw_model, str) and raw_model.strip():
+            model = raw_model.strip()
+        else:
+            if raw_model not in (None, ""):
+                print("⚠️ config 的 model 必须是字符串，已回退默认模型 deepseek-flash", file=sys.stderr)
+            model = "deepseek-flash"
         os.environ.setdefault("GITBOT_MODEL", model)
 
     return Settings(base_url=base_url, api_key=api_key, model=model, raw=raw)
 
 
+def _reset_non_dir(path: Path) -> None:
+    """启动时清理被 agent 替换成符号链接/文件/FIFO 的 state、docs 路径，恢复为真实目录。"""
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def ensure_workspace() -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    DOCS_DIR.mkdir(parents=True, exist_ok=True)
+    for path in (STATE_DIR, DOCS_DIR):
+        parent = path.parent
+        if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+            _reset_non_dir(parent)
+            parent.mkdir(parents=True, exist_ok=True)
+        _reset_non_dir(path)
+        path.mkdir(parents=True, exist_ok=True)

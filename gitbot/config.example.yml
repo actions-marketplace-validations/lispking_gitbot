@@ -4,21 +4,25 @@
 # 复制为 config.yml 后按需修改；config.yml 会被 gitbot 读取。
 
 workflow:
-  # 每次定时触发推进几步状态机（每步 = 一个阶段的一次执行）
+  # auto_chain 关闭时每次定时触发推进几步状态机（每步 = 一个阶段的一次执行）；
+  # 开启 auto_chain 时忽略本项，改用 chain_max_steps
   steps_per_run: 1
   # 链式续跑：非等人状态下一次运行连续推进（子任务批量消费），直到停顿或 chain_max_steps；
-  # 手动 workflow_dispatch 显式给步数时按指定步数精确推进
+  # 手动 workflow_dispatch 显式给步数时按指定步数精确推进；chain_max_steps 配 0 回退默认 30
   auto_chain: true
   chain_max_steps: 30
   # 空闲（无 issue）时，每隔多少次运行做一次脑洞讨论
   brainstorm_every_n_runs: 4
+  # 连续多少次顶层运行异常后自动挂起当前 issue 交人工（防确定性错误在事件/cron 下反复重跑刷评论）
+  error_park_threshold: 3
   # 内置 agent 循环（兜底模式）的单次会话时间上限（秒）；
   # codex 模式由 codex_timeout_seconds 控制，整次运行由 workflow 的 timeout-minutes 兜底
   max_run_seconds: 5400
 
 context:
-  # 上下文装箱预算（估算 token：CJK 约 1 字符/token，英文约 4 字符/token）。需求/评审/修复上下文按优先级装入，超出部分丢弃并标注
-  token_budget: 3000
+  # 上下文装箱预算（估算 token：CJK 约 1 字符/token，英文约 4 字符/token）。需求/评审/修复上下文按优先级装入，
+  # 整段装不下的截断保留前缀，剩余预算连最小片段都装不下才丢弃，末尾统一标注
+  token_budget: 8000
 
 budget:
   # 每个 issue 的 LLM 消耗上限，超限自动 park 交人工（0 = 不启用）
@@ -54,10 +58,10 @@ policy:
   #   manual     - 所有 issue（含 bug）都在计划门等人工批准
   autonomy: full
   # 自动分诊：新开且未打 gitbot 标签的 issue 由 LLM 分类，高置信自动打标接管；
-  # 低置信只评论请人工打标（triage_batch = 每次运行最多分诊几条）
+  # 低置信只评论请人工打标（triage_batch = 每次运行最多分诊几条；配 0 回退默认 3）
   auto_triage: true
   triage_batch: 3
-  # 子任务快速通道：gitbot:subtask 继承父任务设计与验收，跳过需求/设计/评审/发布准备，
+  # 子任务快速通道：gitbot:subtask 继承父任务需求与验收文档上下文，跳过需求/设计/评审/发布准备，
   # 直接实施→测试→红蓝（拆分粒度保证单会话可完成，落地更快）
   fast_track_subtasks: true
   # 测试不通过时自动开 bug issue（修复通过后自动关闭）
@@ -66,12 +70,15 @@ policy:
   redteam_auto_file: true
   # 单次红队自动开单上限（超出的发现进报告与 fix_context，不开单防 issue 风暴）
   redteam_file_cap: 10
-  # 实施完成后是否自动创建 PR（false 则只推分支）
+  # 实施完成后是否自动创建 PR（false 则只推分支、不建 PR；评估通过后直接收尾关闭 issue）
   auto_create_pr: true
-  # 评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后自动合并 PR；false 则留人工合并
+  # 评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后自动合并 PR；
+  # false 则留人工合并：PR 保持打开等待人工合并，合并后才收尾关闭 issue
   auto_merge: true
   # 合并门等待 PR CI 进入终态的上限（秒）；超时先不合并，
   # 由 check_suite 事件或下轮运行直接重试合并（不重复红队）
+  # 注意：合并门 / PR 自愈 / 合并后安全网依赖 PR 与主干上的 CI 检查；GitHub 不会为
+  # GITHUB_TOKEN 触发的 push/PR 启动仓库 CI，需传入 PAT/App token 作为 token（见 README 第 4 步）
   ci_wait_seconds: 600
   # 合并后安全网：主干 CI 因 gitbot 合并变红 → 自动回滚该合并并开 bug（走 bug 流程修复）
   auto_revert_on_red_main: true
@@ -111,9 +118,10 @@ quality:
   # 与 AGENTS.md 里声明的命令保持一致；留空则跳过（不建议）。
   test_command: ""            # 如：pytest -q / npm test / make test
   lint_command: ""            # 如：ruff check . / npm run lint / make lint
-  # 单条门禁命令超时（秒）
+  # 单条门禁命令超时（秒；配 0 回退默认 600，避免零超时把门禁全部误判失败）
   timeout_seconds: 600
-  # 门禁失败时是否仍把 WIP 推到功能分支保存（防止 runner 回收丢代码；不进主干、不开 PR）
+  # 门禁失败时是否仍把 WIP 推到功能分支保存（防止 runner 回收丢代码；不进主干、不开 PR）；
+  # false 则丢弃未提交 WIP（含未跟踪文件，保留 .gitbot-deps）再回到基线
   commit_wip_on_failure: true
 
 labels:

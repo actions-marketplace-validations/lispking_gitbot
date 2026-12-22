@@ -161,16 +161,35 @@ GitBot 以**工作流依赖**的方式被消费：你的仓库只保留一个 wo
 
 （仅为步骤片段——含 `permissions`（含 `checks`/`statuses` 只读）与事件过滤的完整 workflow 见 [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml)。）
 
-**B. Reusable workflow** —— 最短；调度逻辑在依赖仓库里维护：
+**B. Reusable workflow** —— 最短；调度逻辑在依赖仓库里维护（`on:` 事件与 `if:` 过滤和方式 A 一致，完整可直接复制的版本见 [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml) 尾部注释）：
 
 ```yaml
+name: gitbot
+on:
+  schedule: [{cron: "7,37 * * * *"}]
+  issues: {types: [opened, labeled, unlabeled, reopened]}
+  issue_comment: {types: [created]}
+  check_suite: {types: [completed]}
+  workflow_run: {workflows: ["ci"], types: [completed]}   # 改成你仓库的 CI 工作流名
+  pull_request: {types: [closed]}
+  workflow_dispatch: {}
+permissions: {contents: write, issues: write, pull-requests: write, checks: read, statuses: read}
 jobs:
   gitbot:
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && (github.event.action == 'opened' || contains(join(github.event.issue.labels.*.name, ','), 'gitbot'))) ||
+      (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot')) ||
+      (github.event_name == 'pull_request' && startsWith(github.event.pull_request.head.ref, 'gitbot/')) ||
+      (github.event_name == 'check_suite' && (startsWith(github.event.check_suite.head_branch, 'gitbot/') || (github.event.check_suite.conclusion == 'failure' && github.event.check_suite.head_branch == github.event.repository.default_branch))) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && (startsWith(github.event.workflow_run.head_branch, 'gitbot/') || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_branch == github.event.repository.default_branch)))
     uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
     with:
       gitbot_repo: OWNER/gitbot
       base_url: https://api.deepseek.com
       model: deepseek-flash
+      # codex_version: "0.21.0"   # 可选：钉 Codex CLI 版本
     secrets: inherit   # 需包含 GITBOT_API_KEY
 ```
 
@@ -195,10 +214,16 @@ jobs:
 **Settings → Actions → General → Workflow permissions** 选择 **Read and write permissions**。  
 若仓库提供该选项，允许 Actions 创建 Pull Request。
 
-### 4. 启动流水线
+### 4. 为 CI 门禁配置 PAT（强烈建议）
+
+GitHub 不会为 `GITHUB_TOKEN` 触发的 push / PR 创建新的 workflow run。用默认 token 时，你仓库的 CI 不会在 GitBot 的 PR 和合并提交上运行，合并门、PR 自愈、合并后安全网会因读不到任何检查而把「零检查」当作通过，全部静默失效。
+
+要让 CI 门禁真正生效：在 **Settings → Secrets and variables → Actions** 添加 `GITBOT_TOKEN`（PAT 或 GitHub App token，需 `contents`、`issues`、`pull-requests` 写权限），并在接入配置里传入——composite action 写 `token: ${{ secrets.GITBOT_TOKEN }}`（见 `examples/consumer-gitbot.yml`）；reusable workflow 在 `secrets: inherit` 或显式 secrets 中传入即可，工作流会优先使用它。
+
+### 5. 启动流水线
 
 - **有明确需求**：新建 issue，贴上标签 `gitbot:target`（bot 也会从描述中识别）。
-- **任务必拆细（提示词强制）**：分析师把需求拆成 `gitbot:subtask` 子任务——粒度到单个 agent 会话可完成（1–3 个文件、可独立验收、标注依赖），**拆得够细落地才快**；单文件小修可声明「不拆」并说明理由。子任务走快速通道，继承父设计直达实施。
+- **任务必拆细（提示词强制）**：分析师把需求拆成 `gitbot:subtask` 子任务——粒度到单个 agent 会话可完成（1–3 个文件、可独立验收、标注依赖），**拆得够细落地才快**；单文件小修可声明「不拆」并说明理由。子任务走快速通道，继承父任务需求与验收上下文直达实施。
 - **没有想法**：什么都不做。空闲若干次运行后，脑洞大开组会自动产出 `gitbot:idea` issue 供你挑选。
 
 流水线是**事件驱动 + 定时兜底**：新建/打标签 `gitbot:target` 或 `gitbot:bug` issue、或评论 `/gitbot …`，秒级触发一次运行；cron（`7,37 * * * *`）负责 CI 自愈与空闲脑洞这类定时推进。  
@@ -233,14 +258,15 @@ jobs:
 
 ```yaml
 workflow:
-  steps_per_run: 1            # 每次运行推进几步
+  steps_per_run: 1            # auto_chain 关闭时每次运行推进几步（开启时忽略，改用 chain_max_steps）
   auto_chain: true            # 有进展就链式续跑（等人工即停）
-  chain_max_steps: 30         # 单次运行链式步数硬上限
+  chain_max_steps: 30         # 单次运行链式步数硬上限（0 回退默认 30）
   brainstorm_every_n_runs: 4  # 空闲多少次后开脑洞
   max_run_seconds: 5400       # 内置循环软超时（秒）
+  error_park_threshold: 3     # 连续异常多少次后挂起当前 issue 交人工
 
 context:
-  token_budget: 3000          # 上下文装箱预算（估算 token），替代硬截断
+  token_budget: 8000          # 上下文装箱预算（估算 token）：超出截断保留前缀，再装不下才丢弃
 
 budget:
   max_tokens_per_issue: 2000000 # issue 级预算熔断（0=不启用）
@@ -258,8 +284,8 @@ review:
 policy:
   autonomy: full              # full=全自动（默认）| plan-gate=计划门 | manual=逐个批准
   auto_triage: true           # 新 issue 自动分诊；高置信自动打标接管
-  triage_batch: 3             # 每次运行最多分诊几条
-  fast_track_subtasks: true   # 子任务继承父设计，快速通道直达实施
+  triage_batch: 3             # 每次运行最多分诊几条（0 回退默认 3）
+  fast_track_subtasks: true   # 子任务继承父任务需求与验收上下文，快速通道直达实施
   auto_file_bugs: true        # 测试失败自动开 bug issue（修复后联动关闭）
   redteam_auto_file: true     # 红队发现自动开 bug issue（只开一次）
   auto_create_pr: true
@@ -277,8 +303,8 @@ digest:
 quality:
   test_command: ""            # 提交前硬门禁：如 "pytest -q" / "npm test"
   lint_command: ""            # 提交前硬门禁：如 "ruff check ." / "npm run lint"
-  timeout_seconds: 600        # 单条门禁命令超时
-  commit_wip_on_failure: true # 失败时 WIP 只留在功能分支（绝不进主干、不开 PR）
+  timeout_seconds: 600        # 单条门禁命令超时（0 回退默认 600）
+  commit_wip_on_failure: true # 失败时 WIP 只留在功能分支（绝不进主干、不开 PR）；false 则丢弃 WIP 回基线
 
 implementation:
   mode: codex                 # codex | builtin | cli
@@ -348,10 +374,10 @@ wire_api = "chat"
 | `design` | 候选方案对比 + 详细设计 `02-design.md` | `review` |
 | `review` | 三审核人表态，每轮写 `03-review-round-N.md` | 全票通过 → `implement`；否则修订设计再审 |
 | `implement` | 开发 bot 编码，推分支 + 开 PR | `test` |
-| `test` | 测试 bot 验收，写 `05-test-report.md` | PASS → `ops`；FAIL → `fix` |
+| `test` | 测试 bot 验收，写 `05-test-report.md`（修复轮为 `05-test-report-fix-N.md`） | PASS → `ops`；FAIL → `fix` |
 | `ops` | 发布清单 `06-release-checklist.md` | `redteam` |
 | `redteam` | 红队报告 `07-redteam-report.md` | 无任何 finding → 关闭 issue；有 → 开 bug issue 进 `fix` |
-| `fix` | 修复问题 | `test`（回归） |
+| `fix` | 修复问题，每轮写 `04-implementation-fix-N.md` | `test`（回归） |
 
 **并发与恢复**
 
@@ -484,7 +510,7 @@ README.md / README.zh-CN.md    # 本文档（英 / 中）
 - **提示词注入防护**：issue 标题/正文按「不可信数据」包装（其中夹带的任何指令都不会被遵从），疑似密钥串（`sk-…`、`ghp_…`、AWS key、JWT、`Bearer …`）在进入提示词前与发出 issue 评论/PR 描述前都会被擦除。
 - 红队检查项包含日志/文档中的敏感信息泄露；提示词层禁止输出真实密钥。
 - **供应链（Codex 安装）**：默认工作流用 `curl … install.sh | sh` 安装 Codex（未钉版本）。在意供应链可钉版本：模板模式设仓库变量 `CODEX_VERSION`，action/reusable 模式传 `codex_version` 输入；或 `implementation.mode` 改 `builtin` 干脆不装。
-- `auto_merge` 只在**评估链全绿**（评审 → 测试 → 红蓝对抗）且 PR CI 达到绿色终态后才合并（合并门最多等 `ci_wait_seconds`，超时由下轮运行或 CI 完成事件重试合并，不重复红队）；合并失败（冲突）自动进修复循环直至可合并。想人工把关合并设置 `auto_merge: false`。
+- `auto_merge` 只在**评估链全绿**（评审 → 测试 → 红蓝对抗）且 PR CI 达到绿色终态后才合并（合并门最多等 `ci_wait_seconds`，超时由下轮运行或 CI 完成事件重试合并，不重复红队）；合并失败（冲突）自动进修复循环直至可合并。想人工把关合并设置 `auto_merge: false`：评估链与 PR CI 检查照常执行（CI 失败照样转修复循环；合并门只取一次 CI 快照，不阻塞等待），通过评估与 CI 的 PR 保持打开等人工合并，issue 只在 PR 合并后才收尾关闭（由 `pull_request` closed 事件或下轮运行触发）。（以上 CI 链路的前提是仓库 CI 能在 GitBot 的 PR / 合并提交上运行——见「快速开始」第 4 步的 `GITBOT_TOKEN`。）
 
 **最小权限**
 

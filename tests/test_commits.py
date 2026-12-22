@@ -37,14 +37,14 @@ def test_finalize_accepts_spec_message_strips_signatures():
         "Relates to #7"
     )
     out = bots.finalize_commit_message(parsed, "feat", 7, "sum")
-    assert out.startswith("feat(auth): add token refresh")
+    assert out.startswith("feat(auth): Add token refresh")
     assert "Co-Authored-By" not in out
     assert "Relates to #7" in out
 
 
 def test_finalize_rejects_single_line_and_vague():
     out = bots.finalize_commit_message("fix bug", "feat", 7, "改了很多东西")
-    assert out.startswith("feat: deliver approved design for issue #7")
+    assert out.startswith("feat: Deliver approved design for issue #7")
     assert "Agent summary" in out and "Relates to #7" in out
     # 回退模板同样是规范结构：subject + 多段 body
     paragraphs = [p for p in out.split("\n\n") if p.strip()]
@@ -103,19 +103,19 @@ def test_vanity_signatures_stripped_but_role_passes(monkeypatch, settings, fake_
 def test_finalize_enforces_spec_and_appends_footer():
     # subject 超 50 → 回退模板
     out = bots.finalize_commit_message("feat: " + "x" * 60 + "\n\nA.\n\nB.", "feat", 7, "s")
-    assert out.startswith("feat: deliver approved design")
+    assert out.startswith("feat: Deliver approved design")
     # 单段 body → 回退
     out2 = bots.finalize_commit_message("feat: short subject\n\nOnly one body para.", "feat", 7, "s")
-    assert out2.startswith("feat: deliver approved design")
-    # 合规但缺 footer → 自动补 Relates
+    assert out2.startswith("feat: Deliver approved design")
+    # 合规但缺 footer → 自动补 Relates，且首词大写归一化
     out3 = bots.finalize_commit_message("feat: add caching layer\n\nWhy here.\n\nHow here.", "feat", 7, "s")
-    assert out3.endswith("Relates to #7") and out3.startswith("feat: add caching layer")
+    assert out3.endswith("Relates to #7") and out3.startswith("feat: Add caching layer")
 
 
 def test_subject_full_line_must_fit_50():
     long = "feat(scope): " + "x" * 45  # 全行 58 字符
     out = bots.finalize_commit_message(long + "\n\nA.\n\nB.", "feat", 7, "s")
-    assert out.startswith("feat: deliver approved design"), "全行超 50 应回退"
+    assert out.startswith("feat: Deliver approved design"), "全行超 50 应回退"
 
 
 def test_body_paragraph_starting_with_fixes_is_not_footer():
@@ -142,3 +142,45 @@ def test_trailer_footer_recognized_with_issue_ref():
     out = bots.finalize_commit_message(parsed, "fix", 7, "s")
     assert "Closes #42" in out
     assert out.count("Relates to #7") == 0, "已有规范 footer 不得重复追加"
+
+
+def test_parse_commit_message_marker_after_summary():
+    res = "实现完成，说明如下。\n\nCOMMIT MESSAGE:\nfix: patch parser\n\nWhy.\n\nHow.\n\nRelates to #8"
+    parsed = bots.parse_commit_message(res)
+    assert parsed is not None and parsed.startswith("fix: patch parser")
+
+
+def test_parse_commit_message_marker_inline_content():
+    parsed = bots.parse_commit_message("总结\nCOMMIT MESSAGE: fix: patch parser\n\nWhy.\n\nHow.")
+    assert parsed is not None and parsed.startswith("fix: patch parser")
+
+
+def test_finalize_rejects_message_invalidated_by_cleanup():
+    parsed = (
+        "feat: add feature\n\n"
+        "Co-Authored-By: bot <b@b>\n\n"
+        "Generated with Claude Code\n"
+    )
+    out = bots.finalize_commit_message(parsed, "feat", 7, "summary")
+    assert out.startswith("feat: Deliver approved design for issue #7")
+
+
+def test_clean_commit_message_strips_spaced_attribution():
+    msg = "feat: x\n\nA.\n\nB.\n\nCo-Authored-By : Bot <b@b>\nBot-Role : hacker"
+    out = clean_commit_message(msg, role="developer")
+    assert "Co-Authored-By" not in out and "hacker" not in out
+    assert out.endswith("Bot-Role: developer")
+
+
+def test_clean_commit_message_redacts_secrets():
+    msg = "feat: rotate key\n\nReplace sk-abcdefghijklmnop in config.\n\nKeep tests green."
+    out = clean_commit_message(msg)
+    assert "sk-abcdefghijklmnop" not in out and "[REDACTED]" in out
+
+
+def test_finalize_capitalizes_subject_first_word():
+    """commit-spec 要求首词大写：小写 subject 应归一化，而不是浪费整条消息回退模板。"""
+    out = bots.finalize_commit_message("fix: resolve merge race\n\nWhy here.\n\nHow here.", "fix", 7, "s")
+    assert out.startswith("fix: Resolve merge race") and "Deliver approved design" not in out
+    already = bots.finalize_commit_message("fix: Resolve race\n\nWhy here.\n\nHow here.", "fix", 7, "s")
+    assert already.startswith("fix: Resolve race")

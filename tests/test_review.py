@@ -4,6 +4,16 @@ from gitbot.orchestrator.llm import box, estimate_tokens
 from gitbot.orchestrator.state import BotState, Phase
 
 
+def test_reviewer_prompts_put_json_after_prose():
+    """审核提示词须与 _extract_payload「收尾结论优先」一致：正文在前、唯一 JSON 放文末。"""
+    from gitbot.orchestrator.config import PROMPTS_DIR
+
+    for name in ("reviewer_arch", "reviewer_security", "reviewer_dx"):
+        text = (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
+        assert "之后写审核意见正文" not in text, name
+        assert text.index("审核意见正文") < text.index("```json"), f"{name}: JSON 必须在正文之后"
+
+
 def test_estimate_tokens_and_box_priority():
     # 英文约 4 字符/token；CJK 约 1 字符/token（旧实现一律 len//2 会把英文高估约一倍）
     assert estimate_tokens("hello world") == 3
@@ -11,6 +21,27 @@ def test_estimate_tokens_and_box_priority():
     out = box([("高优先级", 4), ("低优先级", 4), ("中", 1)], 5)
     assert "高优先级" in out and "中" in out and "低优先级" not in out
     assert "丢弃" in out
+
+
+def test_box_clips_overflow_instead_of_dropping_whole_item():
+    out = box([("a" * 400, 100), ("b" * 400, 90)], 150)
+    assert "a" * 400 in out
+    assert "…（已截断）" in out and out.count("b") > 20
+    assert "b" * 400 not in out
+    assert "丢弃" not in out and "已截断" in out
+
+
+def test_default_budget_keeps_requirements_design_and_fix_context():
+    from gitbot.orchestrator.config import DEFAULTS
+
+    items = [
+        ("### requirements_summary\n" + "需" * 2000, 100),
+        ("### fix_context\n" + "修" * 3000, 95),
+        ("### design_summary\n" + "设" * 2000, 90),
+    ]
+    out = box(items, DEFAULTS["context"]["token_budget"])
+    assert "需" * 2000 in out and "设" * 2000 in out and "修" * 3000 in out
+    assert "截断" not in out and "丢弃" not in out
 
 
 def test_parse_review_response_requires_evidence():
@@ -54,6 +85,70 @@ def test_extract_payload_variants():
     assert bots._extract_payload('正文花括号 {}\n```json\n{"findings": [{"title": "t"}]}\n```')["findings"]
     assert bots._extract_payload('正文{混乱}没有json') is None
     assert bots._extract_payload('前缀 {"metrics": {"attempted": 3}, "findings": []}')["metrics"]["attempted"] == 3
+
+
+def test_revise_design_updates_design_path(fake_llm, make_state):
+    st = make_state(phase=Phase.REVIEW)
+    st.review_round = 2
+    st.artifacts["design_path"] = "gitbot/docs/issue-7/02-design.md"
+    st.artifacts["design_summary"] = "旧设计"
+    out = bots.revise_design(fake_llm, {"number": 7, "title": "x", "body": "y"}, st)
+    assert out and st.artifacts["design_path"] == "gitbot/docs/issue-7/02-design-rev2.md"
+    assert st.artifacts["design_summary"] == out[:2000]
+
+
+def test_revise_design_keeps_history_on_repeated_round(fake_llm, make_state):
+    """人工反复 revise 会把轮次重置为 0：重名修订稿自动加序号，不覆盖旧稿。"""
+    st = make_state(phase=Phase.REVIEW)
+    st.review_round = 0
+    issue = {"number": 7, "title": "x", "body": "y"}
+    bots.revise_design(fake_llm, issue, st)
+    assert st.artifacts["design_path"].endswith("/02-design-rev0.md")
+    bots.revise_design(fake_llm, issue, st)
+    assert st.artifacts["design_path"].endswith("/02-design-rev0-2.md")
+    d = bots.DOCS_DIR / "issue-7"
+    assert (d / "02-design-rev0.md").is_file() and (d / "02-design-rev0-2.md").is_file()
+
+
+def test_reviewer_round_keeps_docs_after_round_reset(fake_llm, make_state):
+    """轮次重置后再次跑到同一轮号：旧评审记录保留，新记录另存 -2。"""
+    st = make_state(phase=Phase.REVIEW)
+    issue = {"number": 7, "title": "x", "body": "y"}
+    st.review_round = 1
+    bots.reviewer_round(fake_llm, issue, st)
+    st.review_round = 1  # 模拟人工 revise 重置轮次后重新审核
+    bots.reviewer_round(fake_llm, issue, st)
+    d = bots.DOCS_DIR / "issue-7"
+    assert (d / "03-review-round-1.md").is_file()
+    assert (d / "03-review-round-1-2.md").is_file()
+
+
+def test_unique_doc_name_versions_collisions_only():
+    from gitbot.orchestrator import bots
+
+    bots.save_doc(8, "04-implementation-fix-1.md", "old")
+    assert bots.unique_doc_name(8, "04-implementation-fix-1.md") == "04-implementation-fix-1-2.md"
+    assert bots.unique_doc_name(8, "fresh.md") == "fresh.md"
+    assert bots.unique_doc_name(8, "../escape.md") == "../escape.md"  # 非法名交 save_doc 拒绝
+
+
+def test_evidence_less_reject_is_downgraded(fake_llm, make_state):
+    """只写 verdict: reject 却拿不出证据的反对票不得阻塞僵持早停。"""
+    orig = fake_llm.chat
+
+    def chat(system, user, **kw):
+        if "[prompt:reviewer_security]" in system:
+            return "verdict: reject\n感觉不行，但没有证据。"
+        return orig(system, user, **kw)
+
+    fake_llm.chat = chat
+    st = make_state(phase=Phase.REVIEW)
+    st.review_round = 1
+    st.artifacts["design_summary"] = "设计"
+    outcome = bots.reviewer_round(fake_llm, {"number": 7, "title": "x", "body": "y"}, st)
+    assert outcome["rejects"] == 0, "无证据 reject 不应计为硬性反对"
+    assert outcome["new_findings"] == 0 and outcome["open_high"] == 0
+    assert outcome["result"] == "revise"  # 仍非全票，但可被 stagnant_rounds 早停
 
 
 def test_reviewer_round_blocks_on_open_high_findings(machine_factory, fake_gh, fake_llm, make_state):
@@ -305,3 +400,159 @@ def test_diff_review_rejects_non_object_findings():
 
     report, findings = bots.diff_review_bot(_LLM(), {"number": 2, "title": "t", "body": "b"}, BotState(), "diff --git a b")
     assert "坏条目" in report and findings is None
+
+
+def test_parse_review_response_tolerates_non_list_findings():
+    for raw in ('{"findings": 123}', '{"findings": {"issue": "x"}}'):
+        verdict, findings = bots.parse_review_response(f"verdict: revise\n```json\n{raw}\n```")
+        assert verdict == "revise" and findings == []
+
+
+def test_analyst_tolerates_non_list_subtasks(fake_llm, monkeypatch):
+    monkeypatch.setattr(fake_llm, "chat", lambda *a, **k: '分析完成 {"subtasks": 7}')
+    st = BotState()
+    bots.analyst_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, st)
+    assert "subtasks" not in st.artifacts
+
+
+def test_redteam_metrics_tolerate_infinite_values(fake_llm):
+    from gitbot.orchestrator.state import BotState
+
+    st = BotState()
+    orig = bots._extract_payload
+    bots._extract_payload = lambda text: {
+        "metrics": {"attempted": float("inf"), "escaped": 1e999, "false_rejects": True},
+        "findings": [],
+    }
+    try:
+        bots.redteam_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, st)
+    finally:
+        bots._extract_payload = orig
+    assert st.redteam_metrics["attempted"] == 0
+    assert st.redteam_metrics["escaped"] == 0
+    assert st.redteam_metrics["false_rejects"] == 0
+    assert st.redteam_metrics["escape_rate"] == 0.0
+
+
+def test_review_severity_is_normalized_and_blocks_existing_high(fake_llm, make_state):
+    _, findings = bots.parse_review_response(
+        'verdict: revise\n{"findings": [{"issue": "x", "evidence": "a.py:1", "severity": "HIGH"}]}'
+    )
+    assert findings[0]["severity"] == "high"
+    _, findings2 = bots.parse_review_response(
+        'verdict: revise\n{"findings": [{"issue": "x", "evidence": "a.py:1", "severity": "CRITICAL"}]}'
+    )
+    assert findings2[0]["severity"] == "high"
+    _, findings3 = bots.parse_review_response(
+        'verdict: revise\n{"findings": [{"issue": "x", "evidence": "a.py:1", "severity": "weird"}]}'
+    )
+    assert findings3[0]["severity"] == "medium"
+
+    st = make_state(phase=Phase.REVIEW)
+    st.review_round = 1
+    st.artifacts["design_summary"] = "设计"
+    st.review_findings = [
+        {"id": 1, "reviewer": "外部", "issue": "遗留高危", "evidence": "e", "severity": "HIGH",
+         "status": "open", "round": 1, "last_seen_round": 1}
+    ]
+    fake_llm.mode = "approve"
+    outcome = bots.reviewer_round(fake_llm, {"number": 7, "title": "x", "body": "y"}, st)
+    assert outcome["result"] == "revise", "大小写不一致的遗留 high finding 仍须拦截放行"
+
+
+def test_register_findings_updates_escalated_severity():
+    st = BotState()
+    bots._register_findings(
+        st, "架构师", 1,
+        [{"issue": "同一个问题", "evidence": "e1", "severity": "low"}],
+    )
+    bots._register_findings(
+        st, "架构师", 2,
+        [{"issue": "同一个问题", "evidence": "e2", "severity": "high"}],
+    )
+    assert st.review_findings[0]["severity"] == "high"
+
+
+def test_high_severity_supports_legacy_aliases():
+    assert bots._is_high_severity({"severity": "blocker"}) is True
+    assert bots._is_high_severity({"severity": "FATAL"}) is True
+    assert bots._is_high_severity({"severity": "weird"}) is False
+
+
+def test_repeated_stage_runs_keep_every_process_doc(fake_llm, make_state):
+    """同一阶段重跑（ops/redteam/diff_review/brainstorm/需求/设计）不得覆盖旧过程文档。"""
+    issue = {"number": 7, "title": "x", "body": "y"}
+    st = make_state(phase=Phase.OPS)
+    bots.ops_bot(fake_llm, issue, st)
+    bots.ops_bot(fake_llm, issue, st)
+    bots.redteam_bot(fake_llm, issue, st)
+    bots.redteam_bot(fake_llm, issue, st)
+    bots.diff_review_bot(fake_llm, issue, st, "diff --git a/x b/x\n")
+    bots.diff_review_bot(fake_llm, issue, st, "diff --git a/x b/x\n")
+    bots.brainstorm_bot(fake_llm, st)
+    bots.brainstorm_bot(fake_llm, st)
+    bots.analyst_bot(fake_llm, issue, st)
+    bots.analyst_bot(fake_llm, issue, st)
+    bots.architect_bot(fake_llm, issue, st)
+    bots.architect_bot(fake_llm, issue, st)
+    d = bots.DOCS_DIR / "issue-7"
+    for base in (
+        "01-requirements", "02-design", "06-release-checklist",
+        "07-redteam-report", "08-diff-review",
+    ):
+        assert (d / f"{base}.md").is_file(), base
+        assert (d / f"{base}-2.md").is_file(), f"{base} 重跑必须另存 -2 而非覆盖"
+    assert (bots.DOCS_DIR / "issue-0" / "brainstorm.md").is_file()
+    assert (bots.DOCS_DIR / "issue-0" / "brainstorm-2.md").is_file()
+    assert st.artifacts["requirements_path"].endswith("/01-requirements-2.md")
+    assert st.artifacts["design_path"].endswith("/02-design-2.md")
+    assert st.artifacts["redteam_report_path"].endswith("/07-redteam-report-2.md")
+
+
+def test_latest_doc_helpers_pick_highest_round_or_sequence():
+    d = bots.DOCS_DIR / "issue-88"
+    d.mkdir(parents=True)
+    (d / "01-requirements.md").write_text("需求 v1", encoding="utf-8")
+    (d / "01-requirements-2.md").write_text("需求 v2", encoding="utf-8")
+    (d / "01-requirements-10.md").write_text("需求 v10", encoding="utf-8")
+    assert bots.latest_requirements_doc(88) == ("01-requirements-10.md", "需求 v10")
+    (d / "02-design.md").write_text("设计 v1", encoding="utf-8")
+    (d / "02-design-2.md").write_text("设计 v2", encoding="utf-8")
+    assert bots.latest_design_doc(88) == ("02-design-2.md", "设计 v2"), "重名顺延稿须被识别"
+    (d / "02-design-rev1.md").write_text("修订 v1", encoding="utf-8")
+    assert bots.latest_design_doc(88) == ("02-design-rev1.md", "修订 v1")
+    (d / "02-design-rev1-2.md").write_text("修订 v1-2", encoding="utf-8")
+    assert bots.latest_design_doc(88) == ("02-design-rev1-2.md", "修订 v1-2")
+    assert bots.latest_requirements_doc(999) == ("", "")
+    assert bots.latest_requirements_doc(True) == ("", "")
+
+
+def test_latest_design_doc_prefers_rev0_over_base():
+    """/gitbot revise 会把 review_round 归零写出 02-design-rev0.md，不得按文件名选回旧基线稿。"""
+    d = bots.DOCS_DIR / "issue-87"
+    d.mkdir(parents=True)
+    (d / "02-design.md").write_text("原始设计", encoding="utf-8")
+    (d / "02-design-rev0.md").write_text("人工修订后的设计", encoding="utf-8")
+    assert bots.latest_design_doc(87) == ("02-design-rev0.md", "人工修订后的设计")
+
+
+def test_revise_design_boxes_oversized_review_context(fake_llm, make_state):
+    """revise_design 的评审意见上下文须装箱：超长 review_log 不得整段灌进 prompt。"""
+    st = make_state(phase=Phase.REVIEW)
+    st.review_round = 3
+    st.review_log = [
+        {"round": i, "reviewer": "架构师", "verdict": "revise", "comments": "评" * 2000}
+        for i in range(1, 10)
+    ]
+    captured = {}
+
+    def chat(system, user, **kw):
+        captured["user"] = user
+        return "修订设计"
+
+    fake_llm.chat = chat
+    out = bots.revise_design(fake_llm, {"number": 7, "title": "x", "body": "y"}, st)
+    assert out == "修订设计"
+    user = captured["user"]
+    assert len(user) < 6000, f"评审上下文未装箱，prompt 长度 {len(user)}"
+    assert "截断" in user or "丢弃" in user

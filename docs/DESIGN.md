@@ -84,9 +84,8 @@ stateDiagram-v2
     brainstorm --> waiting_issue: 开出 idea issue
     analyze --> design
     design --> review
-    review --> implement: 通过（或 /gitbot approve）
-    review --> design: 打回（≤ max_rounds）
-    review --> review: 等待人工（僵持）
+    review --> implement: 通过 / 僵持放行（或 /gitbot approve）
+    review --> review: 未通过 → 原地修订设计，进入下一轮（≤ max_rounds；僵持时等人工）
     implement --> test
     test --> ops: PASS
     test --> fix: FAIL
@@ -96,7 +95,8 @@ stateDiagram-v2
     fix --> test: 回归
 ```
 
-> 注：`redteam → [*]` 之间还有合并门（diff 级评审 → 等 CI 终态 → 合并 PR）；评审发现问题/CI 红/合并冲突均回 `fix`，CI 未终态则留待下轮或事件重试。
+> 注：`redteam → [*]` 之间还有合并门（diff 级评审 → 等 CI 终态 → 合并 PR）；评审发现问题/CI 红/合并冲突均回 `fix`，CI 未终态则留待下轮或事件重试。`auto_merge: false` 时评估链与 PR CI 检查照常执行（CI 失败照样回 `fix`，CI 未终态留待下轮/事件重试，只取单次快照不阻塞），通过后 PR 留给人工合并，合并后才收尾关闭 issue。  
+> 快速路径：子任务（`gitbot:subtask` 且 `fast_track_subtasks`）从 `implement` 直接开始（跳过需求/设计/评审/发布准备）；bug（`skip_for_bugs`）跳过 `review`。
 
 ### 3.2 状态持久化
 
@@ -106,7 +106,8 @@ stateDiagram-v2
 - `issue_number` / `issue_title`：在处理的 issue
 - `artifacts`：阶段间共享的工作记忆（需求摘要、设计选型结论等）
 - `review_round` / `review_log`：审核轮次与最近若干轮发言（最多 12 条；完整发言见 `docs/issue-n/03-review-round-*.md`）
-- `comments_since`：各 issue 的评论增量游标（只拉新评论，省 API 配额）
+- `comments_since`：各 issue 的评论增量游标（只拉新评论，省 API 配额）；`consumed_comments` 去重键随游标推进增量裁剪
+- `checkpoints` / `heal_attempts`：挂起断点与 PR 自愈计数——issue 收尾、人工停止、关闭，或断点所属 issue 不再 open 时清理（断点含 artifacts 深拷贝，不清理会让状态无界增长）
 - `implement_progress`：开发 agent 的最近一次总结
 - `idle_runs`：空转计数（触发脑洞）
 - `history`：最近 200 条阶段事件（审计日志）
@@ -143,7 +144,7 @@ stateDiagram-v2
 三位审核人（架构 / 安全 / DX）各自独立发言，**能看到前几轮所有人的意见**：
 
 - 每轮每人给出 `verdict: approve / revise / reject` + 具体意见
-- 汇总规则：有 reject → 修订；全 approve → 通过；其余 → 修订（`require_all_approvals: false` 时两票可通过）
+- 汇总规则：有 reject → 修订（reject 必须附证据级 finding，无证据的 reject 降级为普通意见，不阻塞早停）；全 approve → 通过；其余 → 修订（`require_all_approvals: false` 时两票可通过）
 - 达到 `review.max_rounds` 仍未通过 → 默认自动放行、分歧存档（`auto_resolve_stalemate=false` 时交人工）
 - 架构师根据意见修订设计，进入下一轮
 
@@ -151,7 +152,7 @@ stateDiagram-v2
 
 ### 4.3 脑洞组的多人格收敛
 
-四个视角（技术极客 / 产品经理 / 独立开发者 / 行业老兵）顺序发言，后发言者能看到前面讨论，最后由主持人收敛成 1–3 个可开工的点子，直接转成带 `gitbot:idea` + `gitbot:target` 标签的 issue。用户删标签或关 issue 即否决。
+四个视角（技术极客 / 产品经理 / 独立开发者 / 行业老兵）顺序发言，后发言者能看到前面讨论，最后由主持人收敛成 1–3 个可开工的点子，自动落成带 `gitbot:idea` + `gitbot:triaged` 标签的 issue。点子需人工加 `gitbot:target` 才会进入流水线；删标签或关 issue 即否决。
 
 ## 5. 与 GitHub 的协作方式
 
@@ -183,7 +184,7 @@ workflow 申明 `contents: write` + `issues: write` + `pull-requests: write`，�
 2. **路径越界**：`_safe_path()` 用 `is_relative_to` 限制所有文件读写在 `GITHUB_WORKSPACE` 内（防 `../` 与同前缀绕过）。
 3. **密钥泄露**：红队 bot 的检查项包含敏感信息在日志/错误中暴露；提示词层禁止 bot 在文档中输出真实密钥；Codex 配置用 `env_key` 引用环境变量，key 不落盘。
 4. **成本失控**：`max_run_seconds`、`max_agent_turns`、`codex_timeout_seconds`、`timeout-minutes` 多层限制单次消耗；`chain_max_steps` 限制链式续跑步数；审核僵持/通过等人工期间零 LLM 消耗，评审早停（`stagnant_rounds`）砍掉尾部重复讨论；`max_fix_cycles` 杜绝修复循环。
-5. **误伤生产**：`auto_merge` 只在评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后执行合并；合并失败（冲突）自动转修复循环直至可合并（fix 上限后 park）；`auto_merge: false` 可退回人工合并。bot 写的代码永不绕过评估直接进主干。
+5. **误伤生产**：`auto_merge` 只在评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后执行合并；合并失败（冲突）自动转修复循环直至可合并（fix 上限后 park）；`auto_merge: false` 可退回人工合并：评估链与 PR CI 检查照常执行（CI 失败照样转修复循环），PR 评估与 CI 通过后保持打开等待人工合并，合并后才收尾关闭 issue。bot 写的代码永不绕过评估直接进主干。
 6. **WIP 隔离**：崩溃兜底提交只暂存 `gitbot/state` 与 `gitbot/docs`，agent 半成品不会混入基线分支。
 7. **裁决从严**：测试结论解析末行 `VERDICT`（缺行按 FAIL）；红队 findings 解析失败**不放行**，转人工，避免「解析坏了 → 误判通过 → 关 issue」。
 8. **出口标准硬门禁**：开发/修复提交前编排器复检 `quality.lint_command` + `quality.test_command`（与 AGENTS.md 一致），失败仅把 WIP 留在功能分支并转修复循环——「自测通过、符合规范」由机器强制，不靠 agent 自觉。
@@ -228,7 +229,7 @@ workflow 申明 `contents: write` + `issues: write` + `pull-requests: write`，�
 | PR 阻塞自愈 | GitHub Agent Merge | `machine._pr_self_heal` + `github_ops.get_ci_failures` |
 | 密钥生命周期（工具进程零凭据） | Codex Cloud secret 抹除 + 默认断网 | `agent_loop._scrub_env`、codex `shell_environment_policy`、git askpass |
 | append-only 事件轨迹 | OpenHands 事件流 | `state.note` → `state/events.jsonl` |
-| 任务精细拆分 + 子任务快速通道 | Factory Workstreams、OpenHands TaskTracker；「拆到单会话可落地」保障实施速度 | 分析师按粒度标准拆分（提示词强制；单文件小修可声明不拆）；`fast_track_subtasks` 让子任务跳过需求/设计/评审/发布准备直抵实施 |
+| 任务精细拆分 + 子任务快速通道 | Factory Workstreams、OpenHands TaskTracker；「拆到单会话可落地」保障实施速度 | 分析师按粒度标准拆分（提示词强制；单文件小修可声明不拆）；`fast_track_subtasks` 让子任务继承父任务需求与验收上下文，跳过需求/设计/评审/发布准备直抵实施 |
 | 红队量化（逃逸率/FRR） | CyberSecEval | `bots.redteam_bot` metrics JSON → `state.redteam_metrics` |
 | 项目约定文件 `AGENTS.md` | Codex / Jules 惯例 | 根目录 `AGENTS.md`，分析/开发/测试 bot 共同引用 |
 | 供应链防护（Codex 钉版本） | GPT-Pilot 投毒事件教训 | workflow `vars.CODEX_VERSION` → npm 钉版本 |
