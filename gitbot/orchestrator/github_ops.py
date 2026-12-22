@@ -358,8 +358,14 @@ class Github:
         return True
 
     def get_ci_failures(self, ref: str) -> list[str]:
-        """返回某 commit 上失败的检查名（check-runs + commit status），PR 自愈依据。"""
+        """返回某 commit 上失败的检查名（check-runs + commit status），PR 自愈依据。
+
+        conclusion=cancelled 只有在同 commit 上没有任何成功检查时才计为失败：同一 sha
+        上并发触发的重复 run 会互相取消，已有绿检查时被取消的那条不代表 CI 真红。
+        """
         failures: list[str] = []
+        cancelled: list[str] = []
+        saw_success = False
         checks_url = f"/repos/{self.repo}/commits/{ref}/check-runs"
         page = 1
         while True:
@@ -373,16 +379,22 @@ class Github:
             )
             batch = _as_list(runs.get("check_runs") or [], checks_url)
             for run in batch:
-                if not isinstance(run, dict):
+                if not isinstance(run, dict) or run.get("status") != "completed":
                     continue
-                if run.get("status") == "completed" and run.get("conclusion") in {
-                    "failure", "timed_out", "cancelled", "action_required",
-                }:
-                    name = run.get("name")
-                    failures.append(str(name) if name else "unnamed-check")
+                conclusion = run.get("conclusion")
+                name = run.get("name")
+                label = str(name) if name else "unnamed-check"
+                if conclusion == "success":
+                    saw_success = True
+                elif conclusion == "cancelled":
+                    cancelled.append(label)
+                elif conclusion in {"failure", "timed_out", "action_required"}:
+                    failures.append(label)
             if len(batch) < 100:
                 break
             page += 1
+        if not saw_success:
+            failures.extend(cancelled)
         status_url = f"/repos/{self.repo}/commits/{ref}/status"
         statuses = _as_dict(self._req("GET", status_url) or {}, status_url)
         for s in _as_list(statuses.get("statuses") or [], status_url):
@@ -392,8 +404,15 @@ class Github:
         return failures
 
     def get_ci_state(self, ref: str) -> str:
-        """CI 总态：failing（有终态失败）/ pending（有未完成检查）/ passing。"""
+        """CI 总态：failing（有终态失败）/ pending（有未完成检查）/ passing。
+
+        cancelled 只有在同 commit 上没有任何成功检查时才判 failing，避免并发取消的
+        重复 run 把已转绿的 PR 永久判红；failure/timed_out/action_required 始终判红。
+        """
         pending = False
+        saw_failure = False
+        saw_cancelled = False
+        saw_success = False
         checks_url = f"/repos/{self.repo}/commits/{ref}/check-runs"
         page = 1
         while True:
@@ -411,8 +430,14 @@ class Github:
                     continue
                 if run.get("status") != "completed":
                     pending = True
-                elif run.get("conclusion") in {"failure", "timed_out", "cancelled", "action_required"}:
-                    return "failing"
+                    continue
+                conclusion = run.get("conclusion")
+                if conclusion == "success":
+                    saw_success = True
+                elif conclusion == "cancelled":
+                    saw_cancelled = True
+                elif conclusion in {"failure", "timed_out", "action_required"}:
+                    saw_failure = True
             if len(batch) < 100:
                 break
             page += 1
@@ -421,11 +446,20 @@ class Github:
         for s in _as_list(statuses.get("statuses") or [], status_url):
             if not isinstance(s, dict):
                 continue
-            if s.get("state") in {"failure", "error"}:
-                return "failing"
-            if s.get("state") == "pending":
+            state = s.get("state")
+            if state in {"failure", "error"}:
+                saw_failure = True
+            elif state == "pending":
                 pending = True
-        return "pending" if pending else "passing"
+            elif state == "success":
+                saw_success = True
+        if saw_failure:
+            return "failing"
+        if pending:
+            return "pending"
+        if saw_cancelled and not saw_success:
+            return "failing"
+        return "passing"
 
     def wait_for_ci(self, ref: str, timeout_seconds: int, interval: float = 25) -> str:
         """轮询 CI 直到终态或超时。返回 failing / passing / pending（超时未终态）。

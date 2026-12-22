@@ -239,6 +239,32 @@ def test_get_ci_state_and_wait_for_ci(tmp_path, monkeypatch):
     assert gh.wait_for_ci("s", timeout_seconds=0) == "passing"
 
 
+def test_cancelled_check_only_fails_without_any_success(tmp_path, monkeypatch):
+    """并发取消（push+PR 同 sha 双触发）留下 cancelled 时：有绿检查即放行，独苗 cancelled 仍判红。"""
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+
+    def fake_req(method, path, **kw):
+        if path.endswith("/check-runs"):
+            return {"check_runs": fake_req.runs}
+        return {"statuses": []}
+
+    gh._req = fake_req
+    fake_req.runs = [
+        {"status": "completed", "conclusion": "cancelled", "name": "ci/push"},
+        {"status": "completed", "conclusion": "success", "name": "ci/pr"},
+    ]
+    assert gh.get_ci_state("s") == "passing"
+    assert gh.get_ci_failures("s") == []
+
+    fake_req.runs = [{"status": "completed", "conclusion": "cancelled", "name": "ci/push"}]
+    assert gh.get_ci_state("s") == "failing"
+    assert gh.get_ci_failures("s") == ["ci/push"]
+
+    fake_req.runs = [{"status": "completed", "conclusion": "action_required", "name": "ci/gate"}]
+    assert gh.get_ci_state("s") == "failing"
+    assert gh.get_ci_failures("s") == ["ci/gate"]
+
+
 class _FakeClock:
     def __init__(self) -> None:
         self.now = 1000.0
