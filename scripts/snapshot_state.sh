@@ -59,12 +59,28 @@ rm -rf "$RUNNER_TEMP/snap"
 git worktree prune 2>/dev/null || true
 git fetch origin "$GITBOT_BASE_BRANCH"
 git worktree add --detach "$RUNNER_TEMP/snap" "origin/$GITBOT_BASE_BRANCH"
-# 镜像拷贝：先清目标再拷，防止已删除文件（如 corrupt 留证）在快照复活
-rm -rf "$RUNNER_TEMP/snap/gitbot/state" "$RUNNER_TEMP/snap/gitbot/docs"
-mkdir -p "$RUNNER_TEMP/snap/gitbot"
-cp -R gitbot/state "$RUNNER_TEMP/snap/gitbot/" 2>/dev/null || true
-cp -R gitbot/docs "$RUNNER_TEMP/snap/gitbot/" 2>/dev/null || true
-rm -f "$RUNNER_TEMP/snap/gitbot/state"/state.json.corrupt-* 2>/dev/null || true
+# 镜像拷贝：先清目标再拷，防止已删除文件（如 corrupt 留证）在快照复活；
+# 拒绝跟随 agent 植入的符号链接（否则可能把工作区外文件拷进快照并推送，或误删目标目录）
+if [ -L gitbot ] || { [ -e gitbot ] && [ ! -d gitbot ]; }; then
+  echo "[gitbot] 跳过状态镜像：gitbot 已被替换为符号链接或非目录" >&2
+else
+  mkdir -p "$RUNNER_TEMP/snap/gitbot"
+  if [ -L gitbot/state ] || { [ -e gitbot/state ] && [ ! -d gitbot/state ]; }; then
+    echo "[gitbot] 跳过状态镜像：gitbot/state 是符号链接或非目录" >&2
+  else
+    rm -rf "$RUNNER_TEMP/snap/gitbot/state"
+    if [ -d gitbot/state ]; then cp -RP gitbot/state "$RUNNER_TEMP/snap/gitbot/" 2>/dev/null || true; fi
+  fi
+  if [ -L gitbot/docs ] || { [ -e gitbot/docs ] && [ ! -d gitbot/docs ]; }; then
+    echo "[gitbot] 跳过状态镜像：gitbot/docs 是符号链接或非目录" >&2
+  else
+    rm -rf "$RUNNER_TEMP/snap/gitbot/docs"
+    if [ -d gitbot/docs ]; then cp -RP gitbot/docs "$RUNNER_TEMP/snap/gitbot/" 2>/dev/null || true; fi
+  fi
+  if [ -d "$RUNNER_TEMP/snap/gitbot/state" ] && [ ! -L "$RUNNER_TEMP/snap/gitbot/state" ]; then
+    rm -f "$RUNNER_TEMP/snap/gitbot/state"/state.json.corrupt-* 2>/dev/null || true
+  fi
+fi
 cd "$RUNNER_TEMP/snap"
 git config user.name "gitbot[bot]"
 git config user.email "gitbot@users.noreply.github.com"

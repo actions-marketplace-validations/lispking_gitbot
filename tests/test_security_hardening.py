@@ -118,3 +118,61 @@ def test_cli_mode_is_normalized(monkeypatch, settings, fake_llm):
     settings.raw["implementation"] = {"mode": "  CLI "}
     assert bots._run_agent_phase(settings, fake_llm, "developer", "任务") == "ok"
     assert calls == [1]
+
+
+def test_snapshot_script_guards_symlinked_gitbot_directory(tmp_path):
+    import os
+    import shutil
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "snapshot_state.sh"
+    text = script.read_text(encoding="utf-8")
+    assert "if [ -L gitbot ]" in text and "cp -RP" in text and "跳过状态镜像" in text
+
+    def git(cwd, *args):
+        return subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, check=True, timeout=30
+        )
+
+    remote = tmp_path / "remote.git"
+    work = tmp_path / "work"
+    git(tmp_path, "init", "--bare", str(remote))
+    git(tmp_path, "init", str(work))
+    git(work, "checkout", "-b", "main")
+    git(work, "config", "user.name", "tester")
+    git(work, "config", "user.email", "tester@example.com")
+    (work / "gitbot" / "state").mkdir(parents=True)
+    (work / "gitbot" / "docs").mkdir(parents=True)
+    (work / "gitbot" / "state" / "state.json").write_text("{}", encoding="utf-8")
+    (work / "gitbot" / "docs" / "keep.md").write_text("baseline", encoding="utf-8")
+    git(work, "add", "gitbot")
+    git(work, "commit", "-m", "chore: init")
+    git(work, "remote", "add", "origin", remote.as_uri())
+    git(work, "push", "-u", "origin", "main")
+
+    outside = tmp_path / "outside"
+    (outside / "state").mkdir(parents=True)
+    (outside / "docs").mkdir(parents=True)
+    (outside / "state" / "leaked.txt").write_text("TOP_SECRET", encoding="utf-8")
+    (outside / "docs" / "leaked.md").write_text("TOP_SECRET", encoding="utf-8")
+    shutil.rmtree(work / "gitbot")
+    (work / "gitbot").symlink_to(outside)
+
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir()
+    env = os.environ.copy()
+    env.update({
+        "GITBOT_GIT_TOKEN": "test-token",
+        "GITBOT_BASE_BRANCH": "main",
+        "GITHUB_WORKSPACE": str(work),
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_REPOSITORY": "remote",
+        "GITHUB_SERVER_URL": tmp_path.as_uri(),
+    })
+    res = subprocess.run(["bash", str(script)], cwd=work, env=env,
+                         capture_output=True, text=True, timeout=60, check=False)
+    assert res.returncode == 0, res.stderr
+    tree = git(remote, "ls-tree", "-r", "--name-only", "main").stdout
+    assert "gitbot/state/state.json" in tree
+    assert "leaked.txt" not in tree and "leaked.md" not in tree
