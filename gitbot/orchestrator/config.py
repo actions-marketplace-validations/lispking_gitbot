@@ -160,8 +160,11 @@ def _warn_unknown_keys(raw: dict[str, Any]) -> None:
 def _load_yaml(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
-    with path.open("r", encoding="utf-8") as fh:
-        data = yaml.safe_load(fh) or {}
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise SystemExit(f"读取配置 {path} 失败: {exc}") from None
     if not isinstance(data, dict):
         raise TypeError(f"{path} 顶层必须是映射")
     return data
@@ -189,9 +192,9 @@ def load_settings() -> Settings:
     raw = _deep_merge(DEFAULTS, _load_yaml(CONFIG_PATH))
     _warn_unknown_keys(raw)
 
-    base_url = os.environ.get("GITBOT_BASE_URL", "").rstrip("/")
-    api_key = os.environ.get("GITBOT_API_KEY", "")
-    model = os.environ.get("GITBOT_MODEL", "")
+    base_url = os.environ.get("GITBOT_BASE_URL", "").strip().rstrip("/")
+    api_key = os.environ.get("GITBOT_API_KEY", "").strip()
+    model = os.environ.get("GITBOT_MODEL", "").strip()
 
     if not base_url:
         raise SystemExit(
@@ -204,7 +207,7 @@ def load_settings() -> Settings:
             "添加 GITBOT_API_KEY。"
         )
     if not model:
-        model = raw.get("model", "") or "deepseek-flash"
+        model = str(raw.get("model", "") or "deepseek-flash").strip() or "deepseek-flash"
         os.environ.setdefault("GITBOT_MODEL", model)
 
     return Settings(base_url=base_url, api_key=api_key, model=model, raw=raw)

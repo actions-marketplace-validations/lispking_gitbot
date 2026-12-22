@@ -117,7 +117,9 @@ def load_state() -> BotState:
         return BotState()
     try:
         data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-        phase = Phase(data.get("phase", Phase.WAITING_ISSUE.value))
+        if not isinstance(data, dict):
+            raise TypeError(f"state 顶层必须是对象，实际: {type(data).__name__}")
+        phase = Phase(data.get("phase") or Phase.WAITING_ISSUE.value)
         # 语义校验：类型失配（如 artifacts 为数组）同样按损坏处理
         for key, typ in (("artifacts", dict), ("review_log", list), ("review_findings", list),
                          ("redteam_metrics", dict), ("consumed_comments", list),
@@ -131,27 +133,27 @@ def load_state() -> BotState:
             phase=phase,
             issue_number=(int(data.get("issue_number") or 0) or None),
             issue_title=str(data.get("issue_title", "") or ""),
-            artifacts=data.get("artifacts", {}),
+            artifacts=dict(data.get("artifacts") or {}),
             review_round=int(data.get("review_round") or 0),
-            review_log=list(data.get("review_log", [])),
+            review_log=list(data.get("review_log") or []),
             stagnant_rounds=int(data.get("stagnant_rounds") or 0),
             require_all_approvals=bool(data.get("require_all_approvals", True)),
-            review_findings=list(data.get("review_findings", [])),
-            redteam_metrics=dict(data.get("redteam_metrics", {})),
+            review_findings=list(data.get("review_findings") or []),
+            redteam_metrics=dict(data.get("redteam_metrics") or {}),
             implement_progress=str(data.get("implement_progress", "") or ""),
             fix_attempts=int(data.get("fix_attempts") or 0),
             idle_runs=int(data.get("idle_runs") or 0),
-            consumed_comments=list(data.get("consumed_comments", [])),
-            comments_since=dict(data.get("comments_since", {})),
+            consumed_comments=list(data.get("consumed_comments") or []),
+            comments_since=dict(data.get("comments_since") or {}),
             cost_tokens_in=int(data.get("cost_tokens_in") or 0),
             cost_tokens_out=int(data.get("cost_tokens_out") or 0),
             cost_usd=float(data.get("cost_usd") or 0.0),
-            heal_attempts=dict(data.get("heal_attempts", {})),
-            reverted_merges=list(data.get("reverted_merges", [])),
-            stats=dict(data.get("stats", {})),
+            heal_attempts=dict(data.get("heal_attempts") or {}),
+            reverted_merges=list(data.get("reverted_merges") or []),
+            stats=dict(data.get("stats") or {}),
             last_digest_at=str(data.get("last_digest_at", "") or ""),
-            checkpoints=dict(data.get("checkpoints", {})),
-            history=list(data.get("history", [])),
+            checkpoints=dict(data.get("checkpoints") or {}),
+            history=list(data.get("history") or []),
         )
     except (json.JSONDecodeError, OSError, ValueError, TypeError, KeyError):
         # 半截 JSON 或语义损坏（非法 phase/类型错）：移开留证并安全重建，避免死循环

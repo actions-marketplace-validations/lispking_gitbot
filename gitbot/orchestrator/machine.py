@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 from typing import Any
@@ -211,6 +212,42 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         # 父任务仍 open（含挂起）：等联动关单或人工收掉父任务
         return not parent_open
 
+    @staticmethod
+    def _restore_checkpoint(state: BotState, ck: Any) -> None:
+        """恢复断点：旧版/手改/损坏字段安全降级，不因 null/类型错让续跑崩溃。"""
+        data = ck if isinstance(ck, dict) else {}
+        try:
+            phase = Phase(data.get("phase") or Phase.ANALYZE.value)
+        except (ValueError, TypeError):
+            phase = Phase.ANALYZE
+        artifacts = data.get("artifacts")
+        findings = data.get("review_findings")
+        logs = data.get("review_log")
+        metrics = data.get("redteam_metrics")
+        try:
+            review_round = int(data.get("review_round") or 0)
+        except (TypeError, ValueError):
+            review_round = 0
+        try:
+            stagnant = int(data.get("stagnant_rounds") or 0)
+        except (TypeError, ValueError):
+            stagnant = 0
+        state.phase = phase
+        state.artifacts = dict(artifacts) if isinstance(artifacts, dict) else {}
+        state.review_round = review_round
+        state.review_findings = (
+            [f for f in findings if isinstance(f, dict)] if isinstance(findings, list) else []
+        )
+        state.review_log = [r for r in logs if isinstance(r, dict)] if isinstance(logs, list) else []
+        state.stagnant_rounds = stagnant
+        state.require_all_approvals = bool(data.get("require_all_approvals", True))
+        state.redteam_metrics = dict(metrics) if isinstance(metrics, dict) else {}
+        state.fix_attempts = 0
+        # 断点续跑视为人工接受继续：清零成本与修复计数，挂起期空转不得提前触发脑洞
+        state.cost_tokens_in = state.cost_tokens_out = 0
+        state.cost_usd = 0.0
+        state.idle_runs = 0
+
     def _waiting(self, state: BotState) -> bool:
         # 一次拉全 open issue，供父任务收尾/挂起指令/分诊/选题共用（省多次分页请求）；
         # 列表不可读时传 None，各子流程回退自己的容错拉取
@@ -231,19 +268,8 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                 # 断点续跑：恢复阶段与产物（retry 视为人工接受继续，清零成本与修复计数）
                 state.issue_number = issue["number"]
                 state.issue_title = issue["title"]
-                state.phase = Phase(ck.get("phase", Phase.ANALYZE.value))
-                state.artifacts = dict(ck.get("artifacts") or {})
-                state.review_round = int(ck.get("review_round", 0))
-                state.review_findings = list(ck.get("review_findings") or [])
-                state.review_log = list(ck.get("review_log") or [])
-                state.stagnant_rounds = int(ck.get("stagnant_rounds", 0) or 0)
-                state.require_all_approvals = bool(ck.get("require_all_approvals", True))
-                state.redteam_metrics = dict(ck.get("redteam_metrics") or {})
-                state.fix_attempts = 0
+                self._restore_checkpoint(state, ck)
                 state.heal_attempts[str(issue["number"])] = 0  # 续跑视为重新开始自愈预算
-                state.cost_tokens_in = state.cost_tokens_out = 0
-                state.cost_usd = 0.0
-                state.idle_runs = 0  # 与 reset_for_new_issue 对齐：挂起期攒的空转不得提前触发脑洞
                 self.gh.add_labels(issue["number"], [self.labels["in_progress"]])
                 self.gh.comment(
                     issue["number"],
@@ -707,13 +733,14 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             return
         state.checkpoints[str(issue["number"])] = {
             "phase": state.phase.value,
-            "artifacts": dict(state.artifacts),
+            # 深拷贝：挂起后状态还会继续演进，断点必须是不可变快照
+            "artifacts": copy.deepcopy(state.artifacts),
             "review_round": state.review_round,
-            "review_findings": list(state.review_findings),
-            "review_log": list(state.review_log),
+            "review_findings": copy.deepcopy(state.review_findings),
+            "review_log": copy.deepcopy(state.review_log),
             "stagnant_rounds": state.stagnant_rounds,
             "require_all_approvals": state.require_all_approvals,
-            "redteam_metrics": dict(state.redteam_metrics),
+            "redteam_metrics": copy.deepcopy(state.redteam_metrics),
         }
         self.gh.add_labels(issue["number"], [self.labels["needs_human"]])
         self.gh.remove_label(issue["number"], self.labels["in_progress"])
