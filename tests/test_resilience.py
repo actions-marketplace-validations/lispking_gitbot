@@ -475,3 +475,17 @@ def test_pr_self_heal_requires_exact_branch_name(machine_factory, fake_gh, setti
     st = BotState()
     assert m._pr_self_heal(st) is False, "带尾随后缀的分支不得触发其他 issue 的自愈"
     assert st.phase is Phase.WAITING_ISSUE and not st.checkpoints
+
+
+def test_safety_net_pending_candidate_does_not_consume_budget(machine_factory, fake_gh, settings):
+    settings.raw["policy"] = {"autonomy": "full", "revert_lookback": 1}
+    fake_gh.commits = [
+        {"sha": "tip", "message": "fix: latest"},
+        {"sha": "pending", "message": "[gitbot] pending merge (#10) (#1)"},
+        {"sha": "red", "message": "[gitbot] red merge (#11) (#2)"},
+    ]
+    fake_gh.ci_states = {"tip": "failing", "pending": "pending", "red": "failing"}
+    m = machine_factory()
+    st = BotState()
+    assert m._safety_net_check(st) is True
+    assert fake_gh.reverts == ["red"], "未终态候选不应占用回溯名额"

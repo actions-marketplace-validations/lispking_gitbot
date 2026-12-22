@@ -268,7 +268,9 @@ class MaintenanceMixin:
                 ci = self.gh.get_ci_state(sha)
             except GithubAPIError:  # 读不到不消耗名额，跳过不误判
                 continue
-            budget -= 1  # 只有确知终态的候选才占回溯名额，防止不可读 sha 挤掉真凶
+            if ci == "pending":
+                continue  # CI 未终态无法归因，不占回溯名额，防止挤掉更早的真凶
+            budget -= 1  # 只有确知终态的候选才占回溯名额，防止不可读/未终态 sha 挤掉真凶
             if ci != "failing":
                 continue  # 该合并自身是绿的：红是别人弄的，不背锅
             # squash 标题形如 [gitbot] {标题} (#{issue}) (#{pr})：倒数第二个才是 issue 号
