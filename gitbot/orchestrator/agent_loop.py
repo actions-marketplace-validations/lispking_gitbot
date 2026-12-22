@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import time
@@ -304,9 +305,33 @@ def run_builtin_agent(llm: LLM, settings: Settings, system_prompt: str, task: st
 
 def _codex_home() -> Path:
     """隔离的 CODEX_HOME：不覆盖用户本机的 ~/.codex 配置。"""
-    home = WORKSPACE / "gitbot" / ".run-cache" / "codex-home"
-    home.mkdir(parents=True, exist_ok=True)
-    return home
+    cur = WORKSPACE.resolve()
+    for part in ("gitbot", ".run-cache", "codex-home"):
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"拒绝使用符号链接运行缓存: {cur}")
+        if cur.exists() and not cur.is_dir():
+            raise ValueError(f"运行缓存路径不是目录: {cur}")
+        cur.mkdir(exist_ok=True)
+    return cur
+
+
+def _reset_path(path: Path) -> None:
+    """写入/读取前清理运行缓存目标，避免 agent 留下的符号链接或目录导向任意路径。"""
+    if path.is_symlink():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+    elif path.exists():
+        path.unlink()
+
+
+def _read_bounded(path: Path, limit: int) -> str | None:
+    """有界读取普通文件；拒绝符号链接/目录，防止读取工作区外的任意文件。"""
+    if path.is_symlink() or not path.is_file():
+        return None
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        return fh.read(limit)
 
 
 def _toml_str(value: Any) -> str:
@@ -341,6 +366,7 @@ def ensure_codex_config(settings: Settings) -> Path:
     sandbox = settings.get("implementation.codex_sandbox", "danger-full-access")
     wire_api = settings.get("implementation.codex_wire_api", "chat")
     cfg = home / "config.toml"
+    _reset_path(cfg)
     cfg.write_text(
         "# 由 GitBot 自动生成，勿手改（每次运行覆盖）\n"
         f"model = {_toml_str(settings.model)}\n"
@@ -385,15 +411,19 @@ def run_codex_agent(settings: Settings, task: str) -> str:
     ensure_codex_config(settings)
     task_file = home / "task.md"
     out_file = home / "last-message.md"
+    _reset_path(task_file)
     task_file.write_text(task, encoding="utf-8")
-    if out_file.exists():
-        out_file.unlink()
+    _reset_path(out_file)
 
     timeout = max(1, _int_setting(settings, "implementation.codex_timeout_seconds", 3600))
     extra = settings.get("implementation.codex_extra_flags", "") or ""
-    cmd = ["codex", "exec", "--ephemeral", "-o", str(out_file)]
-    if extra:
-        cmd += shlex.split(extra)
+    flags: list[str] = []
+    if isinstance(extra, str) and extra.strip():
+        try:
+            flags = shlex.split(extra)
+        except ValueError:
+            flags = []
+    cmd = ["codex", "exec", "--ephemeral", "-o", str(out_file)] + flags
 
     # 只给 codex 进程 API 凭据（env_key 引用），GITHUB_TOKEN 等不进它的环境
     env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
@@ -413,7 +443,8 @@ def run_codex_agent(settings: Settings, task: str) -> str:
         _record_external(task, "（超时中断）", time.time() - started)  # 超时成本也入账
         raise
 
-    summary = out_file.read_text(encoding="utf-8") if out_file.exists() else (proc.stdout or "").strip()
+    output = _read_bounded(out_file, 200_000)
+    summary = output if output is not None else (proc.stdout or "").strip()
     _record_external(task, summary, time.time() - started)
     if proc.returncode != 0:
         err = (proc.stderr or "")[-3000:]
@@ -424,12 +455,12 @@ def run_codex_agent(settings: Settings, task: str) -> str:
 def run_external_cli(settings: Settings, task_file: Path) -> str:
     """调用外部 agent CLI。命令模板中的 {task} 替换为任务文件路径。"""
     tmpl = settings.get("implementation.cli_command", "") or ""
-    if not tmpl:
+    if not isinstance(tmpl, str) or not tmpl.strip():
         return "未配置 implementation.cli_command"
     cmd = tmpl.replace("{task}", shlex.quote(str(task_file)))
     env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
     started = time.time()
-    task_text = task_file.read_text(encoding="utf-8")[:2000]
+    task_text = (_read_bounded(task_file, 2000) or "")[:2000]
     timeout = max(1, _int_setting(settings, "implementation.cli_timeout_seconds", 3000) or 3000)
     try:
         proc = _run_guarded(cmd, timeout=timeout, shell=True, cwd=WORKSPACE, text=True, env=env)

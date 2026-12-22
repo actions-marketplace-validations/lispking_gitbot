@@ -29,3 +29,28 @@ def test_read_file_caps_large_file_without_full_read(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_loop, "WORKSPACE", ws)
     runner = agent_loop.AgentRunner(llm=None, settings=cfg.load_settings())
     assert len(runner.read_file("big.txt")) == 30000
+
+def test_codex_home_rejects_symlink_and_reset_handles_symlink(tmp_path, monkeypatch):
+    import pytest
+
+    ws = tmp_path / "ws"
+    (ws / "gitbot").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (ws / "gitbot" / ".run-cache").symlink_to(outside)
+    monkeypatch.setattr(agent_loop, "WORKSPACE", ws)
+    with pytest.raises(ValueError, match="符号链接"):
+        agent_loop._codex_home()
+    link = tmp_path / "out.md"
+    target = tmp_path / "target.md"
+    target.write_text("secret", encoding="utf-8")
+    link.symlink_to(target)
+    agent_loop._reset_path(link)
+    assert not link.exists() and target.read_text(encoding="utf-8") == "secret"
+    assert agent_loop._read_bounded(target, 3) == "sec"
+
+
+def test_external_cli_rejects_non_string_template(settings):
+    s = settings
+    s.raw.setdefault("implementation", {})["cli_command"] = ["echo"]
+    assert agent_loop.run_external_cli(s, agent_loop.WORKSPACE / "task.md") == "未配置 implementation.cli_command"
