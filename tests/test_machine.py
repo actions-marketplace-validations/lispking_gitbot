@@ -2222,17 +2222,34 @@ def test_manual_merge_mode_waits_for_pending_ci_then_asks_human(machine_factory,
 
 
 def test_fix_entry_clears_awaiting_manual_merge(machine_factory, fake_gh, settings):
-    """进入修复循环后旧的人工合并标记须清除，修复后重新评估才能再次提示。"""
+    """进入修复循环后旧的等待标记（人工合并/CI）须清除，修复后重新评估才能再次提示。"""
     fake_gh.issues[57] = {"number": 57, "title": "f", "body": "b", "state": "open",
                           "labels": [{"name": "gitbot:target"}]}
     st = BotState()
     st.issue_number = 57
     st.phase = Phase.FIX
     st.artifacts["awaiting_manual_merge"] = True
+    st.artifacts["awaiting_ci"] = True
     m = machine_factory()
     m._fix_body = lambda *a, **k: None
     m._fix(st)
     assert not st.artifacts.get("awaiting_manual_merge")
+    assert not st.artifacts.get("awaiting_ci")
+
+
+def test_auto_merge_pending_ci_comments_once(machine_factory, fake_gh, settings):
+    """auto_merge 等 PR CI 期间只评论一次，后续轮次仅留痕不刷屏。"""
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}
+    st = _manual_pr_issue(fake_gh, 55)
+    fake_gh.ci_state = "pending"
+    m = machine_factory()
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(55)) is False
+    assert st.artifacts.get("awaiting_ci") is True
+    bodies = [c["body"] for c in fake_gh.comments.get(55, [])]
+    assert sum("PR CI 仍在运行" in b for b in bodies) == 1
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(55)) is False
+    bodies = [c["body"] for c in fake_gh.comments.get(55, [])]
+    assert sum("PR CI 仍在运行" in b for b in bodies) == 1, "等待 CI 期间不得每轮重复评论"
 
 
 def test_waiting_prunes_checkpoints_of_closed_issues(machine_factory, fake_gh, settings):

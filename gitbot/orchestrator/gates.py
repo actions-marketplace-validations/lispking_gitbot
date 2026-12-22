@@ -175,7 +175,8 @@ class GatesMixin:
             except GithubAPIError:
                 failures = []
         if ci_state == "pending":
-            if auto_merge:
+            if auto_merge and not state.artifacts.get("awaiting_ci"):
+                state.artifacts["awaiting_ci"] = True
                 self.gh.comment(
                     issue["number"],
                     "⏳ PR CI 仍在运行，暂不合并；CI 出结果后（check_suite 事件）或下轮运行将直接重试合并，不重复红队。",

@@ -845,6 +845,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         state.artifacts.pop("redteam_passed", None)
         state.artifacts.pop("diff_review_passed", None)
         state.artifacts.pop("awaiting_manual_merge", None)
+        state.artifacts.pop("awaiting_ci", None)
         state.fix_attempts += 1
         max_cycles = self.settings.get_int("policy.max_fix_cycles", 25, minimum=1)
         if state.fix_attempts > max_cycles:
