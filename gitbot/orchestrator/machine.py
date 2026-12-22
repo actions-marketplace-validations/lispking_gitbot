@@ -813,6 +813,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         # 任何修复都使红队/diff 评审结论失效，须重新评估
         state.artifacts.pop("redteam_passed", None)
         state.artifacts.pop("diff_review_passed", None)
+        state.artifacts.pop("awaiting_manual_merge", None)
         state.fix_attempts += 1
         max_cycles = self.settings.get_int("policy.max_fix_cycles", 25, minimum=1)
         if state.fix_attempts > max_cycles:

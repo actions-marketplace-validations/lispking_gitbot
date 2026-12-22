@@ -95,7 +95,7 @@ stateDiagram-v2
     fix --> test: 回归
 ```
 
-> 注：`redteam → [*]` 之间还有合并门（diff 级评审 → 等 CI 终态 → 合并 PR）；评审发现问题/CI 红/合并冲突均回 `fix`，CI 未终态则留待下轮或事件重试。`auto_merge: false` 时 PR 留给人工合并，合并后才收尾关闭 issue。  
+> 注：`redteam → [*]` 之间还有合并门（diff 级评审 → 等 CI 终态 → 合并 PR）；评审发现问题/CI 红/合并冲突均回 `fix`，CI 未终态则留待下轮或事件重试。`auto_merge: false` 时评估链与 PR CI 检查照常执行（CI 失败照样回 `fix`，CI 未终态留待下轮/事件重试，只取单次快照不阻塞），通过后 PR 留给人工合并，合并后才收尾关闭 issue。  
 > 快速路径：子任务（`gitbot:subtask` 且 `fast_track_subtasks`）从 `implement` 直接开始（跳过需求/设计/评审/发布准备）；bug（`skip_for_bugs`）跳过 `review`。
 
 ### 3.2 状态持久化
@@ -183,7 +183,7 @@ workflow 申明 `contents: write` + `issues: write` + `pull-requests: write`，�
 2. **路径越界**：`_safe_path()` 用 `is_relative_to` 限制所有文件读写在 `GITHUB_WORKSPACE` 内（防 `../` 与同前缀绕过）。
 3. **密钥泄露**：红队 bot 的检查项包含敏感信息在日志/错误中暴露；提示词层禁止 bot 在文档中输出真实密钥；Codex 配置用 `env_key` 引用环境变量，key 不落盘。
 4. **成本失控**：`max_run_seconds`、`max_agent_turns`、`codex_timeout_seconds`、`timeout-minutes` 多层限制单次消耗；`chain_max_steps` 限制链式续跑步数；审核僵持/通过等人工期间零 LLM 消耗，评审早停（`stagnant_rounds`）砍掉尾部重复讨论；`max_fix_cycles` 杜绝修复循环。
-5. **误伤生产**：`auto_merge` 只在评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后执行合并；合并失败（冲突）自动转修复循环直至可合并（fix 上限后 park）；`auto_merge: false` 可退回人工合并：PR 评估通过后保持打开等待人工合并，合并后才收尾关闭 issue。bot 写的代码永不绕过评估直接进主干。
+5. **误伤生产**：`auto_merge` 只在评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后执行合并；合并失败（冲突）自动转修复循环直至可合并（fix 上限后 park）；`auto_merge: false` 可退回人工合并：评估链与 PR CI 检查照常执行（CI 失败照样转修复循环），PR 评估与 CI 通过后保持打开等待人工合并，合并后才收尾关闭 issue。bot 写的代码永不绕过评估直接进主干。
 6. **WIP 隔离**：崩溃兜底提交只暂存 `gitbot/state` 与 `gitbot/docs`，agent 半成品不会混入基线分支。
 7. **裁决从严**：测试结论解析末行 `VERDICT`（缺行按 FAIL）；红队 findings 解析失败**不放行**，转人工，避免「解析坏了 → 误判通过 → 关 issue」。
 8. **出口标准硬门禁**：开发/修复提交前编排器复检 `quality.lint_command` + `quality.test_command`（与 AGENTS.md 一致），失败仅把 WIP 留在功能分支并转修复循环——「自测通过、符合规范」由机器强制，不靠 agent 自觉。

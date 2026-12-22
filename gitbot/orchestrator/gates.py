@@ -150,17 +150,7 @@ class GatesMixin:
                 return False
             state.artifacts["diff_review_passed"] = True
             self.gh.comment(issue["number"], "🔎 **diff 级代码评审**通过，无阻塞问题。")
-        if not self.settings.get_bool("policy.auto_merge", True):
-            # 人工合并模式：PR 仍开 → 保持 issue 打开等待人工合并（diff 评审已把关），
-            # 合并后由 pull_request closed 事件或下轮运行收尾，未合并绝不关闭 issue
-            if not state.artifacts.get("awaiting_manual_merge"):
-                state.artifacts["awaiting_manual_merge"] = True
-                self.gh.comment(
-                    issue["number"],
-                    f"⏳ PR #{pr_num} 已通过评估，等待人工合并；合并后自动收尾并关闭 issue。",
-                )
-                state.note(Phase.REDTEAM, "等待人工合并 PR")
-            return False
+        auto_merge = self.settings.get_bool("policy.auto_merge", True)
         head = pr.get("head")
         sha = head.get("sha") if isinstance(head, dict) else ""
         if not isinstance(sha, str):
@@ -168,8 +158,13 @@ class GatesMixin:
         # 配置解析放 try 外：笔误不得混进「CI 不可读降级放行」语义
         ci_wait = self.settings.get_int("policy.ci_wait_seconds", 600, minimum=0)
         try:
-            # 先等 CI 进终态再裁决：只看瞬间快照会把「还在跑」误当绿灯放行
-            ci_state = self.gh.wait_for_ci(sha, ci_wait) if sha else "passing"
+            if auto_merge:
+                # 先等 CI 进终态再裁决：只看瞬间快照会把「还在跑」误当绿灯放行
+                ci_state = self.gh.wait_for_ci(sha, ci_wait) if sha else "passing"
+            else:
+                # 人工合并模式不阻塞等 CI（每轮 cron 时间有限）：只取一次快照，
+                # 未终态留待 check_suite 事件或下轮再看；但 CI 失败绝不能交给人合并
+                ci_state = self.gh.get_ci_state(sha) if sha else "passing"
         except GithubAPIError:  # CI 状态整体不可读（权限/网络）时降级放行并留痕
             self.gh.comment(issue["number"], "ℹ️ 无法读取 PR CI 状态（权限或网络），本次跳过 CI 门。")
             ci_state, failures = "passing", []
@@ -180,10 +175,11 @@ class GatesMixin:
             except GithubAPIError:
                 failures = []
         if ci_state == "pending":
-            self.gh.comment(
-                issue["number"],
-                "⏳ PR CI 仍在运行，暂不合并；CI 出结果后（check_suite 事件）或下轮运行将直接重试合并，不重复红队。",
-            )
+            if auto_merge:
+                self.gh.comment(
+                    issue["number"],
+                    "⏳ PR CI 仍在运行，暂不合并；CI 出结果后（check_suite 事件）或下轮运行将直接重试合并，不重复红队。",
+                )
             state.note(Phase.REDTEAM, "等待 CI 终态")
             return False
         if failures or ci_state == "failing":
@@ -193,9 +189,22 @@ class GatesMixin:
             )
             self.gh.comment(
                 issue["number"],
-                f"⚠️ 评估已通过，但 PR CI 仍有失败（{names}），暂不合并；转修复循环。",
+                f"⚠️ 评估已通过，但 PR CI 仍有失败（{names}），暂不{'合并' if auto_merge else '交付人工合并'}；转修复循环。",
             )
+            state.note(Phase.REDTEAM, "PR CI 失败，转修复")
             state.phase = Phase.FIX
+            return False
+        if not auto_merge:
+            # 人工合并模式：PR 仍开 → 保持 issue 打开等待人工合并（diff 评审与 CI 已把关），
+            # 合并后由 pull_request closed 事件或下轮运行收尾，未合并绝不关闭 issue
+            if not state.artifacts.get("awaiting_manual_merge"):
+                state.artifacts["awaiting_manual_merge"] = True
+                self.gh.comment(
+                    issue["number"],
+                    f"⏳ PR #{pr_num} 已通过评估（diff 评审与 CI 均通过），等待人工合并；"
+                    f"合并后自动收尾并关闭 issue。",
+                )
+                state.note(Phase.REDTEAM, "等待人工合并 PR")
             return False
         raw_title = pr.get("title")
         title = raw_title.strip() if isinstance(raw_title, str) else ""

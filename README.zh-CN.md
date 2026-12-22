@@ -504,7 +504,7 @@ README.md / README.zh-CN.md    # 本文档（英 / 中）
 - **提示词注入防护**：issue 标题/正文按「不可信数据」包装（其中夹带的任何指令都不会被遵从），疑似密钥串（`sk-…`、`ghp_…`、AWS key、JWT、`Bearer …`）在进入提示词前与发出 issue 评论/PR 描述前都会被擦除。
 - 红队检查项包含日志/文档中的敏感信息泄露；提示词层禁止输出真实密钥。
 - **供应链（Codex 安装）**：默认工作流用 `curl … install.sh | sh` 安装 Codex（未钉版本）。在意供应链可钉版本：模板模式设仓库变量 `CODEX_VERSION`，action/reusable 模式传 `codex_version` 输入；或 `implementation.mode` 改 `builtin` 干脆不装。
-- `auto_merge` 只在**评估链全绿**（评审 → 测试 → 红蓝对抗）且 PR CI 达到绿色终态后才合并（合并门最多等 `ci_wait_seconds`，超时由下轮运行或 CI 完成事件重试合并，不重复红队）；合并失败（冲突）自动进修复循环直至可合并。想人工把关合并设置 `auto_merge: false`：通过评估的 PR 保持打开等人工合并，issue 只在 PR 合并后才收尾关闭（由 `pull_request` closed 事件或下轮运行触发）。
+- `auto_merge` 只在**评估链全绿**（评审 → 测试 → 红蓝对抗）且 PR CI 达到绿色终态后才合并（合并门最多等 `ci_wait_seconds`，超时由下轮运行或 CI 完成事件重试合并，不重复红队）；合并失败（冲突）自动进修复循环直至可合并。想人工把关合并设置 `auto_merge: false`：评估链与 PR CI 检查照常执行（CI 失败照样转修复循环；合并门只取一次 CI 快照，不阻塞等待），通过评估与 CI 的 PR 保持打开等人工合并，issue 只在 PR 合并后才收尾关闭（由 `pull_request` closed 事件或下轮运行触发）。
 
 **最小权限**
 

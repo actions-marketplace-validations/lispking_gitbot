@@ -2171,3 +2171,65 @@ def test_subtask_body_uses_actual_versioned_requirements_path(
     m._analyze(st)
     created = [i for i in fake_gh.issues.values() if i["number"] > 72]
     assert created and "01-requirements-2.md" in created[0]["body"]
+
+
+def _manual_pr_issue(fake_gh, num):
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[num] = {
+        "number": num, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    fake_gh.prs = [{"number": 9, "head": {"ref": f"gitbot/issue-{num}", "sha": "abc"}, "title": "t"}]
+    st = BotState()
+    reset_for_new_issue(st, num, "f")
+    st.phase = Phase.REDTEAM
+    return st
+
+
+def test_manual_merge_mode_routes_red_ci_to_fix(machine_factory, fake_gh, settings):
+    """auto_merge=false 也必须过 PR CI：CI 失败转修复循环，不得提示人工合并。"""
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": False, "auto_create_pr": True}
+    st = _manual_pr_issue(fake_gh, 53)
+    fake_gh.ci_failures = ["ci/test"]
+    m = machine_factory()
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(53)) is False
+    assert st.phase is Phase.FIX
+    assert "ci/test" in st.artifacts["fix_context"]
+    assert not st.artifacts.get("awaiting_manual_merge")
+    bodies = [c["body"] for c in fake_gh.comments.get(53, [])]
+    assert not any("等待人工合并" in b for b in bodies), "CI 红时不得说等待人工合并"
+    assert any("CI 仍有失败" in b for b in bodies)
+
+
+def test_manual_merge_mode_waits_for_pending_ci_then_asks_human(machine_factory, fake_gh, settings):
+    """auto_merge=false 遇 CI 未终态：不阻塞、不提示人工合并；转绿后才提示。"""
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": False, "auto_create_pr": True}
+    st = _manual_pr_issue(fake_gh, 54)
+    fake_gh.ci_state = "pending"
+    m = machine_factory()
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(54)) is False
+    assert st.phase is Phase.REDTEAM
+    assert not st.artifacts.get("awaiting_manual_merge")
+    bodies = [c["body"] for c in fake_gh.comments.get(54, [])]
+    assert not any("等待人工合并" in b for b in bodies), "CI 未出结果前不得交给人合并"
+
+    fake_gh.ci_state = "passing"
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(54)) is False
+    assert st.artifacts.get("awaiting_manual_merge") is True
+    bodies = [c["body"] for c in fake_gh.comments.get(54, [])]
+    assert any("等待人工合并" in b for b in bodies)
+
+
+def test_fix_entry_clears_awaiting_manual_merge(machine_factory, fake_gh, settings):
+    """进入修复循环后旧的人工合并标记须清除，修复后重新评估才能再次提示。"""
+    fake_gh.issues[57] = {"number": 57, "title": "f", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    st = BotState()
+    st.issue_number = 57
+    st.phase = Phase.FIX
+    st.artifacts["awaiting_manual_merge"] = True
+    m = machine_factory()
+    m._fix_body = lambda *a, **k: None
+    m._fix(st)
+    assert not st.artifacts.get("awaiting_manual_merge")
