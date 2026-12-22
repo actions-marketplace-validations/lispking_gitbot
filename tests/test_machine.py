@@ -1,4 +1,5 @@
 """状态机主流程：黄金路径、计划门、预算、僵持、修复上限、子任务、自愈。"""
+from gitbot.orchestrator.github_ops import GithubAPIError
 from gitbot.orchestrator.state import BotState, Phase
 
 
@@ -644,7 +645,7 @@ def test_ci_status_unreadable_degrades_gracefully(machine_factory, fake_gh, sett
     fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-35", "sha": "abc"}}]
 
     def boom(ref, *a, **k):
-        raise RuntimeError("403")
+        raise GithubAPIError("-> 403", 403)
 
     monkeypatch.setattr(fake_gh, "wait_for_ci", boom)  # 状态读不到才降级
     m = machine_factory()
@@ -666,7 +667,7 @@ def test_known_failing_ci_survives_names_read_error(machine_factory, fake_gh, se
     fake_gh.ci_failures = ["ci/test"]  # wait_for_ci → failing
 
     def boom(ref):
-        raise RuntimeError("403")
+        raise GithubAPIError("-> 403", 403)
 
     monkeypatch.setattr(fake_gh, "get_ci_failures", boom)  # 名单佐证读不到
     m = machine_factory()
@@ -1297,7 +1298,7 @@ def test_revert_records_and_falls_back_when_tracking_issue_fails(machine_factory
     fake_gh.ci_failures = ["ci/test"]
 
     def boom(*a, **k):
-        raise RuntimeError("api down")
+        raise GithubAPIError("-> 500", 500)
 
     monkeypatch.setattr(fake_gh, "create_issue", boom)
     m = machine_factory()
@@ -1317,7 +1318,7 @@ def test_digest_create_failure_does_not_crash(machine_factory, fake_gh, settings
     from datetime import UTC, datetime, timedelta
 
     def boom(*a, **k):
-        raise RuntimeError("api down")
+        raise GithubAPIError("-> 500", 500)
 
     monkeypatch.setattr(fake_gh, "create_issue", boom)
     m = machine_factory()
@@ -1406,7 +1407,7 @@ def test_redteam_filing_claims_batch_before_creating(machine_factory, fake_gh, s
     def flaky(*a, **k):
         calls["n"] += 1
         if calls["n"] == 2:
-            raise RuntimeError("api down")
+            raise GithubAPIError("-> 500", 500)
         return orig_create(*a, **k)
 
     monkeypatch.setattr(fake_gh, "create_issue", flaky)
@@ -1616,7 +1617,7 @@ def test_bug_filed_claim_drops_duplicate_even_if_create_failed(machine_factory, 
     st.phase = Phase.TEST
 
     def boom(*a, **k):
-        raise RuntimeError("api down")
+        raise GithubAPIError("-> 500", 500)
 
     orig_create = fake_gh.create_issue
     monkeypatch.setattr(fake_gh, "create_issue", boom)
@@ -1687,7 +1688,7 @@ def test_diff_unreadable_parks_fail_closed(machine_factory, fake_gh, settings, m
     fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-78", "sha": "abc"}, "title": "t"}]
 
     def boom(*a, **k):
-        raise RuntimeError("403")
+        raise GithubAPIError("-> 403", 403)
 
     monkeypatch.setattr(fake_gh, "get_pr_diff", boom)
     m = machine_factory()

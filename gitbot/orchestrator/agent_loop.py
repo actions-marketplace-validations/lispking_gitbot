@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -36,7 +37,21 @@ def _record_external(task: str, result: str, seconds: float) -> None:
 # 依赖模式下 WORKSPACE 是业务仓库，模板代码在 GITBOT_CODE_ROOT
 WORKSPACE = Path(WORKSPACE).resolve()
 
-BLOCKED_PATTERNS = ("rm -rf /", "mkfs", ":(){", "dd if=", "shutdown", "reboot")
+BLOCKED_PATTERNS = (
+    "rm -rf /",
+    "rm -fr /",
+    "rm -r -f /",
+    "rm --recursive --force /",
+    "rm --no-preserve-root",
+    "mkfs",
+    ":(){",
+    "dd if=",
+    "shutdown",
+    "reboot",
+    "chmod -r 777 /",
+)
+# list_files 直接剪枝的目录：递归遍历 node_modules/.venv 等会拖慢 agent 每轮工具调用
+LIST_SKIP_DIRS = frozenset({"__pycache__", ".git", "node_modules", ".venv", ".gitbot-deps"})
 # 擦除面宁宽勿漏：凭证/口令/授权类环境变量一律不进 agent 进程
 SENSITIVE_ENV = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "ASKPASS", "PASSPHRASE", "NETRC", "AUTH")
 
@@ -161,6 +176,16 @@ def _run_guarded(cmd: Any, *, timeout: int, input_text: str | None = None, **pop
     return SimpleNamespace(returncode=proc.returncode, stdout=out, stderr=err)
 
 
+def _int_setting(settings: Settings, key: str, default: int) -> int:
+    getter = getattr(settings, "get_int", None)
+    if callable(getter):
+        return getter(key, default)
+    try:
+        return int(settings.get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
 class AgentRunner:
     def __init__(self, llm: LLM, settings: Settings):
         self.llm = llm
@@ -168,7 +193,7 @@ class AgentRunner:
         self.finished = False
         self.finish_summary = ""
         self.started = time.time()
-        self.max_seconds = int(settings.get("workflow.max_run_seconds", 5400))
+        self.max_seconds = max(1, _int_setting(settings, "workflow.max_run_seconds", 5400))
 
     def _timeout_guard(self) -> None:
         if time.time() - self.started > self.max_seconds:
@@ -181,15 +206,23 @@ class AgentRunner:
         base = _safe_path(path)
         if not base.exists():
             return f"目录不存在: {path}"
-        entries = []
-        for child in sorted(base.rglob("*")):
-            rel = child.relative_to(WORKSPACE)
-            if any(part in {"__pycache__", ".git", "node_modules", ".venv", ".gitbot-deps"} for part in rel.parts):
-                continue
-            if child.is_file():
+        if base.is_file():
+            return str(base.relative_to(WORKSPACE))
+        entries: list[str] = []
+        full = False
+        # os.walk 在进入目录前剪枝：不再先递归整个 node_modules/.venv 再过滤
+        for root, dirs, files in os.walk(base):
+            dirs[:] = sorted(d for d in dirs if d not in LIST_SKIP_DIRS)
+            for name in sorted(files):
+                rel = Path(root, name).relative_to(WORKSPACE)
+                if any(part in LIST_SKIP_DIRS for part in rel.parts):
+                    continue
                 entries.append(str(rel))
-            if len(entries) >= 500:
-                entries.append("... (截断)")
+                if len(entries) >= 500:
+                    entries.append("... (截断)")
+                    full = True
+                    break
+            if full:
                 break
         return "\n".join(entries) or "(空目录)"
 
@@ -198,8 +231,9 @@ class AgentRunner:
         p = _safe_path(path)
         if not p.is_file():
             return f"文件不存在: {path}"
-        text = p.read_text(encoding="utf-8", errors="replace")
-        return text[:30000]
+        # 只读前 30000 字符：大文件不再整读进内存再切片
+        with p.open("r", encoding="utf-8", errors="replace") as fh:
+            return fh.read(30000)
 
     def write_file(self, path: str, content: str) -> str:
         self._timeout_guard()
@@ -210,11 +244,15 @@ class AgentRunner:
 
     def run_command(self, cmd: str) -> str:
         self._timeout_guard()
-        low = cmd.lower()
+        low = re.sub(r"\s+", " ", cmd.lower())
         for pat in BLOCKED_PATTERNS:
             if pat in low:
                 return f"命令被拒绝（危险模式 {pat}）"
-        cmd_timeout = int(self.settings.get("implementation.turn_timeout", 120))
+        cmd_timeout = max(1, _int_setting(self.settings, "implementation.turn_timeout", 120))
+        remaining = self.max_seconds - (time.time() - self.started)
+        if remaining <= 0:
+            raise TimeoutError("本次运行时间已用尽")
+        cmd_timeout = max(1, min(cmd_timeout, int(remaining)))
         try:
             proc = _run_guarded(
                 cmd,
@@ -248,7 +286,7 @@ class AgentRunner:
 def run_builtin_agent(llm: LLM, settings: Settings, system_prompt: str, task: str) -> str:
     """跑一个完整的 agent 会话，返回 finish 的 summary（或超时说明）。"""
     runner = AgentRunner(llm, settings)
-    max_turns = int(settings.get("implementation.max_agent_turns", 150))
+    max_turns = max(1, _int_setting(settings, "implementation.max_agent_turns", 150))
     try:
         result = llm.tool_loop(
             system_prompt,
@@ -271,6 +309,27 @@ def _codex_home() -> Path:
     return home
 
 
+def _toml_str(value: Any) -> str:
+    """TOML 基本字符串字面量：转义反斜杠/引号/换行等控制字符，防配置注入/写坏。"""
+    out: list[str] = []
+    for ch in str(value):
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ord(ch) < 0x20:
+            continue  # 其余控制字符直接丢弃
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
 def ensure_codex_config(settings: Settings) -> Path:
     """生成 Codex 用户级配置（model_providers 只能放用户级 config.toml）。
 
@@ -284,16 +343,16 @@ def ensure_codex_config(settings: Settings) -> Path:
     cfg = home / "config.toml"
     cfg.write_text(
         "# 由 GitBot 自动生成，勿手改（每次运行覆盖）\n"
-        f'model = "{settings.model}"\n'
-        f'model_provider = "{provider}"\n'
+        f"model = {_toml_str(settings.model)}\n"
+        f"model_provider = {_toml_str(provider)}\n"
         'approval_policy = "never"\n'
-        f'sandbox_mode = "{sandbox}"\n'
+        f"sandbox_mode = {_toml_str(sandbox)}\n"
         "\n"
         f"[model_providers.{provider}]\n"
         'name = "GitBot gateway"\n'
-        f'base_url = "{settings.base_url}"\n'
+        f"base_url = {_toml_str(settings.base_url)}\n"
         'env_key = "GITBOT_API_KEY"\n'
-        f'wire_api = "{wire_api}"\n'
+        f"wire_api = {_toml_str(wire_api)}\n"
         "\n"
         "# 密钥生命周期：codex 的 shell 工具拿不到任何凭据（API 层单独经 env_key 取 key）\n"
         "[shell_environment_policy]\n"
@@ -330,7 +389,7 @@ def run_codex_agent(settings: Settings, task: str) -> str:
     if out_file.exists():
         out_file.unlink()
 
-    timeout = int(settings.get("implementation.codex_timeout_seconds", 3600))
+    timeout = max(1, _int_setting(settings, "implementation.codex_timeout_seconds", 3600))
     extra = settings.get("implementation.codex_extra_flags", "") or ""
     cmd = ["codex", "exec", "--ephemeral", "-o", str(out_file)]
     if extra:
@@ -371,7 +430,7 @@ def run_external_cli(settings: Settings, task_file: Path) -> str:
     env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
     started = time.time()
     task_text = task_file.read_text(encoding="utf-8")[:2000]
-    timeout = int(settings.get("implementation.cli_timeout_seconds", 3000) or 3000)
+    timeout = max(1, _int_setting(settings, "implementation.cli_timeout_seconds", 3000) or 3000)
     try:
         proc = _run_guarded(cmd, timeout=timeout, shell=True, cwd=WORKSPACE, text=True, env=env)
     except subprocess.TimeoutExpired:

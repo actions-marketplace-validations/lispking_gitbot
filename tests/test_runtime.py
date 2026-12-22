@@ -95,7 +95,7 @@ def test_action_snapshot_is_always_and_branch_checked():
     step = next(s for s in d["runs"]["steps"] if "Snapshot" in s.get("name", ""))
     assert "always" in str(step.get("if", "")), "快照必须 if: always()"
     assert "GITBOT_BASE_BRANCH" in (step.get("env") or {}), "必须注入基线分支名"
-    assert "GITBOT_BASE_BRANCH" in step["run"], "必须比对基线分支"
+    assert "snapshot_state.sh" in step["run"], "快照逻辑须复用 scripts/snapshot_state.sh（单一实现）"
 
 
 def test_cli_timeout_is_caught_and_accounted(monkeypatch, settings):
@@ -145,9 +145,11 @@ def test_action_snapshot_push_uses_declared_branch():
     """push 行必须引用与校验行同一的基线分支变量（防 $BRANCH 未定义回归）。"""
     import yaml
 
-    d = yaml.safe_load((Path(__file__).resolve().parents[1] / "action.yml").read_text())
+    root = Path(__file__).resolve().parents[1]
+    d = yaml.safe_load((root / "action.yml").read_text())
     step = next(s for s in d["runs"]["steps"] if "Snapshot" in s.get("name", ""))
-    run = step["run"]
+    assert "snapshot_state.sh" in step["run"]
+    run = (root / "scripts" / "snapshot_state.sh").read_text()
     assert 'push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH"' in run
     assert "core.hooksPath" in run, "快照提交/推送必须禁 hooks（防 agent 植入 hook 借快照窃 token）"
     assert "$BRANCH" not in run.replace("$GITBOT_BASE_BRANCH", ""), "存在未定义的 $BRANCH 引用"
@@ -158,15 +160,18 @@ def test_snapshot_steps_use_worktree_salvage():
     import yaml
 
     root = Path(__file__).resolve().parents[1]
+    script = (root / "scripts" / "snapshot_state.sh").read_text()
+    assert "worktree add --detach" in script, "快照须用 --detach worktree（避开已检出分支限制）"
+    assert "git fetch origin" in script, "push 前需 fetch 保证快进"
+    assert "exit 1" not in script, "快照不得因分支不符直接放弃"
+
     wf = yaml.safe_load((root / ".github" / "workflows" / "gitbot.yml").read_text())
-    step = next(s for s in wf["jobs"]["orchestrate"]["steps"] if "Snapshot" in s.get("name", "") or "快照" in s.get("name", "") or "兜底保存" in s.get("name", ""))
-    assert "worktree add --detach" in step["run"], "快照须用 --detach worktree（避开已检出分支限制）"
-    assert "git fetch origin" in step["run"], "push 前需 fetch 保证快进"
-    assert "exit 1" not in step["run"], "快照不得因分支不符直接放弃"
+    steps = wf["jobs"]["orchestrate"]["steps"]
+    assert any(str(s.get("uses", "")).strip() == "./" for s in steps), "gitbot.yml 须复用本仓 composite action"
 
     act = yaml.safe_load((root / "action.yml").read_text())
     astep = next(s for s in act["runs"]["steps"] if "Snapshot" in s.get("name", "") or "快照" in s.get("name", ""))
-    assert "worktree add" in astep["run"]
+    assert "snapshot_state.sh" in astep["run"]
     assert "GITBOT_BASE_BRANCH" in (astep.get("env") or {})
 
 
@@ -223,15 +228,12 @@ def test_cron_base_branch_has_fallback():
 
 
 def test_snapshot_cleanup_order_and_mirror_copy():
-    import yaml
 
     root = Path(__file__).resolve().parents[1]
-    wf = yaml.safe_load((root / ".github" / "workflows" / "gitbot.yml").read_text())
-    step = next(s for s in wf["jobs"]["orchestrate"]["steps"] if "兜底" in s.get("name", "") or "Snapshot" in s.get("name", ""))
-    run = step["run"]
-    assert run.index("rm -rf \"$RUNNER_TEMP/snap\"") < run.index("git worktree prune"), "先 rm 再 prune"
-    assert "rm -rf \"$RUNNER_TEMP/snap/gitbot/state\"" in run, "镜像拷贝须先清目标"
-    assert "state.json.corrupt-" in run, "corrupt 留证不进快照"
+    script = (root / "scripts" / "snapshot_state.sh").read_text()
+    assert script.index("rm -rf \"$RUNNER_TEMP/snap\"") < script.index("git worktree prune"), "先 rm 再 prune"
+    assert "rm -rf \"$RUNNER_TEMP/snap/gitbot/state\"" in script, "镜像拷贝须先清目标"
+    assert "state.json.corrupt-" in script, "corrupt 留证不进快照"
 
 
 def test_deep_merge_none_inherits_defaults():
@@ -260,7 +262,8 @@ def test_action_installs_codex_before_run():
     assert any("Codex" in n for n in names), "依赖式接入也须安装 Codex"
     assert names.index(next(n for n in names if "Codex" in n)) < names.index(next(n for n in names if "Run pipeline" in n))
     snap = next(s for s in d["runs"]["steps"] if "Snapshot" in s.get("name", ""))
-    run = snap["run"]
+    assert "snapshot_state.sh" in snap["run"]
+    run = (Path(__file__).resolve().parents[1] / "scripts" / "snapshot_state.sh").read_text()
     assert run.index('rm -rf "$RUNNER_TEMP/snap"') < run.index("git worktree prune")
     assert "state.json.corrupt-" in run and 'rm -rf "$RUNNER_TEMP/snap/gitbot/state"' in run
 
@@ -436,3 +439,50 @@ def test_workflow_wakes_only_on_failed_main_ci():
         assert "conclusion == 'failure'" in cond, f"{wf_path} 主干臂缺 conclusion 门槛"
         # check_suite 载荷没有 head_repository 字段，写了就是恒假条件
         assert "check_suite.head_repository" not in cond, wf_path
+
+
+def test_action_pins_python_312():
+    """action.yml 须与 CI 对齐钉死 Python 3.12，不用浮动 3.x。"""
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    action = yaml.safe_load((root / "action.yml").read_text(encoding="utf-8"))
+    setup = next(s for s in action["runs"]["steps"] if "Set up Python" in s.get("name", ""))
+    assert setup["with"]["python-version"] == "3.12"
+
+
+def test_run_command_blocks_whitespace_obfuscated_danger():
+    import time
+
+    from gitbot.orchestrator import agent_loop
+    from gitbot.orchestrator.config import load_settings
+
+    runner = agent_loop.AgentRunner.__new__(agent_loop.AgentRunner)
+    runner.settings = load_settings()
+    runner.started = time.time()
+    runner.max_seconds = 10**9
+    out = runner.run_command("RM   -FR   /")
+    assert "拒绝" in out
+
+
+def test_run_command_clamps_timeout_to_remaining_budget(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from gitbot.orchestrator import agent_loop
+    from gitbot.orchestrator.config import load_settings
+
+    captured = {}
+
+    def fake(cmd, timeout=None, **kw):
+        captured["timeout"] = timeout
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(agent_loop, "_run_guarded", fake)
+    runner = agent_loop.AgentRunner.__new__(agent_loop.AgentRunner)
+    runner.settings = load_settings()
+    runner.settings.raw.setdefault("implementation", {})["turn_timeout"] = 120
+    runner.started = time.time() - 3
+    runner.max_seconds = 5
+    assert "exit=0" in runner.run_command("echo ok")
+    assert 1 <= captured["timeout"] <= 2

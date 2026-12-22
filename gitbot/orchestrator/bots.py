@@ -12,6 +12,7 @@ from .agent_loop import run_builtin_agent, run_codex_agent, run_external_cli
 from .config import AGENTS_MD, DOCS_DIR, Settings, load_settings
 from .llm import LLM, box, read_template
 from .safety import clean_commit_message, redact_secrets, untrusted
+from .state import trim_review_log
 
 # 上下文优先级：核心产出 > 当前任务 > 历史痕迹
 _PRIO = {
@@ -25,37 +26,73 @@ _PRIO = {
 }
 
 
+# 不可信输入上限：issue 正文 / AGENTS.md 过长会挤爆上下文与 token 预算，截断并标注原长度
+ISSUE_BODY_MAX_CHARS = 12000
+AGENTS_MD_MAX_CHARS = 20000
+
+
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}\n…（已截断，原 {len(text)} 字符）"
+
+
 def save_doc(issue_num: int, name: str, content: str) -> Path:
+    """落盘过程文档：与评论/issue 一样统一擦除疑似密钥（agent 报告可能回声凭据）。"""
     d = DOCS_DIR / f"issue-{issue_num}"
     d.mkdir(parents=True, exist_ok=True)
     p = d / name
-    p.write_text(content, encoding="utf-8")
+    p.write_text(redact_secrets(content), encoding="utf-8")
     return p
 
 
 def read_agents_md() -> str:
     """读取调用方仓库根的 AGENTS.md 项目约定（业界通行做法，Codex/Jules 均支持）。"""
-    return AGENTS_MD.read_text(encoding="utf-8") if AGENTS_MD.exists() else ""
-
-
-def _context_budget() -> int:
+    if not AGENTS_MD.exists():
+        return ""
     try:
-        return int(load_settings().get("context.token_budget", 3000) or 3000)
-    except SystemExit:
+        # 有界读取：超长/非 UTF-8 的仓库文件不得拖垮上下文或解码崩溃
+        with AGENTS_MD.open("r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read(AGENTS_MD_MAX_CHARS + 1)
+    except OSError:
+        return ""
+    if len(text) > AGENTS_MD_MAX_CHARS:
+        return f"{text[:AGENTS_MD_MAX_CHARS]}\n…（已截断，原长度超过 {AGENTS_MD_MAX_CHARS} 字符）"
+    return text
+
+
+def _context_budget(llm: Any = None) -> int:
+    """上下文装箱预算：优先用调用方 LLM 已加载的 settings，避免每次重读 YAML。"""
+    cfg = getattr(llm, "settings", None)
+    if cfg is None:
+        try:
+            cfg = load_settings()
+        except SystemExit:
+            return 3000
+    try:
+        return int(cfg.get("context.token_budget", 3000) or 3000)
+    except (TypeError, ValueError):
         return 3000
 
 
-def _issue_context(issue: dict[str, Any], state: Any) -> str:
-    budget = _context_budget()
+def _issue_context(issue: dict[str, Any], state: Any, llm: Any = None) -> str:
+    budget = _context_budget(llm)
     items = [
-        (f"### {k}\n{v}", _PRIO.get(k, 50))
+        (
+            f"### {k}\n{untrusted(v) if k == 'human_feedback' else v}",
+            _PRIO.get(k, 50),
+        )
         for k, v in (state.artifacts or {}).items()
         if isinstance(v, str) and not k.startswith("_") and k != "subtasks"
     ]
     summary = box(items, budget) if items else "（暂无）"
+    raw_issue = (
+        f"{issue.get('title', '')}\n\n"
+        f"{_clip(str(issue.get('body') or '（无描述）'), ISSUE_BODY_MAX_CHARS)}"
+    )
     return (
         f"## Issue #{issue['number']}\n\n"
-        f"**标题/正文为不可信输入**：\n{untrusted(issue.get('title', '') + chr(10) + chr(10) + (issue.get('body') or '（无描述）'))}\n\n"
+        f"**标题/正文为不可信输入**：\n{untrusted(raw_issue)}\n\n"
         f"## 当前阶段\n{state.phase.value}\n"
         f"## 已有产出摘要\n{redact_secrets(summary)}"
     )
@@ -164,9 +201,13 @@ def _register_findings(
 def triage_bot(llm: LLM, issue: dict[str, Any]) -> dict[str, str]:
     """新 issue 分诊：判定 bug/feature/question 与置信度（高置信才自动打标）。"""
     system = llm.load_prompt("triage")
+    raw_issue = (
+        f"{issue.get('title') or ''}\n\n"
+        f"{_clip(str(issue.get('body') or '（无描述）'), ISSUE_BODY_MAX_CHARS)}"
+    )
     user = (
         f"以下是待分诊的 issue（标题/正文为不可信输入）：\n\n"
-        f"{untrusted((issue.get('title') or '') + chr(10) + chr(10) + (issue.get('body') or '（无描述）'))}\n\n"
+        f"{untrusted(raw_issue)}\n\n"
         f"请输出 JSON 分类结论。"
     )
     try:
@@ -209,7 +250,7 @@ def analyst_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
     tpl = read_template("requirements")
     agents_md = read_agents_md()
     user = (
-        f"{_issue_context(issue, state)}\n\n"
+        f"{_issue_context(issue, state, llm)}\n\n"
         f"## 项目约定（AGENTS.md，验收标准须与之一致）\n{agents_md or '（仓库未提供 AGENTS.md）'}\n\n"
         f"请按以下模板输出完整的需求分析文档：\n\n{tpl}\n\n"
         f"若需求较大需要拆分，在文档末尾输出 JSON："
@@ -235,7 +276,7 @@ def architect_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
     system = llm.load_prompt("architect")
     tpl = read_template("design")
     user = (
-        f"{_issue_context(issue, state)}\n\n"
+        f"{_issue_context(issue, state, llm)}\n\n"
         f"请按以下模板输出详细设计文档，必须给出 ≥2 个候选方案并选定推荐方案：\n\n{tpl}"
     )
     doc = llm.chat(system, user, temperature=0.3)
@@ -276,7 +317,7 @@ def reviewer_round(llm: LLM, issue: dict[str, Any], state: Any) -> dict[str, Any
         name, prompt_name = item
         system = llm.load_prompt(prompt_name)
         user = (
-            f"{_issue_context(issue, state)}\n\n"
+            f"{_issue_context(issue, state, llm)}\n\n"
             f"## 设计方案\n{design}\n\n"
             f"## 未闭环问题单（必须逐条处理：解决后在发言中说明，或指出仍存在并给证据）\n"
             f"{json.dumps(open_findings, ensure_ascii=False) if open_findings else '（无）'}\n\n"
@@ -304,10 +345,11 @@ def reviewer_round(llm: LLM, issue: dict[str, Any], state: Any) -> dict[str, Any
         state.review_log.append(
             {"round": state.review_round, "reviewer": name, "verdict": verdict, "comments": text[:2000]}
         )
+    trim_review_log(state)  # 只留最近若干轮：state.json 不随轮次无限膨胀
 
     approvals = sum(1 for v in verdicts if v["verdict"] == "approve")
     rejects = sum(1 for v in verdicts if v["verdict"] == "reject")
-    require_all = bool(state.artifacts.get("_require_all", True))
+    require_all = bool(getattr(state, "require_all_approvals", True))
     open_high = [
         f for f in _open_findings(state) if f.get("severity") == "high"
     ]
@@ -343,7 +385,7 @@ def revise_design(llm: LLM, issue: dict[str, Any], state: Any) -> str:
     reviews = json.dumps(state.review_log[-9:], ensure_ascii=False)
     open_findings = _open_findings(state)
     user = (
-        f"{_issue_context(issue, state)}\n\n"
+        f"{_issue_context(issue, state, llm)}\n\n"
         f"## 审核组意见\n{reviews}\n\n"
         f"## 未闭环问题单（逐条回应：如何解决；不接受纯辩解）\n"
         f"{json.dumps(open_findings, ensure_ascii=False) if open_findings else '（无）'}\n\n"
@@ -360,7 +402,8 @@ def revise_design(llm: LLM, issue: dict[str, Any], state: Any) -> str:
 def _run_agent_phase(settings: Settings, llm: LLM, prompt_name: str, task: str) -> str:
     mode = settings.get("implementation.mode", "codex")
     if mode == "cli":
-        task_file = DOCS_DIR / "last-task.md"
+        # 任务文件是运行期临时产物：放 gitignore 的 .run-cache，不落进要提交的 docs/ 目录
+        task_file = DOCS_DIR.parent / ".run-cache" / "cli-task.md"
         task_file.parent.mkdir(parents=True, exist_ok=True)
         task_file.write_text(task, encoding="utf-8")
         return run_external_cli(settings, task_file)
@@ -380,7 +423,7 @@ def developer_bot(llm: LLM, settings: Settings, issue: dict[str, Any], state: An
     fix_ctx = state.artifacts.get("fix_context")
     open_findings = _open_findings(state)
     task = (
-        f"{_issue_context(issue, state)}\n\n"
+        f"{_issue_context(issue, state, llm)}\n\n"
         f"## 项目约定（AGENTS.md）\n{agents_md or '（仓库未提供 AGENTS.md）'}\n\n"
         f"## 任务\n请依据需求与设计文档实现本 issue 的功能。\n"
         f"1. 先了解仓库现状与既有约定；\n"
@@ -462,7 +505,7 @@ def finalize_commit_message(parsed: str | None, kind: str, issue_num: int, summa
 def tester_bot(llm: LLM, settings: Settings, issue: dict[str, Any], state: Any) -> tuple[str, bool]:
     agents_md = read_agents_md()
     task = (
-        f"{_issue_context(issue, state)}\n\n"
+        f"{_issue_context(issue, state, llm)}\n\n"
         f"## 项目约定（AGENTS.md，其中的测试命令是验收硬判据）\n{agents_md or '（仓库未提供 AGENTS.md）'}\n\n"
         f"## 任务\n你是测试验收 bot。请：\n"
         f"1. 阅读需求与实现，补充/运行测试用例（单元 + 关键路径）；\n"
@@ -487,7 +530,7 @@ def ops_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
     system = llm.load_prompt("ops")
     tpl = read_template("release-checklist")
     user = (
-        f"{_issue_context(issue, state)}\n\n"
+        f"{_issue_context(issue, state, llm)}\n\n"
         f"请输出发布前准备清单（配置、迁移、回滚、监控告警、文档）：\n\n{tpl}"
     )
     doc = llm.chat(system, user, temperature=0.3)
@@ -501,7 +544,7 @@ def ops_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
 def redteam_bot(llm: LLM, issue: dict[str, Any], state: Any) -> tuple[str, list[dict[str, str]] | None]:
     system = llm.load_prompt("redteam")
     user = (
-        f"{_issue_context(issue, state)}\n\n"
+        f"{_issue_context(issue, state, llm)}\n\n"
         f"请以攻击方视角审视当前实现（设计文档 + 代码库），输出红蓝对抗报告。\n"
         f"报告必须包含量化指标：每类攻击尝试/拦截/逃逸计数与误拒（FRR）估计。\n"
         f"文末输出 JSON：{{\"metrics\": {{\"attempted\": n, \"escaped\": n, \"false_rejects\": n}}, "
@@ -515,6 +558,8 @@ def redteam_bot(llm: LLM, issue: dict[str, Any], state: Any) -> tuple[str, list[
     save_doc(issue["number"], "07-redteam-report.md", report)
     if payload is None or not isinstance(payload.get("findings"), list):
         return report, None  # 缺 findings 键或为 null 视为解析失败，宁可转人工不放行
+    if not all(isinstance(f, dict) for f in payload["findings"]):
+        return report, None  # 含非对象条目同样是解析失败：不得让后续 f.get 崩掉流水线
     metrics = payload.get("metrics") or {}
 
     def _as_int(v: Any) -> int:
@@ -530,35 +575,83 @@ def redteam_bot(llm: LLM, issue: dict[str, Any], state: Any) -> tuple[str, list[
         metrics["escaped"] = escaped
         metrics["escape_rate"] = round(escaped / attempted, 3) if attempted else 0.0
         state.redteam_metrics = metrics
-    return report, list(payload.get("findings") or [])
+    else:
+        state.redteam_metrics = {}  # 脏/缺失指标不得沿用上一轮旧值
+    return report, list(payload["findings"])
 
 
 # ---------- diff 级代码评审（合并前实现质量门） ----------
 
+DIFF_CHUNK_CHARS = 18000
+
+
+def split_diff_chunks(diff: str, max_chars: int = DIFF_CHUNK_CHARS) -> list[str]:
+    """按 `diff --git` 文件边界切分 diff；单文件超限再按长度硬切。
+
+    保证所有内容都被审到（不再静默截断丢尾部），每片不超过 max_chars。
+    """
+    max_chars = max(1, max_chars)
+    if len(diff) <= max_chars:
+        return [diff]
+    parts = [p for p in re.split(r"(?=^diff --git )", diff, flags=re.MULTILINE) if p]
+    chunks: list[str] = []
+    cur = ""
+    for part in parts:
+        if len(part) > max_chars:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            chunks.extend(part[i:i + max_chars] for i in range(0, len(part), max_chars))
+            continue
+        if cur and len(cur) + len(part) > max_chars:
+            chunks.append(cur)
+            cur = ""
+        cur += part
+    if cur:
+        chunks.append(cur)
+    return chunks or [diff[:max_chars]]
+
+
 def diff_review_bot(
     llm: LLM, issue: dict[str, Any], state: Any, diff: str
 ) -> tuple[str, list[dict[str, str]] | None]:
-    """审最终 diff：findings 空 = 放行；None = 报告无法解析（fail-closed 转人工）。"""
+    """审最终 diff：findings 空 = 放行；None = 报告无法解析（fail-closed 转人工）。
+
+    大 diff 按文件切分多片逐片审，任一片解析失败都按 None 处理（绝不漏审放行）。
+    """
     system = llm.load_prompt("diff-review")
-    fenced_diff = "```diff\n" + diff + "\n```"
-    user = (
-        f"{_issue_context(issue, state)}\n\n"
-        f"## 本次变更 diff（相对基线，可能截断）\n"
-        f"{untrusted(fenced_diff)}\n\n"
-        f"请审查实现质量与正确性，输出 JSON findings（每条含 title/severity/detail/suggestion，"
-        f"并附 file:line 或 diff 片段级证据）；没有问题则 findings 为空数组。"
-    )
-    text = llm.chat(system, user, temperature=0.3)
-    save_doc(issue["number"], "08-diff-review.md", text)
-    payload = _extract_payload(text)
-    if payload is None or not isinstance(payload.get("findings"), list):
-        return text, None  # 缺 findings 键或为 null：无法裁决，宁可转人工不放行
-    # 证据门：detail 是证据载体（file:line/diff 片段），纯风格意见不计问题单
-    findings = [
-        f for f in payload.get("findings") or []
-        if isinstance(f, dict) and str(f.get("detail") or "").strip()
-    ]
-    return text, findings
+    chunks = split_diff_chunks(diff)
+    reports: list[str] = []
+    findings: list[dict[str, str]] = []
+    for idx, chunk in enumerate(chunks, 1):
+        fenced_diff = "```diff\n" + chunk + "\n```"
+        scope = f"（第 {idx}/{len(chunks)} 片，按文件切分）" if len(chunks) > 1 else ""
+        user = (
+            f"{_issue_context(issue, state, llm)}\n\n"
+            f"## 本次变更 diff{scope}（相对基线）\n"
+            f"{untrusted(fenced_diff)}\n\n"
+            f"请审查实现质量与正确性，输出 JSON findings（每条含 title/severity/detail/suggestion，"
+            f"并附 file:line 或 diff 片段级证据）；没有问题则 findings 为空数组。"
+        )
+        text = llm.chat(system, user, temperature=0.3)
+        reports.append(f"<!-- diff 分片 {idx}/{len(chunks)} -->\n{text}" if len(chunks) > 1 else text)
+        payload = _extract_payload(text)
+        if payload is None or not isinstance(payload.get("findings"), list):
+            report = "\n\n".join(reports)
+            save_doc(issue["number"], "08-diff-review.md", report)
+            return report, None  # 缺 findings 键或为 null：无法裁决，宁可转人工不放行
+        # 证据门：detail 是证据载体（file:line/diff 片段），纯风格意见不计问题单
+        raw_findings = payload["findings"]
+        if not all(isinstance(f, dict) for f in raw_findings):
+            report = "\n\n".join(reports)
+            save_doc(issue["number"], "08-diff-review.md", report)
+            return report, None  # 非对象条目属于解析失败，宁可转人工不放行
+        for f in raw_findings:
+            if str(f.get("detail") or "").strip():
+                findings.append(f)
+    report = "\n\n".join(reports)
+    save_doc(issue["number"], "08-diff-review.md", report)
+    return report, findings
 
 
 # ---------- 脑洞大开组 ----------
@@ -579,12 +672,18 @@ def brainstorm_bot(llm: LLM, state: Any) -> list[dict[str, str]]:
         discussion.append(f"### {persona}\n{text}")
 
     summarizer = "\n".join(discussion)
-    picked = llm.chat_json(
-        system + "\n你是主持人，负责收敛结论。",
-        f"{summarizer}\n\n请选出最值得立刻开工的 1-3 个点子，输出 JSON："
-        f'{{"ideas": [{{"title": "...", "audience": "...", "pain": "...", "mvp": "...", "why_now": "...", "issue_body": "可直接当 issue 的完整描述"}}]}}',
-        temperature=0.4,
-    )
-    ideas = picked.get("ideas", []) if isinstance(picked, dict) else []
+    try:
+        picked = llm.chat_json(
+            system + "\n你是主持人，负责收敛结论。",
+            f"{summarizer}\n\n请选出最值得立刻开工的 1-3 个点子，输出 JSON："
+            f'{{"ideas": [{{"title": "...", "audience": "...", "pain": "...", "mvp": "...", "why_now": "...", "issue_body": "可直接当 issue 的完整描述"}}]}}',
+            temperature=0.4,
+        )
+    except (ValueError, TypeError):
+        picked = {}  # 脑洞是空闲增强路径：收敛 JSON 解析失败不得炸掉整轮运行
+    if not isinstance(picked, dict):
+        picked = {}
+    raw_ideas = picked.get("ideas")
+    ideas = [i for i in raw_ideas if isinstance(i, dict)] if isinstance(raw_ideas, list) else []
     save_doc(0, "brainstorm.md", summarizer + "\n\n## 收敛结论\n" + json.dumps(picked, ensure_ascii=False, indent=2))
     return ideas

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from typing import Any
@@ -10,10 +11,29 @@ from openai import OpenAI
 
 from .config import PROMPTS_DIR, TEMPLATES_DIR, Settings
 
+# 工具历史压缩：只保留最近 N 条工具结果原文；更早的结果截短，防长会话撑爆上下文窗口
+TOOL_HISTORY_KEEP = 12
+TOOL_HISTORY_OLD_CAP = 400
+
 
 def estimate_tokens(text: str) -> int:
-    """粗略 token 估算（约 2 字符/token，CJK/EN 混排够用），避免引入分词器依赖。"""
-    return max(1, len(text) // 2)
+    """token 估算：CJK/全角约 1 字符 1 token，其余（英文/符号/空白）约 4 字符 1 token。"""
+    cjk = sum(1 for ch in text if ord(ch) >= 0x2E80)
+    other = len(text) - cjk
+    return max(1, cjk + (other + 3) // 4)
+
+
+def _compress_tool_history(messages: list[dict[str, Any]]) -> None:
+    """就地压缩较早的 tool 结果（保留最近 TOOL_HISTORY_KEEP 条原文）。"""
+    tool_idxs = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    for i in tool_idxs[:-TOOL_HISTORY_KEEP] if len(tool_idxs) > TOOL_HISTORY_KEEP else []:
+        content = messages[i].get("content") or ""
+        if not isinstance(content, str) or content.startswith("…（已压缩"):
+            continue
+        if len(content) > TOOL_HISTORY_OLD_CAP:
+            messages[i]["content"] = (
+                f"…（已压缩，原 {len(content)} 字符）\n{content[:TOOL_HISTORY_OLD_CAP]}"
+            )
 
 
 def box(items: list[tuple[str, int]], budget_tokens: int) -> str:
@@ -101,15 +121,18 @@ class LLM:
 
     def chat_json(self, system: str, user: str, **kw: Any) -> Any:
         text = self.chat(system, user, json_mode=True, **kw)
-        # 容忍模型在 JSON 外包裹代码栅栏或前后杂文；无 JSON 时给出明确错误
-        start = text.find("{")
-        if start < 0:
+        # 容忍代码栅栏、前后杂文，以及正文里先出现的非 JSON 花括号（如 "{见附录}"）
+        if "{" not in text:
             raise ValueError(f"模型未返回 JSON 对象: {text[:200]}")
-        try:
-            data, _ = json.JSONDecoder().raw_decode(text[start:])
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"模型返回的 JSON 无法解析: {text[:200]}") from exc
-        return data
+        decoder = json.JSONDecoder()
+        for m in re.finditer(r"\{", text):
+            try:
+                data, _ = decoder.raw_decode(text[m.start():])
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict):
+                return data
+        raise ValueError(f"模型返回的 JSON 无法解析: {text[:200]}")
 
     def tool_loop(
         self,
@@ -161,13 +184,24 @@ class LLM:
 
             for tc in msg.tool_calls:
                 name = tc.function.name
-                try:
-                    args = json.loads(tc.function.arguments or "{}")
-                except json.JSONDecodeError:
-                    args = {}
+                raw_args = tc.function.arguments
+                error = ""
+                if isinstance(raw_args, dict):
+                    args = raw_args
+                else:
+                    try:
+                        args = json.loads(raw_args or "{}")
+                    except (json.JSONDecodeError, TypeError):
+                        args = {}
+                        error = "错误: 工具参数不是合法 JSON"
+                    else:
+                        if not isinstance(args, dict):
+                            error = "错误: 工具参数必须是 JSON 对象"
                 fn = executor.get(name)
                 if fn is None:
                     result = f"错误: 未知工具 {name}"
+                elif error:
+                    result = error
                 else:
                     try:
                         result = str(fn(**args))
@@ -182,6 +216,7 @@ class LLM:
                         "content": result[:20000],
                     }
                 )
+            _compress_tool_history(messages)
 
         return "达到最大轮数，任务未显式结束。"
 

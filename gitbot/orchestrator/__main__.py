@@ -21,12 +21,15 @@ def main() -> None:
     machine = Machine(settings, gh, llm)
     explicit_steps = (os.environ.get("GITBOT_STEPS") or "").strip()
     if explicit_steps:
-        steps = int(explicit_steps)  # 手动精确推进：严格按指定步数
+        try:
+            steps = int(explicit_steps)  # 手动精确推进：严格按指定步数
+        except ValueError:
+            raise SystemExit(f"GITBOT_STEPS 必须是整数，收到: {explicit_steps!r}") from None
     else:
-        steps = int(settings.get("workflow.steps_per_run", 1))
+        steps = settings.get_int("workflow.steps_per_run", 1)
         if bool(settings.get("workflow.auto_chain", True)):
             # 链式续跑：一次运行连续推进直到停顿（等人/空转）或达到上限
-            steps = max(steps, int(settings.get("workflow.chain_max_steps", 30) or 30))
+            steps = max(steps, settings.get_int("workflow.chain_max_steps", 30) or 30)
 
     print(f"[gitbot] phase={state.phase.value} issue={state.issue_number} model={settings.model} steps={steps}")
     failed = False
@@ -59,7 +62,8 @@ def main() -> None:
                 break
             except Exception as exc:  # noqa: BLE001 - 状态推送失败重试后上报
                 print(f"[gitbot] state commit 失败（第 {attempt + 1} 次）: {exc}")
-                time.sleep(2 * (attempt + 1))
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
         if not pushed:
             # 状态丢失会导致指令重放/阶段回退，必须显式报错给 Actions
             print("::error::gitbot 状态推送失败（已重试 3 次），consumed/checkpoints/phase 可能回退")

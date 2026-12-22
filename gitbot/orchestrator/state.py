@@ -14,6 +14,15 @@ from .config import STATE_DIR
 STATE_PATH = STATE_DIR / "state.json"
 EVENTS_PATH = STATE_DIR / "events.jsonl"
 
+# review_log 只保留最近若干条（3 位审核人 × 4 轮 = 12 条）：上下文取用只回看最近 3 轮，
+# 更早的发言在 03-review-round-*.md 文档里可查；不截断会让 state.json 随轮次无限膨胀。
+REVIEW_LOG_MAX_ENTRIES = 12
+
+
+def trim_review_log(state: BotState) -> None:
+    if len(state.review_log) > REVIEW_LOG_MAX_ENTRIES:
+        state.review_log = state.review_log[-REVIEW_LOG_MAX_ENTRIES:]
+
 
 class Phase(str, Enum):
     WAITING_ISSUE = "waiting_issue"
@@ -38,6 +47,9 @@ class BotState:
     artifacts: dict[str, Any] = field(default_factory=dict)
     review_round: int = 0
     review_log: list[dict[str, Any]] = field(default_factory=list)
+    # 评审早停/通过规则（显式字段，不再塞进 artifacts 魔法键）
+    stagnant_rounds: int = 0
+    require_all_approvals: bool = True
     # 评审 finding 持久化（跨轮 resolve/reopen，PR-Agent 模式）
     review_findings: list[dict[str, Any]] = field(default_factory=list)
     # 红队量化指标（逃逸率/误拒率）
@@ -46,6 +58,8 @@ class BotState:
     fix_attempts: int = 0
     idle_runs: int = 0
     consumed_comments: list[str] = field(default_factory=list)
+    # 评论增量游标（issue号 → 最后已结算评论的 updated_at）：只拉新评论，省 GitHub API 配额
+    comments_since: dict[str, str] = field(default_factory=dict)
     # 成本三元组（每 issue 重置，预算熔断依据）
     cost_tokens_in: int = 0
     cost_tokens_out: int = 0
@@ -103,10 +117,13 @@ def load_state() -> BotState:
         return BotState()
     try:
         data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-        phase = Phase(data.get("phase", Phase.WAITING_ISSUE.value))
+        if not isinstance(data, dict):
+            raise TypeError(f"state 顶层必须是对象，实际: {type(data).__name__}")
+        phase = Phase(data.get("phase") or Phase.WAITING_ISSUE.value)
         # 语义校验：类型失配（如 artifacts 为数组）同样按损坏处理
         for key, typ in (("artifacts", dict), ("review_log", list), ("review_findings", list),
                          ("redteam_metrics", dict), ("consumed_comments", list),
+                         ("comments_since", dict),
                          ("heal_attempts", dict), ("checkpoints", dict), ("history", list),
                          ("reverted_merges", list), ("stats", dict)):
             val = data.get(key)
@@ -116,24 +133,27 @@ def load_state() -> BotState:
             phase=phase,
             issue_number=(int(data.get("issue_number") or 0) or None),
             issue_title=str(data.get("issue_title", "") or ""),
-            artifacts=data.get("artifacts", {}),
-            review_round=int(data.get("review_round", 0)),
-            review_log=list(data.get("review_log", [])),
-            review_findings=list(data.get("review_findings", [])),
-            redteam_metrics=dict(data.get("redteam_metrics", {})),
+            artifacts=dict(data.get("artifacts") or {}),
+            review_round=int(data.get("review_round") or 0),
+            review_log=[r for r in (data.get("review_log") or []) if isinstance(r, dict)],
+            stagnant_rounds=int(data.get("stagnant_rounds") or 0),
+            require_all_approvals=bool(data.get("require_all_approvals", True)),
+            review_findings=[f for f in (data.get("review_findings") or []) if isinstance(f, dict)],
+            redteam_metrics=dict(data.get("redteam_metrics") or {}),
             implement_progress=str(data.get("implement_progress", "") or ""),
-            fix_attempts=int(data.get("fix_attempts", 0)),
-            idle_runs=int(data.get("idle_runs", 0)),
-            consumed_comments=list(data.get("consumed_comments", [])),
-            cost_tokens_in=int(data.get("cost_tokens_in", 0)),
-            cost_tokens_out=int(data.get("cost_tokens_out", 0)),
-            cost_usd=float(data.get("cost_usd", 0.0)),
-            heal_attempts=dict(data.get("heal_attempts", {})),
-            reverted_merges=list(data.get("reverted_merges", [])),
-            stats=dict(data.get("stats", {})),
+            fix_attempts=int(data.get("fix_attempts") or 0),
+            idle_runs=int(data.get("idle_runs") or 0),
+            consumed_comments=list(data.get("consumed_comments") or []),
+            comments_since=dict(data.get("comments_since") or {}),
+            cost_tokens_in=int(data.get("cost_tokens_in") or 0),
+            cost_tokens_out=int(data.get("cost_tokens_out") or 0),
+            cost_usd=float(data.get("cost_usd") or 0.0),
+            heal_attempts=dict(data.get("heal_attempts") or {}),
+            reverted_merges=list(data.get("reverted_merges") or []),
+            stats=dict(data.get("stats") or {}),
             last_digest_at=str(data.get("last_digest_at", "") or ""),
-            checkpoints=dict(data.get("checkpoints", {})),
-            history=list(data.get("history", [])),
+            checkpoints=dict(data.get("checkpoints") or {}),
+            history=list(data.get("history") or []),
         )
     except (json.JSONDecodeError, OSError, ValueError, TypeError, KeyError):
         # 半截 JSON 或语义损坏（非法 phase/类型错）：移开留证并安全重建，避免死循环
@@ -162,6 +182,8 @@ def reset_for_new_issue(state: BotState, issue_number: int, issue_title: str) ->
     state.artifacts = {}
     state.review_round = 0
     state.review_log = []
+    state.stagnant_rounds = 0
+    state.require_all_approvals = True
     state.review_findings = []
     state.redteam_metrics = {}
     state.implement_progress = ""

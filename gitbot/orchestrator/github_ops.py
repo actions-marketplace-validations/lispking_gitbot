@@ -1,6 +1,7 @@
 """GitHub 操作：issue、评论、标签、分支与 PR。"""
 from __future__ import annotations
 
+import atexit
 import os
 import re
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlparse
 
 import requests
 
@@ -16,11 +18,7 @@ from .safety import ROLE_AUTHORS, clean_commit_message, redact_secrets
 
 API = "https://api.github.com"
 RETRY_STATUS = {429, 500, 502, 503, 504}
-
-# 编排器所有 git 操作禁用 hooks：agent 在工作区植入 .git/hooks 也劫持不到 commit/push。
-# 目录每次现建（0700）：agent 无从预植 hooks 进去
-def _no_hooks_dir() -> str:
-    return tempfile.mkdtemp(prefix="gitbot-nohooks-")
+RETRY_MAX_SLEEP = 30.0  # 尊重 Retry-After 但封顶，避免一次限流把 job 睡穿
 
 
 class GithubAPIError(RuntimeError):
@@ -31,6 +29,19 @@ class GithubAPIError(RuntimeError):
         self.status = status
 
 
+def _as_list(value: Any, endpoint: str) -> list[Any]:
+    """校验响应形状：API 返回意外结构时按 ApiError 降级，而不是属性错误崩溃。"""
+    if not isinstance(value, list):
+        raise GithubAPIError(f"GitHub API {endpoint} 响应不是数组", 200)
+    return value
+
+
+def _as_dict(value: Any, endpoint: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise GithubAPIError(f"GitHub API {endpoint} 响应不是对象", 200)
+    return value
+
+
 class Github:
     def __init__(self) -> None:
         self.token = os.environ.get("GITHUB_TOKEN", "")
@@ -38,23 +49,70 @@ class Github:
         self.branch = os.environ.get("GITBOT_BASE_BRANCH") or "main"  # 空串也回退（cron 下可能为空）
         if not self.token or not self.repo:
             raise SystemExit("缺少 GITHUB_TOKEN 或 GITHUB_REPOSITORY（workflow 会自动注入）")
+        # 连接复用：idle 路径每步十余次 API 调用，复用 TLS 连接省时延
+        self._session = requests.Session()
+        # 禁用 hooks 的空目录：进程内复用（0700 现建），退出时清理
+        self._hooks_dir: str | None = None
 
     # ---------- REST ----------
 
-    def _req(self, method: str, path: str, **kw: Any) -> Any:
+    @staticmethod
+    def _retry_after(resp: requests.Response, attempt: int) -> float | None:
+        """返回本次失败应等待的秒数；None 表示不重试。"""
+        if resp.status_code in RETRY_STATUS:
+            return Github._header_wait(resp, attempt)
+        # GitHub 二级限流：429 之外还会以 403 + retry-after / ratelimit-remaining: 0 出现
+        if resp.status_code == 403 and (
+            "retry-after" in {k.lower() for k in resp.headers}
+            or resp.headers.get("x-ratelimit-remaining") == "0"
+        ):
+            return Github._header_wait(resp, attempt)
+        return None
+
+    @staticmethod
+    def _header_wait(resp: requests.Response, attempt: int) -> float:
+        raw = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
+        if raw:
+            try:
+                return min(max(float(raw), 0.0), RETRY_MAX_SLEEP)
+            except ValueError:
+                pass
+        return float(2 ** attempt)
+
+    def _req(self, method: str, path: str, *, raw: bool = False, **kw: Any) -> Any:
         url = path if path.startswith("http") else f"{API}{path}"
         headers = {
             "Authorization": f"Bearer {self.token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         }
+        if kw.get("headers"):
+            headers.update(kw.pop("headers"))
+        timeout = kw.pop("timeout", 30)
         for attempt in range(3):
-            resp = requests.request(method, url, headers=headers, timeout=30, **kw)
+            try:
+                resp = self._session.request(method, url, headers=headers, timeout=timeout, **kw)
+            except requests.RequestException as exc:
+                if attempt < 2:  # 网络抖动/超时：退避重试
+                    time.sleep(2 ** attempt)
+                    continue
+                raise GithubAPIError(f"GitHub API {method} {path} 网络错误: {exc}", 0) from exc
             if resp.status_code < 400:
-                return resp.json() if resp.content else None
-            if resp.status_code in RETRY_STATUS and attempt < 2:
-                time.sleep(2 ** attempt)
-                continue
+                if raw:
+                    return resp.text
+                if not resp.content:
+                    return None
+                try:
+                    return resp.json()
+                except ValueError as exc:
+                    raise GithubAPIError(
+                        f"GitHub API {method} {path} 返回非法 JSON: {exc}", resp.status_code
+                    ) from exc
+            if attempt < 2:
+                wait = self._retry_after(resp, attempt)
+                if wait is not None:
+                    time.sleep(wait)
+                    continue
             raise GithubAPIError(
                 f"GitHub API {method} {path} -> {resp.status_code}: {resp.text[:500]}",
                 resp.status_code,
@@ -69,8 +127,11 @@ class Github:
         page = 1
         while True:
             params["page"] = page
-            batch = self._req("GET", f"/repos/{self.repo}/issues", params=params) or []
-            issues.extend(i for i in batch if "pull_request" not in i)
+            batch = _as_list(
+                self._req("GET", f"/repos/{self.repo}/issues", params=params) or [],
+                f"/repos/{self.repo}/issues",
+            )
+            issues.extend(i for i in batch if isinstance(i, dict) and "pull_request" not in i)
             if len(batch) < params["per_page"]:
                 return issues
             page += 1
@@ -78,16 +139,23 @@ class Github:
     def get_issue(self, number: int) -> dict[str, Any]:
         return self._req("GET", f"/repos/{self.repo}/issues/{number}")
 
-    def get_comments(self, number: int) -> list[dict[str, Any]]:
+    def get_comments(self, number: int, since: str | None = None) -> list[dict[str, Any]]:
+        """拉取 issue 评论；since（ISO 时间）给定时只拉该时间之后更新过的评论。"""
         comments: list[dict[str, Any]] = []
         page = 1
         while True:
-            batch = self._req(
-                "GET",
+            params: dict[str, Any] = {"per_page": 100, "page": page}
+            if since:
+                params["since"] = since
+            batch = _as_list(
+                self._req(
+                    "GET",
+                    f"/repos/{self.repo}/issues/{number}/comments",
+                    params=params,
+                ) or [],
                 f"/repos/{self.repo}/issues/{number}/comments",
-                params={"per_page": 100, "page": page},
             )
-            comments.extend(batch)
+            comments.extend(c for c in batch if isinstance(c, dict))
             if len(batch) < 100:
                 return comments
             page += 1
@@ -108,9 +176,12 @@ class Github:
 
     def remove_label(self, number: int, label: str) -> None:
         try:
-            self._req("DELETE", f"/repos/{self.repo}/issues/{number}/labels/{label}")
-        except RuntimeError:
-            pass
+            self._req("DELETE", f"/repos/{self.repo}/issues/{number}/labels/{quote(label, safe='')}")
+        except GithubAPIError as exc:
+            if exc.status == 404:
+                return  # 标签本就不在：幂等成功
+            # 其余失败（5xx 重试耗尽/权限）留痕，不静默
+            print(f"[gitbot] remove_label #{number} `{label}` 失败: {exc}")
 
     def close_issue(self, number: int, comment: str | None = None) -> None:
         if comment:
@@ -125,33 +196,29 @@ class Github:
         )
 
     def find_pr(self, head: str, base: str, state: str = "open") -> dict[str, Any] | None:
-        prs = self._req(
-            "GET",
+        prs = _as_list(
+            self._req(
+                "GET",
+                f"/repos/{self.repo}/pulls",
+                params={"state": state, "head": head, "base": base},
+            ) or [],
             f"/repos/{self.repo}/pulls",
-            params={"state": state, "head": head, "base": base},
         )
-        return prs[0] if prs else None
+        return next((p for p in prs if isinstance(p, dict)), None)
 
-    def get_pr_diff(self, number: int, max_chars: int = 20000) -> str:
-        """取 PR 的统一 diff（合并前 diff 级评审用），超长截断。"""
-        resp = requests.get(
-            f"{API}/repos/{self.repo}/pulls/{number}",
-            headers={
-                "Authorization": f"Bearer {self.token}",
-                "Accept": "application/vnd.github.v3.diff",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-            timeout=30,
+    def get_pr_diff(self, number: int) -> str:
+        """取 PR 完整统一 diff（合并前 diff 级评审用）；不在此截断，超长由评审方分片处理。
+
+        走 _req 的重试/退避：瞬时 5xx/429 不再直接把 issue 送人工。
+        """
+        text = self._req(
+            "GET",
+            f"/repos/{self.repo}/pulls/{number}",
+            raw=True,
+            headers={"Accept": "application/vnd.github.v3.diff"},
+            timeout=60,
         )
-        if resp.status_code >= 400:
-            raise GithubAPIError(
-                f"GitHub API GET /pulls/{number}.diff -> {resp.status_code}: {resp.text[:300]}",
-                resp.status_code,
-            )
-        text = resp.text or ""
-        if len(text) > max_chars:
-            text = text[:max_chars] + "\n…（diff 超长已截断）"
-        return text
+        return text or ""
 
     def merge_pr(self, number: int, commit_title: str | None = None) -> bool:
         payload: dict[str, Any] = {"merge_method": "squash"}
@@ -173,14 +240,34 @@ class Github:
         return bool((data or {}).get("merged"))
 
     def list_open_prs(self) -> list[dict[str, Any]]:
-        return self._req("GET", f"/repos/{self.repo}/pulls", params={"state": "open", "per_page": 50})
+        endpoint = f"/repos/{self.repo}/pulls"
+        prs: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            batch = _as_list(
+                self._req(
+                    "GET",
+                    endpoint,
+                    params={"state": "open", "per_page": 100, "page": page},
+                ) or [],
+                endpoint,
+            )
+            prs.extend(pr for pr in batch if isinstance(pr, dict))
+            if len(batch) < 100:
+                return prs
+            page += 1
 
     def list_commits(self, ref: str, limit: int = 8) -> list[dict[str, Any]]:
         """基线分支最近提交（sha + 完整 message），合并后安全网定位肇事提交用。"""
-        data = self._req("GET", f"/repos/{self.repo}/commits", params={"sha": ref, "per_page": limit}) or []
+        endpoint = f"/repos/{self.repo}/commits"
+        data = _as_list(
+            self._req("GET", endpoint, params={"sha": ref, "per_page": limit}) or [],
+            endpoint,
+        )
         return [
             {"sha": c.get("sha", ""), "message": (c.get("commit") or {}).get("message", "")}
             for c in data
+            if isinstance(c, dict)
         ]
 
     def revert_commit(self, sha: str) -> bool:
@@ -201,15 +288,21 @@ class Github:
     def get_ci_failures(self, ref: str) -> list[str]:
         """返回某 commit 上失败的检查名（check-runs + commit status），PR 自愈依据。"""
         failures: list[str] = []
+        checks_url = f"/repos/{self.repo}/commits/{ref}/check-runs"
         page = 1
         while True:
-            runs = self._req(
-                "GET",
-                f"/repos/{self.repo}/commits/{ref}/check-runs",
-                params={"per_page": 100, "page": page},
-            ) or {}
-            batch = runs.get("check_runs", [])
+            runs = _as_dict(
+                self._req(
+                    "GET",
+                    checks_url,
+                    params={"per_page": 100, "page": page},
+                ) or {},
+                checks_url,
+            )
+            batch = _as_list(runs.get("check_runs") or [], checks_url)
             for run in batch:
+                if not isinstance(run, dict):
+                    continue
                 if run.get("status") == "completed" and run.get("conclusion") in {
                     "failure", "timed_out", "cancelled", "action_required",
                 }:
@@ -217,24 +310,31 @@ class Github:
             if len(batch) < 100:
                 break
             page += 1
-        statuses = self._req("GET", f"/repos/{self.repo}/commits/{ref}/status") or {}
-        for s in statuses.get("statuses", []):
-            if s.get("state") in {"failure", "error"}:
+        status_url = f"/repos/{self.repo}/commits/{ref}/status"
+        statuses = _as_dict(self._req("GET", status_url) or {}, status_url)
+        for s in _as_list(statuses.get("statuses") or [], status_url):
+            if isinstance(s, dict) and s.get("state") in {"failure", "error"}:
                 failures.append(s.get("context", "unnamed-status"))
         return failures
 
     def get_ci_state(self, ref: str) -> str:
         """CI 总态：failing（有终态失败）/ pending（有未完成检查）/ passing。"""
         pending = False
+        checks_url = f"/repos/{self.repo}/commits/{ref}/check-runs"
         page = 1
         while True:
-            runs = self._req(
-                "GET",
-                f"/repos/{self.repo}/commits/{ref}/check-runs",
-                params={"per_page": 100, "page": page},
-            ) or {}
-            batch = runs.get("check_runs", [])
+            runs = _as_dict(
+                self._req(
+                    "GET",
+                    checks_url,
+                    params={"per_page": 100, "page": page},
+                ) or {},
+                checks_url,
+            )
+            batch = _as_list(runs.get("check_runs") or [], checks_url)
             for run in batch:
+                if not isinstance(run, dict):
+                    continue
                 if run.get("status") != "completed":
                     pending = True
                 elif run.get("conclusion") in {"failure", "timed_out", "cancelled", "action_required"}:
@@ -242,8 +342,11 @@ class Github:
             if len(batch) < 100:
                 break
             page += 1
-        statuses = self._req("GET", f"/repos/{self.repo}/commits/{ref}/status") or {}
-        for s in statuses.get("statuses", []):
+        status_url = f"/repos/{self.repo}/commits/{ref}/status"
+        statuses = _as_dict(self._req("GET", status_url) or {}, status_url)
+        for s in _as_list(statuses.get("statuses") or [], status_url):
+            if not isinstance(s, dict):
+                continue
             if s.get("state") in {"failure", "error"}:
                 return "failing"
             if s.get("state") == "pending":
@@ -263,29 +366,50 @@ class Github:
 
     # ---------- git ----------
 
+    def _hooks_path(self) -> str:
+        """编排器禁用 hooks 的空目录：进程内复用（0700 现建，agent 无从预植）。
+
+        之前每次 git 调用都 mkdtemp+rmtree，一次阶段同步多出十几个临时目录读写。
+        """
+        if not self._hooks_dir or not os.path.isdir(self._hooks_dir):
+            self._hooks_dir = tempfile.mkdtemp(prefix="gitbot-nohooks-")
+            atexit.register(shutil.rmtree, self._hooks_dir, True)
+        return self._hooks_dir
+
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-        hooks_dir = _no_hooks_dir()  # 每次现建（0700）：agent 无从预植 hooks
-        try:
-            proc = subprocess.run(
-                ["git", "-c", f"core.hooksPath={hooks_dir}", *args],
-                cwd=os.environ.get("GITHUB_WORKSPACE", "."),
-                capture_output=True,
-                text=True, check=False)
-        finally:
-            shutil.rmtree(hooks_dir, ignore_errors=True)  # 用完即清：否则 /tmp 每轮膨胀上百目录
+        # 每次调用都禁用 credential helper 与 fsmonitor：即使 .git/config 被 agent 植入
+        # 外部命令，也不会在 push/commit 时随环境继承到推送凭据
+        proc = subprocess.run(
+            [
+                "git",
+                "-c", f"core.hooksPath={self._hooks_path()}",
+                "-c", "credential.helper=",
+                "-c", "core.fsmonitor=false",
+                *args,
+            ],
+            cwd=os.environ.get("GITHUB_WORKSPACE", "."),
+            capture_output=True,
+            text=True, check=False)
         if check and proc.returncode != 0:
             raise RuntimeError(
                 f"git {args[0]} 失败（exit {proc.returncode}）: {proc.stderr.strip()[-1000:]}"
             )
         return proc
 
+    @staticmethod
+    def _server_host(server: str) -> str:
+        """提取平台 host（去 scheme/path/端口），askpass 只对该 host 吐 token。"""
+        parsed = urlparse(server if "://" in server else f"https://{server}")
+        host = re.sub(r"[^A-Za-z0-9.:\-]", "", parsed.hostname or "")
+        return host or "github.com"
+
     def _fresh_askpass(self) -> None:
         """push 前现做 askpass（0700）：不给 agent 留篡改窗口；脚本只对本平台 host 吐 token。"""
         old = getattr(self, "_askpass_dir", None)
         if old:
             shutil.rmtree(old, ignore_errors=True)  # 上一代即清，防 /tmp 膨胀
-        server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").rstrip("/")
-        host = re.sub(r"[^A-Za-z0-9.:\-]", "", server.split("//", 1)[-1])
+        server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").strip().rstrip("/")
+        host = self._server_host(server)
         askdir = tempfile.mkdtemp(prefix="gitbot-cred-")
         ask = Path(askdir) / "askpass.sh"
         ask.write_text(
@@ -294,8 +418,9 @@ class Github:
             "  *[Uu]sername*) echo \"x-access-token\" ;;\n"
             "  *[Pp]assword*)\n"
             f"    case \"$1\" in\n"
-            f"      *{host}*) echo \"${{GITBOT_GIT_TOKEN}}\" ;;\n"
-            "      *) exit 1 ;;\n"
+            # 必须以 //host/ 或 @host/ 边界出现：避免 github.com.evil.com 之类的子串绕过
+            f"      *//{host}/*|*@{host}/*|*//{host}:*/*|*@{host}:*/*) echo \"${{GITBOT_GIT_TOKEN}}\" ;;\n"
+            "      *) false ;;\n"
             "    esac ;;\n"
             "esac\n",
             encoding="utf-8",
@@ -305,6 +430,47 @@ class Github:
         os.environ["GIT_ASKPASS"] = str(ask)
         os.environ["GIT_TERMINAL_PROMPT"] = "0"
         self._askpass_dir = askdir  # 下次现做时清掉这一代
+        atexit.register(shutil.rmtree, askdir, True)  # 进程退出清最后一代，不在 /tmp 留 askpass
+
+    def _local_config_ok(self, server: str) -> bool:
+        """一条 `git config --list --local` 校验身份/远端/禁改项是否仍符合预期。
+
+        agent 阶段跑完后 .git/config 可能被改；一次列出即可判定是否需要重写，
+        常规路径把 6 次 subprocess 降到 1 次，被改则整体重写（自愈）。
+        """
+        proc = self._git("config", "--list", "--local", check=False)
+        if proc.returncode != 0:
+            return False
+        kv: dict[str, list[str]] = {}
+        for line in proc.stdout.splitlines():
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            kv.setdefault(key.lower(), []).append(val)
+        if kv.get("user.name") != ["gitbot[bot]"] or kv.get("user.email") != ["gitbot@users.noreply.github.com"]:
+            return False
+        if kv.get("remote.origin.url") != [f"{server}/{self.repo}.git"]:
+            return False
+        if "remote.origin.pushurl" in kv:
+            return False
+        if any(k.startswith("url.") and k.endswith(".insteadof") for k in kv):
+            return False
+        if any(k.startswith("credential.") for k in kv):
+            return False
+        if "core.fsmonitor" in kv:
+            return False
+        return not any(k.endswith(".extraheader") for k in kv)
+
+    def _unset_local_regexp(self, pattern: str) -> None:
+        """删掉本地 config 中匹配 pattern 的所有键（兼容没有 --unset-regexp 的新版 git）。"""
+        proc = self._git("config", "--local", "--get-regexp", pattern, check=False)
+        if proc.returncode != 0:
+            return
+        for line in proc.stdout.splitlines():
+            if not line.strip():
+                continue
+            key = line.split(None, 1)[0]
+            self._git("config", "--local", "--unset-all", key, check=False)
 
     def configure_git(self) -> None:
         """配置 git 身份与推送凭据。
@@ -312,16 +478,37 @@ class Github:
         凭据写入工作区外的 askpass 脚本（0700），并移除 checkout 注入的
         auth extraheader——.git/config 里不留 token，执行 agent 的命令读不到。
         """
-        self._git("config", "user.name", "gitbot[bot]")
-        self._git("config", "user.email", "gitbot@users.noreply.github.com")
-        self._git("config", "--unset-all", "http.https://github.com/.extraheader", check=False)
         # 钉死推送目标（config 直写：无 origin 也不崩）；pushurl/insteadOf 是已知绕过面，一并清掉。
         # askpass 的 host 白名单是第二道防线：即使改写成功，token 也不出本平台
-        server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").rstrip("/")
-        self._git("config", "remote.origin.url", f"{server}/{self.repo}.git")
-        self._git("config", "--unset-all", "remote.origin.pushurl", check=False)
-        self._git("config", "--local", "--unset-regexp", r"^url\..*\.insteadof$", check=False)
+        server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").strip().rstrip("/")
+        if not self._local_config_ok(server):
+            self._git("config", "user.name", "gitbot[bot]")
+            self._git("config", "user.email", "gitbot@users.noreply.github.com")
+            self._git("config", "remote.origin.url", f"{server}/{self.repo}.git")
+            self._git("config", "--unset-all", "remote.origin.pushurl", check=False)
+            # 所有会执行外部命令/携带凭据的本地配置项一律清掉（含自定义 GHE host 的 extraheader）
+            self._unset_local_regexp(r"^http\..*\.extraheader$")
+            self._unset_local_regexp(r"^credential\.")
+            self._unset_local_regexp(r"^url\..*\.insteadof$")
+            self._git("config", "--local", "--unset-all", "core.fsmonitor", check=False)
         self._fresh_askpass()
+
+    def _push_pending(self, ref: str) -> bool:
+        """暂存区无新改动时，若本地领先远端（上次 push 失败留下提交）则补推。"""
+        remote_ref = f"origin/{ref}"
+        if self._git("rev-parse", "--verify", remote_ref, check=False).returncode != 0:
+            return False
+        proc = self._git("rev-list", "--count", f"{remote_ref}..HEAD", check=False)
+        if proc.returncode != 0:
+            return False
+        try:
+            ahead = int(proc.stdout.strip() or "0")
+        except ValueError:
+            return False
+        if ahead <= 0:
+            return False
+        self._git("push", "origin", f"HEAD:{ref}")
+        return True
 
     def commit_and_push(
         self,
@@ -336,7 +523,8 @@ class Github:
         伪造署名/虚荣签名由 clean_commit_message 清除。
         """
         self._fresh_askpass()  # push 前现做凭据：不给 agent 留篡改窗口
-        if paths:
+        ref = branch or self.branch
+        if paths is not None:
             base = os.environ.get("GITHUB_WORKSPACE", ".")
             self._git("reset", check=False)  # 清掉 agent 暂存的 WIP，只提交限定路径
             existing = [p for p in paths if os.path.exists(os.path.join(base, p))]
@@ -346,7 +534,7 @@ class Github:
             # :(exclude) 防止依赖式接入时把 .gitbot-deps（action 检出目录）带进提交
             self._git("add", "-A", "--", ".", ":(exclude).gitbot-deps")
         if self._git("diff", "--cached", "--quiet", check=False).returncode == 0:
-            return False
+            return self._push_pending(ref)
         # git-skills 规范：多段 body 走 -F 提交；角色署名经 --author + Bot-Role 落实
         msg = clean_commit_message(message, role=role)
         msg_dir = tempfile.mkdtemp(prefix="gitbot-msg-")
@@ -359,7 +547,6 @@ class Github:
             self._git(*cmd)
         finally:
             shutil.rmtree(msg_dir, ignore_errors=True)  # 用完即清：防 /tmp 膨胀
-        ref = branch or self.branch
         self._git("push", "origin", f"HEAD:{ref}")
         return True
 

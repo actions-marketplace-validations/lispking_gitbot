@@ -71,69 +71,14 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 配置 Python
-        uses: actions/setup-python@v7
+      # Python/Codex 安装、状态机推进、兜底快照全部复用本仓根目录的 composite action（action.yml）：
+      # 单一实现，避免 workflow 与 action 两处漂移
+      - name: 推进 GitBot 流水线
+        uses: ./
         with:
-          python-version: "3.x"
-
-      - name: 安装依赖
-        run: pip install -r gitbot/requirements.txt
-
-      # 开发/测试 bot 默认走 Codex CLI。供应链防护：设置仓库变量 CODEX_VERSION 可钉版本；
-      # 安装失败不影响运行（编排器自动回退内置 agent 循环）
-      - name: 安装 Codex CLI
-        continue-on-error: true
-        env:
-          CODEX_VERSION: ${{ vars.CODEX_VERSION }}
-        run: |
-          if [ -n "$CODEX_VERSION" ]; then
-            npm install -g "@openai/codex@$CODEX_VERSION"
-          else
-            curl -fsSL https://chatgpt.com/codex/install.sh | sh
-          fi
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.codex/bin" >> "$GITHUB_PATH"
-          codex --version || true
-
-      - name: 推进工作流状态机
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITBOT_BASE_URL: ${{ vars.GITBOT_BASE_URL || secrets.GITBOT_BASE_URL }}
-          GITBOT_API_KEY: ${{ secrets.GITBOT_API_KEY }}
-          GITBOT_MODEL: ${{ vars.GITBOT_MODEL || secrets.GITBOT_MODEL }}
-        run: python -m gitbot.orchestrator
-
-      - name: 兜底保存状态与文档
-        if: always()
-        env:
-          GITBOT_GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          NOHOOKS=$(mktemp -d)   # 禁 hooks：agent 植入的 .git/hooks 不得在快照提交/推送时执行
-          git config user.name "gitbot[bot]"
-          git config user.email "gitbot@users.noreply.github.com"
-          printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*) echo "${GITBOT_GIT_TOKEN}" ;;\nesac\n' > "$RUNNER_TEMP/askpass.sh"
-          chmod 700 "$RUNNER_TEMP/askpass.sh"
-          export GIT_ASKPASS="$RUNNER_TEMP/askpass.sh"
-          # 快照抢救：无论 HEAD 在哪、工作区多脏，经 --detach worktree 把 state/docs 落回基线
-          rm -rf "$RUNNER_TEMP/snap"
-          git worktree prune 2>/dev/null || true
-          git fetch origin "$GITBOT_BASE_BRANCH"
-          git worktree add --detach "$RUNNER_TEMP/snap" "origin/$GITBOT_BASE_BRANCH"
-          # 镜像拷贝：先清目标再拷，防止已删除文件（如 corrupt 留证）在快照复活
-          rm -rf "$RUNNER_TEMP/snap/gitbot/state" "$RUNNER_TEMP/snap/gitbot/docs"
-          mkdir -p "$RUNNER_TEMP/snap/gitbot"
-          cp -R gitbot/state "$RUNNER_TEMP/snap/gitbot/" 2>/dev/null || true
-          cp -R gitbot/docs "$RUNNER_TEMP/snap/gitbot/" 2>/dev/null || true
-          rm -f "$RUNNER_TEMP/snap/gitbot/state"/state.json.corrupt-* 2>/dev/null || true
-          cd "$RUNNER_TEMP/snap"
-          git config user.name "gitbot[bot]"
-          git config user.email "gitbot@users.noreply.github.com"
-          git add -A -- . ':!.gitbot-deps' 2>/dev/null || true
-          if ! git diff --cached --quiet; then
-            git -c core.hooksPath="$NOHOOKS" commit -m "chore: gitbot run snapshot [gitbot]"
-            git -c core.hooksPath="$NOHOOKS" push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH" || {
-              git fetch origin "$GITBOT_BASE_BRANCH" && git -c core.hooksPath="$NOHOOKS" rebase "origin/$GITBOT_BASE_BRANCH" &&
-              git -c core.hooksPath="$NOHOOKS" push origin "HEAD:refs/heads/$GITBOT_BASE_BRANCH";
-            }
-          fi
+          base_url: ${{ vars.GITBOT_BASE_URL || secrets.GITBOT_BASE_URL }}
+          api_key: ${{ secrets.GITBOT_API_KEY }}
+          model: ${{ vars.GITBOT_MODEL || secrets.GITBOT_MODEL || 'deepseek-flash' }}
+          steps: ${{ github.event.inputs.steps }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          codex_version: ${{ vars.CODEX_VERSION }}
