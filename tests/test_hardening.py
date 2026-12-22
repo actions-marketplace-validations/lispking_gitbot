@@ -452,3 +452,17 @@ def test_git_timeout_raises_runtime_error(monkeypatch):
         gh._git("status")
     assert captured["stdin"] is gho.subprocess.DEVNULL
     assert captured["timeout"] == 300
+
+
+def test_retry_after_nonfinite_falls_back_to_backoff(monkeypatch):
+    import gitbot.orchestrator.github_ops as gho
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(gho.time, "sleep", lambda s: sleeps.append(s))
+    gh = Github()
+    gh._session = _FakeSession([
+        _resp(429, text="slow down", headers={"Retry-After": "NaN"}),
+        _resp(200, json_data={"ok": True}),
+    ])
+    assert gh._req("GET", "/repos/o/r/issues") == {"ok": True}
+    assert sleeps == [1.0]

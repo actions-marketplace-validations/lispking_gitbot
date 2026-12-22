@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import atexit
+import math
 import os
 import re
 import shutil
@@ -104,8 +105,10 @@ class Github:
         raw = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
         if raw:
             try:
-                return min(max(float(raw), 0.0), RETRY_MAX_SLEEP)
-            except ValueError:
+                wait = float(raw)
+                if math.isfinite(wait):
+                    return min(max(wait, 0.0), RETRY_MAX_SLEEP)
+            except (TypeError, ValueError):
                 pass
         return float(2 ** attempt)
 
@@ -170,7 +173,8 @@ class Github:
             page += 1
 
     def get_issue(self, number: int) -> dict[str, Any]:
-        return self._req("GET", f"/repos/{self.repo}/issues/{number}")
+        endpoint = f"/repos/{self.repo}/issues/{number}"
+        return _as_dict(self._req("GET", endpoint), endpoint)
 
     def get_comments(self, number: int, since: str | None = None) -> list[dict[str, Any]]:
         """拉取 issue 评论；since（ISO 时间）给定时只拉该时间之后更新过的评论。"""
@@ -197,12 +201,25 @@ class Github:
         self._req("POST", f"/repos/{self.repo}/issues/{number}/comments", json={"body": redact_secrets(body)})
 
     def create_issue(self, title: str, body: str, labels: list[str]) -> int:
-        data = self._req(
-            "POST",
-            f"/repos/{self.repo}/issues",
-            json={"title": redact_secrets(title), "body": redact_secrets(body), "labels": labels},
+        endpoint = f"/repos/{self.repo}/issues"
+        data = _as_dict(
+            self._req(
+                "POST",
+                endpoint,
+                json={"title": redact_secrets(title), "body": redact_secrets(body), "labels": labels},
+            ),
+            endpoint,
         )
-        return int(data["number"])
+        number = data.get("number")
+        if isinstance(number, bool):
+            number = None
+        try:
+            num = int(number)
+        except (TypeError, ValueError, OverflowError):
+            num = 0
+        if num <= 0:
+            raise GithubAPIError(f"GitHub API {endpoint} 响应缺少有效 issue 编号", 200)
+        return num
 
     def add_labels(self, number: int, labels: list[str]) -> None:
         self._req("POST", f"/repos/{self.repo}/issues/{number}/labels", json={"labels": labels})
@@ -222,10 +239,14 @@ class Github:
         self._req("PATCH", f"/repos/{self.repo}/issues/{number}", json={"state": "closed"})
 
     def create_pr(self, title: str, body: str, head: str, base: str) -> dict[str, Any]:
-        return self._req(
-            "POST",
-            f"/repos/{self.repo}/pulls",
-            json={"title": redact_secrets(title), "body": redact_secrets(body), "head": head, "base": base},
+        endpoint = f"/repos/{self.repo}/pulls"
+        return _as_dict(
+            self._req(
+                "POST",
+                endpoint,
+                json={"title": redact_secrets(title), "body": redact_secrets(body), "head": head, "base": base},
+            ),
+            endpoint,
         )
 
     def find_pr(self, head: str, base: str, state: str = "open") -> dict[str, Any] | None:
@@ -258,19 +279,16 @@ class Github:
         if commit_title:
             # 显式定死 squash 主题（`PR 标题 (#{pr})`），安全网按倒数第二个 (#N) 归因才可依赖
             payload["commit_title"] = commit_title
+        endpoint = f"/repos/{self.repo}/pulls/{number}/merge"
         try:
-            data = self._req(
-                "PUT",
-                f"/repos/{self.repo}/pulls/{number}/merge",
-                json=payload,
-            )
+            data = self._req("PUT", endpoint, json=payload)
         except GithubAPIError as exc:
             # 真实 GitHub 不可合并（冲突/保护规则/校验失败）返回 405/409/422，
             # 语义是「未合并」供上层转修复循环，而不是让整轮运行崩掉
             if exc.status in {405, 409, 422}:
                 return False
             raise
-        return bool((data or {}).get("merged"))
+        return bool(_as_dict(data, endpoint).get("merged"))
 
     def list_open_prs(self) -> list[dict[str, Any]]:
         endpoint = f"/repos/{self.repo}/pulls"
@@ -297,11 +315,17 @@ class Github:
             self._req("GET", endpoint, params={"sha": ref, "per_page": limit}) or [],
             endpoint,
         )
-        return [
-            {"sha": c.get("sha", ""), "message": (c.get("commit") or {}).get("message", "")}
-            for c in data
-            if isinstance(c, dict)
-        ]
+        commits: list[dict[str, Any]] = []
+        for c in data:
+            if not isinstance(c, dict):
+                continue
+            sha = c.get("sha")
+            if not isinstance(sha, str) or not sha:
+                continue
+            commit = c.get("commit")
+            message = commit.get("message", "") if isinstance(commit, dict) else ""
+            commits.append({"sha": sha, "message": message if isinstance(message, str) else ""})
+        return commits
 
     def revert_commit(self, sha: str) -> bool:
         """在基线分支回滚指定提交并推送；冲突/推送失败都还原现场并返回 False。"""
@@ -339,7 +363,8 @@ class Github:
                 if run.get("status") == "completed" and run.get("conclusion") in {
                     "failure", "timed_out", "cancelled", "action_required",
                 }:
-                    failures.append(run.get("name", "unnamed-check"))
+                    name = run.get("name")
+                    failures.append(str(name) if name else "unnamed-check")
             if len(batch) < 100:
                 break
             page += 1
@@ -347,7 +372,8 @@ class Github:
         statuses = _as_dict(self._req("GET", status_url) or {}, status_url)
         for s in _as_list(statuses.get("statuses") or [], status_url):
             if isinstance(s, dict) and s.get("state") in {"failure", "error"}:
-                failures.append(s.get("context", "unnamed-status"))
+                context = s.get("context")
+                failures.append(str(context) if context else "unnamed-status")
         return failures
 
     def get_ci_state(self, ref: str) -> str:

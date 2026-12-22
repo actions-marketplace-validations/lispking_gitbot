@@ -463,3 +463,41 @@ def test_configure_git_scrubs_executable_local_config(tmp_path, monkeypatch):
     (work / "attr.txt").write_text("x")
     assert gh.commit_and_push("feat: add file\n\nWhy here.\n\nHow here.", branch="main") is True
     assert not marker.exists() and not gpg_marker.exists(), "植入的 filter/gpg 不得执行"
+
+
+def test_github_response_shapes_are_validated(tmp_path, monkeypatch):
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    for fn, args in (
+        (gh.get_issue, (1,)),
+        (gh.create_pr, ("t", "b", "h", "main")),
+        (gh.merge_pr, (1,)),
+    ):
+        gh._req = lambda *a, **k: ["bad"]
+        try:
+            fn(*args)
+        except GithubAPIError as exc:
+            assert "不是对象" in str(exc)
+        else:
+            raise AssertionError("非对象响应须转为 GithubAPIError")
+
+    gh._req = lambda *a, **k: {"missing": "number"}
+    try:
+        gh.create_issue("t", "b", [])
+    except GithubAPIError as exc:
+        assert "issue 编号" in str(exc)
+    else:
+        raise AssertionError("缺少编号须转为 GithubAPIError")
+
+    gh._req = lambda *a, **k: {"number": "12"}
+    assert gh.create_issue("t", "b", []) == 12
+
+    gh._req = lambda *a, **k: [
+        {"sha": "a", "commit": {"message": "m"}},
+        {"sha": "b", "commit": "bad"},
+        {"sha": None},
+        "junk",
+    ]
+    assert gh.list_commits("main") == [{"sha": "a", "message": "m"}, {"sha": "b", "message": ""}]
+
+    gh._req = lambda *a, **k: {"merged": True}
+    assert gh.merge_pr(1) is True
