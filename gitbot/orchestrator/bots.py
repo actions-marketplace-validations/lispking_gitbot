@@ -478,13 +478,18 @@ def parse_commit_message(result: str) -> str | None:
         cand = m.group(1).strip()
         if cand:
             return cand
-    m = re.search(r"(?is)^\s*COMMIT MESSAGE:\s*\n(.+)$", result)
-    return m.group(1).strip() if m else None
+    # 标记可能出现在总结/说明之后，不要求位于整段输出开头；同行或下一行内容皆可
+    m = re.search(r"(?im)^\s*COMMIT MESSAGE:[ \t]*(.*)$", result)
+    if m:
+        cand = m.group(1).strip() or result[m.end():].strip()
+        return cand or None
+    return None
 
 
 def finalize_commit_message(parsed: str | None, kind: str, issue_num: int, summary: str) -> str:
     """按 git-skills 规范定稿：校验 agent 提交信息质量，不合格回退规范模板，终稿强制去签名。"""
-    msg = (parsed or "").strip()
+    # 先清洗再校验：正文若只剩 Co-Authored-By/虚荣署名，清洗后不算有效正文，必须回退模板
+    msg = clean_commit_message((parsed or "").strip())
     first = msg.splitlines()[0] if msg else ""
     paragraphs = [p for p in msg.split("\n\n") if p.strip()] if msg else []
     body_paras = [p for p in paragraphs[1:] if not _COMMIT_FOOTER.match(p.strip())]

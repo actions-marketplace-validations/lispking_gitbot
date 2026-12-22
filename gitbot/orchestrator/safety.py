@@ -51,7 +51,7 @@ def redact_secrets(text: str) -> str:
 _VANITY_SIGNATURE = re.compile(
     r"(?im)^\s*(generated (with|by)|ai-authored|written by (claude|an ai)|created (by|with) (an? )?(ai|claude)|🤖).*$"
 )
-_ATTRIBUTION_LINES = re.compile(r"(?im)^\s*(co-authored-by:|bot-role:).*$")
+_ATTRIBUTION_LINES = re.compile(r"(?im)^\s*(co-authored-by\s*:|bot-role\s*:).*$")
 
 ROLE_AUTHORS = {
     "developer": "GitBot Developer <gitbot+developer@users.noreply.github.com>",

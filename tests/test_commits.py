@@ -142,3 +142,31 @@ def test_trailer_footer_recognized_with_issue_ref():
     out = bots.finalize_commit_message(parsed, "fix", 7, "s")
     assert "Closes #42" in out
     assert out.count("Relates to #7") == 0, "已有规范 footer 不得重复追加"
+
+
+def test_parse_commit_message_marker_after_summary():
+    res = "实现完成，说明如下。\n\nCOMMIT MESSAGE:\nfix: patch parser\n\nWhy.\n\nHow.\n\nRelates to #8"
+    parsed = bots.parse_commit_message(res)
+    assert parsed is not None and parsed.startswith("fix: patch parser")
+
+
+def test_parse_commit_message_marker_inline_content():
+    parsed = bots.parse_commit_message("总结\nCOMMIT MESSAGE: fix: patch parser\n\nWhy.\n\nHow.")
+    assert parsed is not None and parsed.startswith("fix: patch parser")
+
+
+def test_finalize_rejects_message_invalidated_by_cleanup():
+    parsed = (
+        "feat: add feature\n\n"
+        "Co-Authored-By: bot <b@b>\n\n"
+        "Generated with Claude Code\n"
+    )
+    out = bots.finalize_commit_message(parsed, "feat", 7, "summary")
+    assert out.startswith("feat: deliver approved design for issue #7")
+
+
+def test_clean_commit_message_strips_spaced_attribution():
+    msg = "feat: x\n\nA.\n\nB.\n\nCo-Authored-By : Bot <b@b>\nBot-Role : hacker"
+    out = clean_commit_message(msg, role="developer")
+    assert "Co-Authored-By" not in out and "hacker" not in out
+    assert out.endswith("Bot-Role: developer")
