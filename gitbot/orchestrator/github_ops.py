@@ -565,9 +565,9 @@ class Github:
         # askpass 的 host 白名单是第二道防线：即使改写成功，token 也不出本平台
         server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").strip().rstrip("/")
         if not self._local_config_ok(server):
-            self._git("config", "user.name", "gitbot[bot]")
-            self._git("config", "user.email", "gitbot@users.noreply.github.com")
-            self._git("config", "remote.origin.url", f"{server}/{self.repo}.git")
+            self._git("config", "--replace-all", "user.name", "gitbot[bot]")
+            self._git("config", "--replace-all", "user.email", "gitbot@users.noreply.github.com")
+            self._git("config", "--replace-all", "remote.origin.url", f"{server}/{self.repo}.git")
             self._git("config", "--unset-all", "remote.origin.pushurl", check=False)
             # 所有会执行外部命令/携带凭据的本地配置项一律清掉（含自定义 GHE host 的 extraheader）
             self._scrub_local_config()

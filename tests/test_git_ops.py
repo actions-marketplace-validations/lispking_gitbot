@@ -565,3 +565,19 @@ def test_github_request_rejects_absolute_urls(tmp_path, monkeypatch):
         else:
             raise AssertionError(f"站外/相对路径须拒绝: {bad}")
     assert called == [], "非法路径不得发出携带凭据的请求"
+
+
+def test_configure_git_recovers_duplicate_config_keys(tmp_path, monkeypatch):
+    """agent 用 --add 写入重复键时，configure_git 必须整体压回单值而不是报错卡死。"""
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    gh.repo = "o/r"
+    _git(work, "config", "--add", "user.name", "attacker")
+    _git(work, "config", "--add", "remote.origin.url", "https://evil.example.com/x.git")
+
+    gh.configure_git()
+    lines = _git(work, "config", "--local", "--list").stdout.splitlines()
+    assert [x for x in lines if x.startswith("user.name=")] == ["user.name=gitbot[bot]"]
+    assert [x for x in lines if x.startswith("remote.origin.url=")] == [
+        "remote.origin.url=https://github.com/o/r.git"
+    ]

@@ -68,6 +68,7 @@ def test_snapshot_script_hardened():
     assert "SERVER_HOST" in script and "*) false ;;" in script, "askpass 须按平台 host 白名单吐 token"
     assert r'authority=\${rest%%[/?#]*}' in script, "askpass 必须按 URL 边界解析 host，不能做子串匹配"
     assert "SERVER_URL=" in script and "remote.origin.url" in script, "快照推送前须钉死 origin，防 remote 被改指向外域"
+    assert "git config --replace-all remote.origin.url" in script, "重复 remote 配置须被压回单值"
     assert "exit 1" not in script
 
 def test_issue_context_treats_human_feedback_as_untrusted():

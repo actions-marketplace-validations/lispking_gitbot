@@ -27,8 +27,8 @@ export GIT_CONFIG_KEY_2=core.fsmonitor
 export GIT_CONFIG_VALUE_2=false
 export GIT_CONFIG_KEY_3=commit.gpgsign
 export GIT_CONFIG_VALUE_3=false
-git config user.name "gitbot[bot]"
-git config user.email "gitbot@users.noreply.github.com"
+git config --replace-all user.name "gitbot[bot]"
+git config --replace-all user.email "gitbot@users.noreply.github.com"
 
 # 凭据只对本平台 host 吐出（防 agent 改写 remote 指向外域把 token 骗走）
 SERVER_URL="${GITHUB_SERVER_URL:-https://github.com}"
@@ -64,7 +64,7 @@ export GIT_ASKPASS="$ASKPASS"
 
 # 钉死推送远端为当前仓库（与编排器 configure_git 同语义，防 .git/config 被改写）
 if [ -n "${GITHUB_REPOSITORY:-}" ]; then
-  git config remote.origin.url "${SERVER_URL}/${GITHUB_REPOSITORY}.git"
+  git config --replace-all remote.origin.url "${SERVER_URL}/${GITHUB_REPOSITORY}.git"
   git config --unset-all remote.origin.pushurl 2>/dev/null || true
 fi
 git config --unset-all credential.helper 2>/dev/null || true
@@ -107,8 +107,8 @@ else
   fi
 fi
 cd "$RUNNER_TEMP/snap"
-git config user.name "gitbot[bot]"
-git config user.email "gitbot@users.noreply.github.com"
+git config --replace-all user.name "gitbot[bot]"
+git config --replace-all user.email "gitbot@users.noreply.github.com"
 git add -A -- . ':!.gitbot-deps' 2>/dev/null || true
 if ! git diff --cached --quiet; then
   git -c core.hooksPath="$NOHOOKS" commit -m "chore: gitbot run snapshot [gitbot]"
