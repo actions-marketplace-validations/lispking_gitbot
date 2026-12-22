@@ -285,5 +285,9 @@ def _reset_non_dir(path: Path) -> None:
 
 def ensure_workspace() -> None:
     for path in (STATE_DIR, DOCS_DIR):
+        parent = path.parent
+        if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+            _reset_non_dir(parent)
+            parent.mkdir(parents=True, exist_ok=True)
         _reset_non_dir(path)
         path.mkdir(parents=True, exist_ok=True)

@@ -437,3 +437,19 @@ def test_load_settings_reports_non_utf8_config_cleanly(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="读取配置") as exc:
         cfg.load_settings()
     assert "binary.yml" in str(exc.value)
+
+
+def test_ensure_workspace_rejects_symlinked_parent_directory(tmp_path, monkeypatch):
+    from gitbot.orchestrator import config as cfg
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    parent = tmp_path / "gitbot-link"
+    parent.symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(cfg, "STATE_DIR", parent / "state")
+    monkeypatch.setattr(cfg, "DOCS_DIR", parent / "docs")
+
+    cfg.ensure_workspace()
+    assert not parent.is_symlink() and parent.is_dir()
+    assert (parent / "state").is_dir() and (parent / "docs").is_dir()
+    assert list(outside.iterdir()) == [], "不得跟随父目录符号链接在工作区外创建目录"
