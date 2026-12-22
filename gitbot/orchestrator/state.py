@@ -143,8 +143,10 @@ class BotState:
             # errors="replace"：损坏/半截字节不得让每次 note 都抛 UnicodeDecodeError
             lines = EVENTS_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
             total = sum(len(ln.encode("utf-8")) + 1 for ln in lines)
+            # 轮转到 75% 低水位：只裁到刚好贴着上限，会让之后每条 note 都重写整份日志
+            target = max(1, max_bytes * 3 // 4)
             drop = 0
-            while total > max_bytes and len(lines) - drop > keep_min:
+            while total > target and len(lines) - drop > keep_min:
                 total -= len(lines[drop].encode("utf-8")) + 1
                 drop += 1
             tmp = EVENTS_PATH.with_name(EVENTS_PATH.name + ".tmp")

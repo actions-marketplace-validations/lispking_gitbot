@@ -734,7 +734,9 @@ def test_events_log_rotates(monkeypatch, tmp_path):
     st = BotState()
     st.note(Phase.ANALYZE, "轮转测试")
     lines = [ln for ln in events.read_text().splitlines() if ln.strip()]
-    assert events.stat().st_size <= 512 * 1024 + 200, f"轮转后应回到体积上限内，实际 {events.stat().st_size}"
+    assert events.stat().st_size <= 512 * 1024 * 3 // 4 + 200, (
+        f"轮转应留出余量（≤ 75% 上限），避免后续每条 note 重写整份日志，实际 {events.stat().st_size}"
+    )
     assert "轮转测试" in lines[-1]
 
 
