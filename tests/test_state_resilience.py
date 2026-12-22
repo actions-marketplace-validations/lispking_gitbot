@@ -367,3 +367,12 @@ def test_get_bool_parses_strings_and_falls_back_on_invalid(monkeypatch, capsys):
     assert s.get_bool("review.require_all_approvals", True) is False
     assert s.get_bool("missing.flag", False) is False
     assert "必须是布尔值" in capsys.readouterr().err
+
+
+def test_machine_tolerates_malformed_labels_config(machine_factory, settings):
+    settings.raw["labels"] = ["gitbot:target"]
+    assert machine_factory().labels["target"] == "gitbot:target"
+    settings.raw["labels"] = {"target": "  custom  ", "bug": None, "extra": 123}
+    labels = machine_factory().labels
+    assert labels["target"] == "custom" and labels["bug"] == "gitbot:bug"
+    assert "extra" not in labels

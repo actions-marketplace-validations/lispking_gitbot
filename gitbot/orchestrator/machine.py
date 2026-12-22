@@ -80,7 +80,12 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         self.gh = gh
         self.llm = llm
         # 用户只覆盖部分标签键时不会丢默认值（默认值统一来自 config.DEFAULTS）
-        self.labels = {**DEFAULTS["labels"], **(settings.raw.get("labels") or {})}
+        self.labels = dict(DEFAULTS["labels"])
+        raw_labels = settings.raw.get("labels")
+        if isinstance(raw_labels, dict):
+            for key, value in raw_labels.items():
+                if isinstance(key, str) and key.strip() and isinstance(value, str) and value.strip():
+                    self.labels[key.strip()] = value.strip()
 
     # ---------- 入口 ----------
 
