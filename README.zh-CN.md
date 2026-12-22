@@ -428,11 +428,14 @@ gitbot/
     requirements.md  design.md  review-round.md
     test-report.md  release-checklist.md  redteam-report.md
   orchestrator/                # 状态机 + LLM + agent 循环 + GitHub 操作
-    machine.py  state.py  bots.py  llm.py  safety.py
+    machine.py  maintenance.py  gates.py  commands.py     # 状态机 + 维护/门禁/指令 Mixin
+    state.py  bots.py  llm.py  safety.py
     agent_loop.py  github_ops.py  config.py  __main__.py
   docs/issue-<n>/              # 每个 issue 的过程文档（自动生成，入库）
   state/state.json             # 工作流状态（自动生成，入库）
   .run-cache/                  # 运行时缓存（gitignore）
+scripts/snapshot_state.sh      # 兜底快照脚本（action 与 workflow 共用）
+pyproject.toml                 # 项目与 ruff/pytest 配置
 docs/DESIGN.md                 # 架构深度设计
 docs/assets/gitbot-banner.svg  # README 封面横幅
 LICENSE                        # MIT 许可证

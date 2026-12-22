@@ -433,11 +433,14 @@ gitbot/
     requirements.md  design.md  review-round.md
     test-report.md  release-checklist.md  redteam-report.md
   orchestrator/                # State machine + LLM + agents + GitHub ops
-    machine.py  state.py  bots.py  llm.py  safety.py
+    machine.py  maintenance.py  gates.py  commands.py     # 状态机 + 维护/门禁/指令 Mixin
+    state.py  bots.py  llm.py  safety.py
     agent_loop.py  github_ops.py  config.py  __main__.py
   docs/issue-<n>/              # Per-issue process docs (auto-generated, committed)
   state/state.json             # Workflow state (auto-generated, committed)
   .run-cache/                  # Runtime cache (gitignored)
+scripts/snapshot_state.sh      # Snapshot script shared by action & workflow
+pyproject.toml                 # Project, ruff/pytest config
 docs/DESIGN.md                 # Architecture deep-dive
 docs/assets/gitbot-banner.svg  # README cover banner
 LICENSE                        # MIT License
