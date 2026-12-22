@@ -192,6 +192,25 @@ def test_implement_without_changes_routes_to_fix(machine_factory, fake_gh, setti
     assert "未产生" in st.artifacts["fix_context"]
 
 
+def test_implement_without_pr_comments_pushed_branch(
+    machine_factory, fake_gh, settings, stub_agents, make_state
+):
+    """auto_create_pr=false：不建 PR，但仍要在 issue 留言告知已推送的分支（避免全程静默）。"""
+    settings.raw["policy"] = {
+        "autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": False,
+    }
+    fake_gh.issues[57] = {
+        "number": 57, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = make_state(num=57, phase=Phase.IMPLEMENT)
+    m.run(st, steps=1)
+    assert st.phase is Phase.TEST
+    assert not fake_gh.prs
+    assert any("auto_create_pr: false" in c["body"] for c in fake_gh.comments[57])
+
+
 def test_implement_create_pr_failure_parks(machine_factory, fake_gh, settings, stub_agents, make_state):
     """建 PR 返回 422 等确定性错误：挂起交人工，不在事件/定时触发下重复崩溃。"""
     settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}

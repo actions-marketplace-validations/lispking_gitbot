@@ -666,6 +666,12 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                 self.gh.comment(issue["number"], f"🔨 **开发实施完成**，PR: {pr.get('html_url', '')}\n\n🔀 {merge_note}")
             else:
                 self.gh.comment(issue["number"], f"🔨 **开发实施完成**，已推送到 `{branch}`。\n\n🔀 {merge_note}")
+        else:
+            self.gh.comment(
+                issue["number"],
+                f"🔨 **开发实施完成**，已推送到 `{branch}`"
+                "（`policy.auto_create_pr: false`，未创建 PR）。",
+            )
 
         state.note(Phase.IMPLEMENT, "实施完成")
         state.phase = Phase.TEST
