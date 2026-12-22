@@ -161,16 +161,35 @@ GitBot 以**工作流依赖**的方式被消费：你的仓库只保留一个 wo
 
 （仅为步骤片段——含 `permissions`（含 `checks`/`statuses` 只读）与事件过滤的完整 workflow 见 [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml)。）
 
-**B. Reusable workflow** —— 最短；调度逻辑在依赖仓库里维护：
+**B. Reusable workflow** —— 最短；调度逻辑在依赖仓库里维护（`on:` 事件与 `if:` 过滤和方式 A 一致，完整可直接复制的版本见 [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml) 尾部注释）：
 
 ```yaml
+name: gitbot
+on:
+  schedule: [{cron: "7,37 * * * *"}]
+  issues: {types: [opened, labeled, unlabeled, reopened]}
+  issue_comment: {types: [created]}
+  check_suite: {types: [completed]}
+  workflow_run: {workflows: ["ci"], types: [completed]}   # 改成你仓库的 CI 工作流名
+  pull_request: {types: [closed]}
+  workflow_dispatch: {}
+permissions: {contents: write, issues: write, pull-requests: write, checks: read, statuses: read}
 jobs:
   gitbot:
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && (github.event.action == 'opened' || contains(join(github.event.issue.labels.*.name, ','), 'gitbot'))) ||
+      (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'gitbot/')) ||
+      (github.event_name == 'check_suite' && (startsWith(github.event.check_suite.head_branch, 'gitbot/') || (github.event.check_suite.conclusion == 'failure' && github.event.check_suite.head_branch == github.event.repository.default_branch))) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && (startsWith(github.event.workflow_run.head_branch, 'gitbot/') || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_branch == github.event.repository.default_branch)))
     uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
     with:
       gitbot_repo: OWNER/gitbot
       base_url: https://api.deepseek.com
       model: deepseek-flash
+      # codex_version: "0.21.0"   # 可选：钉 Codex CLI 版本
     secrets: inherit   # 需包含 GITBOT_API_KEY
 ```
 

@@ -84,9 +84,8 @@ stateDiagram-v2
     brainstorm --> waiting_issue: 开出 idea issue
     analyze --> design
     design --> review
-    review --> implement: 通过（或 /gitbot approve）
-    review --> design: 打回（≤ max_rounds）
-    review --> review: 等待人工（僵持）
+    review --> implement: 通过 / 僵持放行（或 /gitbot approve）
+    review --> review: 未通过 → 原地修订设计，进入下一轮（≤ max_rounds；僵持时等人工）
     implement --> test
     test --> ops: PASS
     test --> fix: FAIL
@@ -96,7 +95,8 @@ stateDiagram-v2
     fix --> test: 回归
 ```
 
-> 注：`redteam → [*]` 之间还有合并门（diff 级评审 → 等 CI 终态 → 合并 PR）；评审发现问题/CI 红/合并冲突均回 `fix`，CI 未终态则留待下轮或事件重试。
+> 注：`redteam → [*]` 之间还有合并门（diff 级评审 → 等 CI 终态 → 合并 PR）；评审发现问题/CI 红/合并冲突均回 `fix`，CI 未终态则留待下轮或事件重试。`auto_merge: false` 时 PR 留给人工合并，合并后才收尾关闭 issue。  
+> 快速路径：子任务（`gitbot:subtask` 且 `fast_track_subtasks`）从 `implement` 直接开始（跳过需求/设计/评审/发布准备）；bug（`skip_for_bugs`）跳过 `review`。
 
 ### 3.2 状态持久化
 
@@ -151,7 +151,7 @@ stateDiagram-v2
 
 ### 4.3 脑洞组的多人格收敛
 
-四个视角（技术极客 / 产品经理 / 独立开发者 / 行业老兵）顺序发言，后发言者能看到前面讨论，最后由主持人收敛成 1–3 个可开工的点子，直接转成带 `gitbot:idea` + `gitbot:target` 标签的 issue。用户删标签或关 issue 即否决。
+四个视角（技术极客 / 产品经理 / 独立开发者 / 行业老兵）顺序发言，后发言者能看到前面讨论，最后由主持人收敛成 1–3 个可开工的点子，自动落成带 `gitbot:idea` + `gitbot:triaged` 标签的 issue。点子需人工加 `gitbot:target` 才会进入流水线；删标签或关 issue 即否决。
 
 ## 5. 与 GitHub 的协作方式
 

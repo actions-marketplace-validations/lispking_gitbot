@@ -30,6 +30,9 @@ on:
   schedule: [{cron: "7,37 * * * *"}]
   issues: {types: [opened, labeled, unlabeled, reopened]}
   issue_comment: {types: [created]}
+  check_suite: {types: [completed]}
+  workflow_run: {workflows: ["ci"], types: [completed]}   # your repo's CI workflow name
+  pull_request: {types: [closed]}
   workflow_dispatch: {}
 permissions: {contents: write, issues: write, pull-requests: write, checks: read, statuses: read}
 concurrency: {group: gitbot, cancel-in-progress: false}
@@ -38,8 +41,11 @@ jobs:
     if: >-
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'issues' && contains(join(github.event.issue.labels.*.name, ','), 'gitbot')) ||
-      (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot'))
+      (github.event_name == 'issues' && (github.event.action == 'opened' || contains(join(github.event.issue.labels.*.name, ','), 'gitbot'))) ||
+      (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'gitbot/')) ||
+      (github.event_name == 'check_suite' && (startsWith(github.event.check_suite.head_branch, 'gitbot/') || (github.event.check_suite.conclusion == 'failure' && github.event.check_suite.head_branch == github.event.repository.default_branch))) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && (startsWith(github.event.workflow_run.head_branch, 'gitbot/') || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_branch == github.event.repository.default_branch)))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -50,18 +56,23 @@ jobs:
           base_url: https://api.deepseek.com   # plaintext, edit as needed
           api_key: ${{ secrets.GITBOT_API_KEY }}
           model: deepseek-flash                # plaintext, optional
+          # codex_version: "0.21.0"            # optional: pin the Codex CLI version
 ```
 
-**Form B: reusable workflow** (shortest):
+**Form B: reusable workflow** (shortest — keep Form A's `name:` / `on:` / `permissions:` /
+`concurrency:` blocks and its job-level `if:` filter, then replace the job body with):
 
 ```yaml
 jobs:
   gitbot:
+    if: >-   # paste the same event filter as Form A
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
     with:
       gitbot_repo: OWNER/gitbot
       base_url: https://api.deepseek.com
       model: deepseek-flash
+      # codex_version: "0.21.0"   # optional: pin the Codex CLI version
     secrets: inherit   # must include GITBOT_API_KEY
 ```
 

@@ -28,6 +28,11 @@ on:
         type: string
         required: false
         default: "deepseek-flash"
+      codex_version:
+        description: "钉 Codex CLI 版本（可选，透传给 composite action；留空走官方安装脚本）"
+        type: string
+        required: false
+        default: ""
     secrets:
       GITBOT_API_KEY:
         required: true
@@ -68,3 +73,4 @@ jobs:
           api_key: ${{ secrets.GITBOT_API_KEY }}
           model: ${{ inputs.model }}
           steps: ${{ inputs.steps }}
+          codex_version: ${{ inputs.codex_version }}
