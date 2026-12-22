@@ -129,8 +129,11 @@ class Github:
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         }
-        if "headers" in kw:
-            headers.update(kw.pop("headers") or {})
+        extra_headers = kw.pop("headers", None)
+        if extra_headers is not None:
+            if not isinstance(extra_headers, dict):
+                raise GithubAPIError("GitHub API headers 必须是对象", 0)
+            headers.update(extra_headers)
         timeout = kw.pop("timeout", 30)
         # 非幂等请求（开单/评论/建 PR/合并）在 5xx 或断网后服务端可能已处理，
         # 盲目重放会产生重复评论/issue 或把已合并误判为冲突；只对明确的限流响应重试。
