@@ -357,6 +357,39 @@ def test_subtask_fast_track_skips_heavy_stages(machine_factory, fake_gh, setting
     assert any("快速通道" in b for b in bodies)
 
 
+def test_subtask_fast_track_inherits_parent_requirements(machine_factory, fake_gh, settings, stub_agents):
+    """子任务快速通道：读取父任务需求文档摘要注入 artifacts，不再只靠两行子任务正文。"""
+    from gitbot.orchestrator import bots
+
+    d = bots.DOCS_DIR / "issue-90"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "01-requirements.md").write_text("# 需求\n父任务完整需求与验收标准", encoding="utf-8")
+    fake_gh.issues[91] = {
+        "number": 91, "title": "子C", "body": "goal\n\nparent: #90（父任务）", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)
+    assert st.phase is Phase.IMPLEMENT
+    assert st.artifacts.get("parent_issue") == 90
+    assert st.artifacts.get("requirements_path") == "gitbot/docs/issue-90/01-requirements.md"
+    assert "父任务完整需求与验收标准" in st.artifacts.get("requirements_summary", "")
+
+
+def test_subtask_fast_track_without_parent_doc_still_works(machine_factory, fake_gh, settings, stub_agents):
+    fake_gh.issues[92] = {
+        "number": 92, "title": "子D", "body": "goal\n\nparent: #999", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)
+    assert st.phase is Phase.IMPLEMENT
+    assert st.artifacts.get("parent_issue") == 999
+    assert "requirements_summary" not in st.artifacts
+
+
 def test_subtask_fast_track_can_be_disabled(machine_factory, fake_gh, settings, stub_agents):
     settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "fast_track_subtasks": False}
     fake_gh.issues[81] = {

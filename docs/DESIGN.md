@@ -228,7 +228,7 @@ workflow 申明 `contents: write` + `issues: write` + `pull-requests: write`，�
 | PR 阻塞自愈 | GitHub Agent Merge | `machine._pr_self_heal` + `github_ops.get_ci_failures` |
 | 密钥生命周期（工具进程零凭据） | Codex Cloud secret 抹除 + 默认断网 | `agent_loop._scrub_env`、codex `shell_environment_policy`、git askpass |
 | append-only 事件轨迹 | OpenHands 事件流 | `state.note` → `state/events.jsonl` |
-| 任务精细拆分 + 子任务快速通道 | Factory Workstreams、OpenHands TaskTracker；「拆到单会话可落地」保障实施速度 | 分析师按粒度标准拆分（提示词强制；单文件小修可声明不拆）；`fast_track_subtasks` 让子任务跳过需求/设计/评审/发布准备直抵实施 |
+| 任务精细拆分 + 子任务快速通道 | Factory Workstreams、OpenHands TaskTracker；「拆到单会话可落地」保障实施速度 | 分析师按粒度标准拆分（提示词强制；单文件小修可声明不拆）；`fast_track_subtasks` 让子任务继承父任务需求与验收上下文，跳过需求/设计/评审/发布准备直抵实施 |
 | 红队量化（逃逸率/FRR） | CyberSecEval | `bots.redteam_bot` metrics JSON → `state.redteam_metrics` |
 | 项目约定文件 `AGENTS.md` | Codex / Jules 惯例 | 根目录 `AGENTS.md`，分析/开发/测试 bot 共同引用 |
 | 供应链防护（Codex 钉版本） | GPT-Pilot 投毒事件教训 | workflow `vars.CODEX_VERSION` → npm 钉版本 |

@@ -108,7 +108,7 @@ remove `gitbot:needs-human` to resume a parked issue.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `policy.fast_track_subtasks` | `true` | subtasks inherit parent design, skip to implement |
+| `policy.fast_track_subtasks` | `true` | subtasks inherit parent requirements/acceptance context, skip to implement |
 | `policy.autonomy` | `full` | `full` hands-off (default) · `plan-gate` human approves plan · `manual` approve everything |
 | `policy.max_fix_cycles` | `25` | auto-fix attempts before parking |
 | `budget.max_tokens_per_issue` | `2000000` | per-issue circuit breaker (0 = off) |

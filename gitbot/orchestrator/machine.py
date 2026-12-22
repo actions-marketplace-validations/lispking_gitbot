@@ -322,8 +322,9 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                 state.artifacts["is_bug"] = True
             self.gh.add_labels(num, [self.labels["in_progress"]])
             if self.labels["subtask"] in names and self.settings.get_bool("policy.fast_track_subtasks", True):
-                # 子任务快速通道：拆分时已带目标+验收、父任务设计已定，直接落地
+                # 子任务快速通道：拆分时已带目标+验收，继承父任务需求文档上下文后直接落地
                 state.artifacts["is_subtask"] = True
+                self._inherit_parent_context(state, issue)
                 if not self._gate_allows_autobuild(state):
                     state.phase = Phase.REVIEW
                     self._wait_plan_gate(state, "子任务快速通道已就绪")
@@ -332,7 +333,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                 state.phase = Phase.IMPLEMENT
                 self.gh.comment(
                     num,
-                    "🤖 GitBot 已接管本子任务，⚡ **快速通道**：继承父任务设计，直接进入实施"
+                    "🤖 GitBot 已接管本子任务，⚡ **快速通道**：继承父任务需求与验收上下文，直接进入实施"
                     "（跳过需求分析/设计/评审/发布准备，保留测试与红蓝对抗）。",
                 )
                 state.note(Phase.IMPLEMENT, "子任务快速通道：直接实施")
@@ -355,6 +356,21 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             return True
         state.note(Phase.WAITING_ISSUE, f"暂无待处理 issue（第 {state.idle_runs} 次空转）")
         return triaged or safety or digest
+
+    def _inherit_parent_context(self, state: BotState, issue: dict[str, Any]) -> None:
+        """子任务快速通道：读取父任务需求/设计文档摘要注入 artifacts（缺失则静默跳过）。"""
+        body = issue.get("body")
+        m = re.search(r"parent:\s*#(\d+)", body if isinstance(body, str) else "")
+        parent = _issue_number(m.group(1)) if m else None
+        if parent is None:
+            return
+        state.artifacts["parent_issue"] = parent
+        for key, name in (("requirements", "01-requirements.md"), ("design", "02-design.md")):
+            text = bots.read_issue_doc(parent, name)
+            if not text.strip():
+                continue
+            state.artifacts[f"{key}_path"] = f"gitbot/docs/issue-{parent}/{name}"
+            state.artifacts[f"{key}_summary"] = text[:2000]
 
     def _brainstorm(self, state: BotState) -> None:
         ideas = [i for i in bots.brainstorm_bot(self.llm, state) if isinstance(i, dict)]
@@ -444,7 +460,8 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                     body=(
                         f"{s.get('goal', '')}\n\n**验收**: {s.get('acceptance', '')}\n\n"
                         f"**依赖**: {dep_text}　**可并行**: {s.get('parallel', True)}\n\n"
-                        f"parent: #{state.issue_number}（父任务）"
+                        f"parent: #{state.issue_number}（父任务）\n\n"
+                        f"父任务需求文档：`gitbot/docs/issue-{state.issue_number}/01-requirements.md`"
                     ),
                     labels=[self.labels["target"], self.labels["subtask"]],
                 )
@@ -461,7 +478,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             self.gh.comment(
                 issue["number"],
                 f"🧩 **已拆分为 {len(nums)} 个细粒度子任务**：{', '.join(nums)}。{trunc_note}\n\n"
-                f"子任务走快速通道（继承本设计直接实施），逐个自动处理；全部完成后自动关闭本父任务。",
+                f"子任务走快速通道（继承本任务的需求与验收上下文直接实施），逐个自动处理；全部完成后自动关闭本父任务。",
             )
             state.note(Phase.ANALYZE, f"拆分子任务: {', '.join(nums)}")
             state.phase = Phase.DONE

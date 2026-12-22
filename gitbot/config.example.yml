@@ -57,7 +57,7 @@ policy:
   # 低置信只评论请人工打标（triage_batch = 每次运行最多分诊几条）
   auto_triage: true
   triage_batch: 3
-  # 子任务快速通道：gitbot:subtask 继承父任务设计与验收，跳过需求/设计/评审/发布准备，
+  # 子任务快速通道：gitbot:subtask 继承父任务需求与验收文档上下文，跳过需求/设计/评审/发布准备，
   # 直接实施→测试→红蓝（拆分粒度保证单会话可完成，落地更快）
   fast_track_subtasks: true
   # 测试不通过时自动开 bug issue（修复通过后自动关闭）

@@ -74,6 +74,30 @@ def save_doc(issue_num: int, name: str, content: str) -> Path:
     return p
 
 
+def read_issue_doc(issue_num: int, name: str) -> str:
+    """读取过程文档（子任务继承父任务上下文用）；缺失/越界/异常一律返回空串。"""
+    if isinstance(issue_num, bool):
+        return ""
+    try:
+        n = int(issue_num)
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    if n < 0 or not isinstance(name, str) or not name or Path(name).name != name or name in {".", ".."}:
+        return ""
+    if DOCS_DIR.is_symlink() or not DOCS_DIR.is_dir():
+        return ""
+    p = DOCS_DIR / f"issue-{n}" / name
+    if p.is_symlink() or not p.is_file():
+        return ""
+    try:
+        if not p.resolve().is_relative_to(DOCS_DIR.resolve()):
+            return ""
+        with p.open("r", encoding="utf-8", errors="replace") as fh:
+            return fh.read(200_000)
+    except OSError:
+        return ""
+
+
 def read_agents_md() -> str:
     """读取调用方仓库根的 AGENTS.md 项目约定（业界通行做法，Codex/Jules 均支持）。"""
     if AGENTS_MD.is_symlink() or not AGENTS_MD.is_file():

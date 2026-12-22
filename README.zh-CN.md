@@ -198,7 +198,7 @@ jobs:
 ### 4. 启动流水线
 
 - **有明确需求**：新建 issue，贴上标签 `gitbot:target`（bot 也会从描述中识别）。
-- **任务必拆细（提示词强制）**：分析师把需求拆成 `gitbot:subtask` 子任务——粒度到单个 agent 会话可完成（1–3 个文件、可独立验收、标注依赖），**拆得够细落地才快**；单文件小修可声明「不拆」并说明理由。子任务走快速通道，继承父设计直达实施。
+- **任务必拆细（提示词强制）**：分析师把需求拆成 `gitbot:subtask` 子任务——粒度到单个 agent 会话可完成（1–3 个文件、可独立验收、标注依赖），**拆得够细落地才快**；单文件小修可声明「不拆」并说明理由。子任务走快速通道，继承父任务需求与验收上下文直达实施。
 - **没有想法**：什么都不做。空闲若干次运行后，脑洞大开组会自动产出 `gitbot:idea` issue 供你挑选。
 
 流水线是**事件驱动 + 定时兜底**：新建/打标签 `gitbot:target` 或 `gitbot:bug` issue、或评论 `/gitbot …`，秒级触发一次运行；cron（`7,37 * * * *`）负责 CI 自愈与空闲脑洞这类定时推进。  
@@ -259,7 +259,7 @@ policy:
   autonomy: full              # full=全自动（默认）| plan-gate=计划门 | manual=逐个批准
   auto_triage: true           # 新 issue 自动分诊；高置信自动打标接管
   triage_batch: 3             # 每次运行最多分诊几条
-  fast_track_subtasks: true   # 子任务继承父设计，快速通道直达实施
+  fast_track_subtasks: true   # 子任务继承父任务需求与验收上下文，快速通道直达实施
   auto_file_bugs: true        # 测试失败自动开 bug issue（修复后联动关闭）
   redteam_auto_file: true     # 红队发现自动开 bug issue（只开一次）
   auto_create_pr: true
