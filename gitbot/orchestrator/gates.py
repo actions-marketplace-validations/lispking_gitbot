@@ -15,6 +15,16 @@ from .github_ops import GithubAPIError
 from .state import BotState, Phase
 
 
+def _pr_number(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        n = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return n if n > 0 else None
+
+
 class GatesMixin:
     def _gate_allows_autobuild(self, state: BotState) -> bool:
         """计划门（分级自治）：是否允许不经人工批准直接实施。"""
@@ -96,16 +106,24 @@ class GatesMixin:
         if not pr:
             # 区分「已合并/只推分支」与「人工关掉 PR 未合并」：后者不得宣告全流程完成
             closed = self.gh.find_pr(f"{self.gh.repo.split('/')[0]}:{branch}", self.gh.branch, state="all")
-            if closed and closed.get("state") == "closed" and not closed.get("merged_at"):
+            if (
+                isinstance(closed, dict)
+                and closed.get("state") == "closed"
+                and not closed.get("merged_at")
+            ):
                 self._park(state, issue, "PR 被人工关闭且未合并，不能宣告完成")
                 return False
             self.gh.comment(issue["number"], "ℹ️ 未找到可合并的 PR（可能已合并或仅推了分支）。")
             return True
+        pr_num = _pr_number(pr.get("number"))
+        if pr_num is None:
+            self._park(state, issue, "PR 响应缺少有效编号，无法完成合并前检查")
+            return False
         # diff 级代码评审：设计已过不等于实现没走样；有问题/解析失败都不进合并。
         # 无论是否自动合并都要跑——人工合并者同样需要这道「实现不走样」的硬校验
         if bool(self.settings.get("review.diff_review", True)) and not state.artifacts.get("diff_review_passed"):
             try:
-                diff = self.gh.get_pr_diff(int(pr["number"]))
+                diff = self.gh.get_pr_diff(pr_num)
             except GithubAPIError:  # 重试耗尽/权限类 API 错误：diff 拉不到就无从审起：fail-closed 转人工，绝不能当空评审放行
                 self._park(state, issue, "diff 不可读，无法完成合并前代码评审")
                 return False
@@ -130,7 +148,10 @@ class GatesMixin:
             self.gh.comment(issue["number"], "🔎 **diff 级代码评审**通过，无阻塞问题。")
         if not bool(self.settings.get("policy.auto_merge", True)):
             return True  # 未开自动合并：PR 留人工合并，流水线照常收尾（diff 评审仍已把关）
-        sha = (pr.get("head") or {}).get("sha", "")
+        head = pr.get("head")
+        sha = head.get("sha") if isinstance(head, dict) else ""
+        if not isinstance(sha, str):
+            sha = ""
         # 配置解析放 try 外：笔误不得混进「CI 不可读降级放行」语义
         ci_wait = self.settings.get_int("policy.ci_wait_seconds", 600, minimum=0)
         try:
@@ -155,7 +176,7 @@ class GatesMixin:
         if failures or ci_state == "failing":
             names = ", ".join(failures) or "（未知检查）"
             state.artifacts["fix_context"] = (
-                f"PR #{pr.get('number')} CI 失败：{names}\n请修复实现使 CI 通过。"
+                f"PR #{pr_num} CI 失败：{names}\n请修复实现使 CI 通过。"
             )
             self.gh.comment(
                 issue["number"],
@@ -163,14 +184,13 @@ class GatesMixin:
             )
             state.phase = Phase.FIX
             return False
-        merged = self.gh.merge_pr(
-            int(pr["number"]),
-            commit_title=f"{pr.get('title', '').strip() or '[gitbot]'} (#{pr['number']})",
-        )
+        raw_title = pr.get("title")
+        title = raw_title.strip() if isinstance(raw_title, str) else ""
+        merged = self.gh.merge_pr(pr_num, commit_title=f"{title or '[gitbot]'} (#{pr_num})")
         if not merged:
             # 全自动：合并失败（冲突等）不等人，进修复循环解决；分支保护类问题最终由 fix 上限兜底
             state.artifacts["fix_context"] = (
-                f"PR #{pr.get('number')} 自动合并失败（冲突或分支保护）。"
+                f"PR #{pr_num} 自动合并失败（冲突或分支保护）。"
                 f"请把 {self.gh.branch} 合并进功能分支解决冲突，并确保满足合并条件后重新交付。"
             )
             self.gh.comment(
@@ -181,7 +201,7 @@ class GatesMixin:
             state.phase = Phase.FIX
             return False
         state.stats["merged_prs"] = state.stats.get("merged_prs", 0) + 1
-        state.note(Phase.REDTEAM, f"PR #{pr.get('number')} 自动合并")
+        state.note(Phase.REDTEAM, f"PR #{pr_num} 自动合并")
         try:
             self.gh.comment(issue["number"], "🔀 评估全绿（测试 + 红蓝对抗），PR 已自动合并。")
         except GithubAPIError:

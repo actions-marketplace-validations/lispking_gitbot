@@ -1853,3 +1853,37 @@ def test_test_failure_repairs_corrupt_linked_bug_artifact(machine_factory, fake_
     linked = st.artifacts.get("linked_bug_issues")
     assert isinstance(linked, list) and len(linked) == 1
     assert linked[0] in fake_gh.issues
+
+
+def test_merge_gate_parks_on_malformed_pr_number(machine_factory, fake_gh, settings, monkeypatch):
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    settings.raw["policy"] = {"autonomy": "full", "auto_create_pr": True, "auto_merge": True, "max_fix_cycles": 3}
+    fake_gh.issues[85] = {"number": 85, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 85, "x")
+    st.phase = Phase.REDTEAM
+    monkeypatch.setattr(fake_gh, "find_pr", lambda *a, **k: {"number": "bad", "head": {"sha": "s"}})
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(85)) is False
+    assert st.phase is Phase.DONE
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(85, [])
+
+
+def test_merge_gate_handles_null_title_and_head(machine_factory, fake_gh, settings, monkeypatch):
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    settings.raw["policy"] = {"autonomy": "full", "auto_create_pr": True, "auto_merge": True, "max_fix_cycles": 3}
+    settings.raw["review"] = {"diff_review": False}
+    fake_gh.issues[86] = {"number": 86, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 86, "x")
+    st.phase = Phase.REDTEAM
+    monkeypatch.setattr(fake_gh, "find_pr",
+                        lambda *a, **k: {"number": 9, "title": None, "head": "bad", "state": "open"})
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(86)) is True
+    assert fake_gh.merged[-1] == 9
+    assert fake_gh.merge_commit_titles[-1] == "[gitbot] (#9)"
