@@ -501,3 +501,18 @@ def test_run_guarded_tolerates_invalid_utf8_output():
     )
     assert proc.returncode == 0
     assert "ok" in proc.stdout and "\ufffd" in proc.stdout
+
+
+def test_scrub_env_drops_runner_control_files(monkeypatch):
+    """GITHUB_ENV/GITHUB_PATH 等 runner 控制变量名字不含 KEY/TOKEN，也必须擦除。"""
+    names = (
+        "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GITHUB_STATE",
+        "BASH_ENV", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS",
+    )
+    for name in names:
+        monkeypatch.setenv(name, "/tmp/runner-control")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    env = _scrub_env()
+    leaked = [n for n in names if n in env]
+    assert not leaked, f"runner 控制变量泄漏给 agent: {leaked}"
+    assert env.get("PATH") == "/usr/bin", "普通环境变量须保留"

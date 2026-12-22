@@ -55,14 +55,32 @@ BLOCKED_PATTERNS = (
 LIST_SKIP_DIRS = frozenset({"__pycache__", ".git", "node_modules", ".venv", ".gitbot-deps"})
 # 擦除面宁宽勿漏：凭证/口令/授权类环境变量一律不进 agent 进程
 SENSITIVE_ENV = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "ASKPASS", "PASSPHRASE", "NETRC", "AUTH")
+# GitHub Actions runner 控制文件/注入装载变量：名字不含 KEY/TOKEN 等关键词，但泄漏给 agent 后，
+# 子进程可向 GITHUB_ENV/GITHUB_PATH 追加内容污染后续步骤环境，或借 shell/动态库预加载注入
+RUNNER_CONTROL_ENV = frozenset({
+    "GITHUB_ENV",
+    "GITHUB_OUTPUT",
+    "GITHUB_PATH",
+    "GITHUB_STEP_SUMMARY",
+    "GITHUB_STATE",
+    "BASH_ENV",
+    "ENV",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "NODE_OPTIONS",
+    "PYTHONSTARTUP",
+})
 
 
 def _scrub_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """给执行 agent 的命令一个擦除密钥的环境（密钥生命周期：工具进程拿不到凭据）。"""
+    """给执行 agent 的命令一个擦除密钥与 runner 控制变量的环境（工具进程拿不到凭据/注入面）。"""
     env = {
         k: v
         for k, v in os.environ.items()
-        if not any(s in k.upper() for s in SENSITIVE_ENV)
+        if k.upper() not in RUNNER_CONTROL_ENV
+        and not any(s in k.upper() for s in SENSITIVE_ENV)
     }
     if extra:
         env.update(extra)
