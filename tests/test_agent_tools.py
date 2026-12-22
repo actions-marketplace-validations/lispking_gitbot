@@ -129,3 +129,19 @@ def test_run_guarded_timeout_does_not_block_on_escaped_child(monkeypatch):
     assert proc.timeouts == [1, 5], "清理阶段必须使用有界等待，不能在超时后无限阻塞"
     assert proc.killed >= 1
     assert all(s.closed for s in (proc.stdin, proc.stdout, proc.stderr))
+
+
+def test_cli_mode_rejects_symlinked_cache_parent(tmp_path, monkeypatch, settings):
+    import pytest
+
+    from gitbot.orchestrator import bots
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    parent_link = tmp_path / "gitbot_link"
+    parent_link.symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(bots, "DOCS_DIR", parent_link / "docs")
+    settings.raw.setdefault("implementation", {})["mode"] = "cli"
+    with pytest.raises(ValueError, match="符号链接"):
+        bots._run_agent_phase(settings, None, "developer", "task")
+    assert not (outside / ".run-cache").exists()

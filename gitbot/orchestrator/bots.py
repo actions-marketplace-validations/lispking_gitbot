@@ -445,7 +445,10 @@ def _run_agent_phase(settings: Settings, llm: LLM, prompt_name: str, task: str) 
     mode = str(settings.get("implementation.mode", "codex") or "codex").strip().lower()
     if mode == "cli":
         # 任务文件是运行期临时产物：放 gitignore 的 .run-cache，不落进要提交的 docs/ 目录
-        cache_dir = DOCS_DIR.parent / ".run-cache"
+        cache_parent = DOCS_DIR.parent
+        if cache_parent.is_symlink() or (cache_parent.exists() and not cache_parent.is_dir()):
+            raise ValueError(f"拒绝使用符号链接或非目录父路径: {cache_parent}")
+        cache_dir = cache_parent / ".run-cache"
         if cache_dir.is_symlink() or (cache_dir.exists() and not cache_dir.is_dir()):
             raise ValueError(f"拒绝使用符号链接或非目录运行缓存: {cache_dir}")
         cache_dir.mkdir(parents=True, exist_ok=True)
