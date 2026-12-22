@@ -1825,3 +1825,13 @@ def test_brainstorm_tolerates_single_issue_creation_failure(machine_factory, fak
     assert len(fake_gh.created) == 1 and "B" in fake_gh.created[0][1]
     assert st.stats["ideas"] == 1
     assert any("1 条创建失败" in h.get("message", "") for h in st.history)
+
+
+def test_close_linked_bugs_rejects_invalid_numbers(machine_factory, fake_gh):
+    m = machine_factory()
+    st = BotState()
+    st.artifacts["linked_bug_issues"] = [True, "bad", float("inf"), "9" * 5000, 90]
+    fake_gh.issues[90] = {"number": 90, "title": "b", "body": "b", "state": "open", "labels": []}
+    m._close_linked_bugs(st, 1, "完成")
+    assert fake_gh.closed == [90]
+    assert "linked_bug_issues" not in st.artifacts

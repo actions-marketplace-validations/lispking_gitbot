@@ -821,9 +821,8 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             if n not in nums:
                 nums.append(n)
         for n in nums:
-            try:
-                target = int(n)
-            except (TypeError, ValueError):
+            target = _issue_number(n)
+            if target is None:
                 if state is not None:
                     state.note(state.phase, f"关联 issue 编号无效（已跳过）: {n!r}")
                 continue
