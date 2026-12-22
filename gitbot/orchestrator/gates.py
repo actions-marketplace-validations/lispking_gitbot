@@ -87,6 +87,9 @@ class GatesMixin:
             return True
         if self.settings.get_bool("quality.commit_wip_on_failure", True):
             self.gh.commit_and_push(f"wip: quality gate failed for #{issue['number']} [gitbot]", branch, role="developer")
+        else:
+            # 不保存 WIP 时必须清掉脏工作区，否则 checkout 基线会带着改动甚至混进后续提交
+            self.gh.discard_worktree()
         self.gh.checkout_base()
         self.gh.comment(
             issue["number"],

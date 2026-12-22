@@ -94,6 +94,7 @@ class FakeGH:
         self.commit_roles: list = []
         self.comments_since_calls: list[tuple] = []  # (issue号, since) 记录：断言增量拉取
         self.list_calls: list[tuple] = []  # (labels, state) 记录：断言列表请求次数
+        self.discarded = 0  # discard_worktree 调用次数（门禁失败不保存 WIP 时）
         self._cid = 1000
 
     def list_issues(self, labels=None, state="open"):
@@ -187,6 +188,9 @@ class FakeGH:
 
     def ensure_branch(self, name):
         pass
+
+    def discard_worktree(self):
+        self.discarded += 1
 
     def checkout_base(self):
         pass

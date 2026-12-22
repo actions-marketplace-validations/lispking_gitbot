@@ -351,6 +351,30 @@ def test_quality_gate_blocks_impl_and_routes_to_fix(machine_factory, fake_gh, se
     assert any("质量门禁未通过" in b for b in bodies)
 
 
+def test_quality_gate_failure_without_wip_commit_discards_worktree(
+    machine_factory, fake_gh, settings, stub_agents
+):
+    """commit_wip_on_failure=false 时门禁失败须清理脏工作区，不能把 WIP 带进基线/下次提交。"""
+    settings.raw["quality"] = {
+        "test_command": "false", "lint_command": "true", "timeout_seconds": 30,
+        "commit_wip_on_failure": False,
+    }
+    fake_gh.issues[62] = {
+        "number": 62, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    reset_for_new_issue(st, 62, "f")
+    st.phase = Phase.IMPLEMENT
+    m.run(st, steps=1)
+    assert st.phase is Phase.FIX
+    assert fake_gh.discarded == 1
+    assert not any(m.startswith("wip:") for m in fake_gh.commit_messages)
+
+
 def test_quality_gate_pass_flows_to_test(machine_factory, fake_gh, settings, stub_agents):
     settings.raw["quality"] = {"test_command": "true", "lint_command": "true", "timeout_seconds": 30}
     fake_gh.issues[61] = {

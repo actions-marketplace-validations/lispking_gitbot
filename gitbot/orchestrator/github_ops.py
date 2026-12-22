@@ -640,6 +640,15 @@ class Github:
         self._git("push", "origin", f"HEAD:{ref}")
         return True
 
+    def discard_worktree(self) -> None:
+        """丢弃工作区未提交改动与未跟踪文件（保留 .gitbot-deps 依赖目录）。
+
+        质量门禁失败且 commit_wip_on_failure=false 时调用：否则残留的 WIP 会被
+        后续 checkout 带到基线，甚至在下一次 commit_and_push 里混入提交。
+        """
+        self._git("reset", "--hard")
+        self._git("clean", "-fd", "--", ".", ":(exclude).gitbot-deps")
+
     def ensure_branch(self, name: str) -> None:
         """切到功能分支；跨运行以 origin 上的远端分支为准恢复，不从基线重建。"""
         remote = f"origin/{name}"

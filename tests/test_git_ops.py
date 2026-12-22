@@ -265,6 +265,23 @@ def test_wait_for_ci_sleeps_to_deadline_and_returns_pending(tmp_path, monkeypatc
     assert len(calls) == 3
 
 
+def test_discard_worktree_removes_wip_but_keeps_dependency_dir(tmp_path, monkeypatch):
+    """丢弃 WIP 覆盖已跟踪修改与未跟踪文件，但不得删掉 .gitbot-deps 依赖目录。"""
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    (work / "base.txt").write_text("dirty")
+    (work / "wip.py").write_text("wip")
+    (work / ".gitbot-deps").mkdir()
+    (work / ".gitbot-deps" / "action.py").write_text("dep")
+
+    gh.discard_worktree()
+    assert (work / "base.txt").read_text() == "base"
+    assert not (work / "wip.py").exists()
+    assert (work / ".gitbot-deps" / "action.py").read_text() == "dep"
+
+
 def test_revert_commit_rolls_back_and_pushes(tmp_path, monkeypatch):
     """真实 git revert：撤销提交并推送；失败时现场还原。"""
     work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)

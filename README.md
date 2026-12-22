@@ -301,7 +301,7 @@ quality:
   test_command: ""            # hard gate before commit: e.g. "pytest -q" / "npm test"
   lint_command: ""            # hard gate before commit: e.g. "ruff check ." / "npm run lint"
   timeout_seconds: 600        # per gate command
-  commit_wip_on_failure: true # keep WIP on the feature branch (never reaches main)
+  commit_wip_on_failure: true # keep WIP on the feature branch (never reaches main); false discards WIP
 
 implementation:
   mode: codex                 # codex | builtin | cli

@@ -298,7 +298,7 @@ quality:
   test_command: ""            # 提交前硬门禁：如 "pytest -q" / "npm test"
   lint_command: ""            # 提交前硬门禁：如 "ruff check ." / "npm run lint"
   timeout_seconds: 600        # 单条门禁命令超时
-  commit_wip_on_failure: true # 失败时 WIP 只留在功能分支（绝不进主干、不开 PR）
+  commit_wip_on_failure: true # 失败时 WIP 只留在功能分支（绝不进主干、不开 PR）；false 则丢弃 WIP 回基线
 
 implementation:
   mode: codex                 # codex | builtin | cli

@@ -118,7 +118,8 @@ quality:
   lint_command: ""            # 如：ruff check . / npm run lint / make lint
   # 单条门禁命令超时（秒）
   timeout_seconds: 600
-  # 门禁失败时是否仍把 WIP 推到功能分支保存（防止 runner 回收丢代码；不进主干、不开 PR）
+  # 门禁失败时是否仍把 WIP 推到功能分支保存（防止 runner 回收丢代码；不进主干、不开 PR）；
+  # false 则丢弃未提交 WIP（含未跟踪文件，保留 .gitbot-deps）再回到基线
   commit_wip_on_failure: true
 
 labels:
