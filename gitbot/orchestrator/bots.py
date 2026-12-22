@@ -654,6 +654,9 @@ def parse_verdict(text: str) -> bool:
 _COMMIT_SUBJECT = re.compile(
     r"^(feat|fix|docs|style|refactor|test|chore|perf|ci|revert)(\([A-Za-z0-9_\-/]+\))?!?: .{1,50}$"
 )
+_COMMIT_PREFIX = re.compile(
+    r"^((?:feat|fix|docs|style|refactor|test|chore|perf|ci|revert)(?:\([A-Za-z0-9_\-/]+\))?!?: )(.+)$"
+)
 # footer 是行尾 trailer（Relates/Fixes/Closes + issue 引用，或 BREAKING CHANGE:）；
 # 正文段以 "Fixes the leak." 等散文开头不算，避免误判吞掉 issue 引用
 _COMMIT_FOOTER = re.compile(
@@ -678,17 +681,32 @@ def parse_commit_message(result: str) -> str | None:
     return None
 
 
+def _capitalize_subject(msg: str) -> str:
+    """按 git-skills 规范把 subject 首词首字母大写（归一化而非判废整条消息）。"""
+    lines = msg.splitlines()
+    if not lines:
+        return msg
+    m = _COMMIT_PREFIX.match(lines[0])
+    if not m:
+        return msg
+    desc = m.group(2)
+    if not desc or not desc[0].islower():
+        return msg
+    lines[0] = m.group(1) + desc[0].upper() + desc[1:]
+    return "\n".join(lines)
+
+
 def finalize_commit_message(parsed: str | None, kind: str, issue_num: int, summary: str) -> str:
     """按 git-skills 规范定稿：校验 agent 提交信息质量，不合格回退规范模板，终稿强制去签名。"""
     # 先清洗再校验：正文若只剩 Co-Authored-By/虚荣署名，清洗后不算有效正文，必须回退模板
-    msg = clean_commit_message((parsed or "").strip())
+    msg = _capitalize_subject(clean_commit_message((parsed or "").strip()))
     first = msg.splitlines()[0] if msg else ""
     paragraphs = [p for p in msg.split("\n\n") if p.strip()] if msg else []
     body_paras = [p for p in paragraphs[1:] if not _COMMIT_FOOTER.match(p.strip())]
     if not (_COMMIT_SUBJECT.match(first) and len(first) <= 50 and len(body_paras) >= 2):
         brief = re.sub(r"\s+", " ", (summary or ""))[:300]
         msg = (
-            f"{kind}: deliver approved design for issue #{issue_num}\n\n"
+            f"{kind}: Deliver approved design for issue #{issue_num}\n\n"
             f"Implement the requirements of issue #{issue_num} as specified in the approved design, "
             f"keeping lint and tests green before the change can advance.\n\n"
             f"Agent summary: {brief}\n\n"
