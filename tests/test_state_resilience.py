@@ -183,3 +183,24 @@ def test_close_linked_bugs_tolerates_corrupt_entries(machine_factory, fake_gh):
     st2 = BotState()
     st2.artifacts["linked_bug_issues"] = "corrupt"
     m._close_linked_bugs(st2, 8, "完成")  # 不得抛 TypeError
+
+
+def test_get_int_handles_infinite_float(tmp_path, monkeypatch, capsys):
+    num = tmp_path / "inf.yml"
+    num.write_text("workflow:\n  steps_per_run: .inf\n", encoding="utf-8")
+    monkeypatch.setattr(cfg, "CONFIG_PATH", num)
+    s = cfg.load_settings()
+    assert s.get_int("workflow.steps_per_run", 2) == 2
+    assert "workflow.steps_per_run" in capsys.readouterr().err
+
+
+def test_context_budget_tolerates_nonfinite_and_nonpositive():
+    from types import SimpleNamespace
+
+    from gitbot.orchestrator import bots
+
+    for raw, expected in ((float("inf"), 3000), (-50, 3000), (True, 3000), (64, 64)):
+        cfg_obj = cfg.Settings(
+            base_url="u", api_key="k", model="m", raw={"context": {"token_budget": raw}}
+        )
+        assert bots._context_budget(SimpleNamespace(settings=cfg_obj)) == expected

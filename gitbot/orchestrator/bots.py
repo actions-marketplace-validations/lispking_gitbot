@@ -70,9 +70,15 @@ def _context_budget(llm: Any = None) -> int:
         except SystemExit:
             return 3000
     try:
-        return int(cfg.get("context.token_budget", 3000) or 3000)
-    except (TypeError, ValueError):
+        getter = getattr(cfg, "get_int", None)
+        value = int(
+            getter("context.token_budget", 3000)
+            if callable(getter)
+            else (cfg.get("context.token_budget", 3000) or 3000)
+        )
+    except (TypeError, ValueError, OverflowError):
         return 3000
+    return value if value > 0 else 3000
 
 
 def _issue_context(issue: dict[str, Any], state: Any, llm: Any = None) -> str:
@@ -405,7 +411,7 @@ def revise_design(llm: LLM, issue: dict[str, Any], state: Any) -> str:
 # ---------- 开发 / 测试（Codex CLI 默认，内置 agent 循环兜底） ----------
 
 def _run_agent_phase(settings: Settings, llm: LLM, prompt_name: str, task: str) -> str:
-    mode = settings.get("implementation.mode", "codex")
+    mode = str(settings.get("implementation.mode", "codex") or "codex").strip().lower()
     if mode == "cli":
         # 任务文件是运行期临时产物：放 gitignore 的 .run-cache，不落进要提交的 docs/ 目录
         task_file = DOCS_DIR.parent / ".run-cache" / "cli-task.md"

@@ -45,7 +45,7 @@ class GatesMixin:
         gates = [(n, c) for n, c in gates if c]
         if not gates:
             return True, "（未配置 quality.lint_command / quality.test_command，跳过硬门禁）"
-        timeout = self.settings.get_int("quality.timeout_seconds", 600) or 600
+        timeout = self.settings.get_int("quality.timeout_seconds", 600, minimum=0) or 600
         report: list[str] = []
         passed = True
         for name, cmd in gates:

@@ -133,7 +133,7 @@ class Settings:
             if isinstance(raw, bool):
                 raise TypeError("bool 不是数值")
             value = int(raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             print(
                 f"[gitbot] 配置项 {dotted} 必须是整数，收到 {raw!r}，回退默认值 {default}",
                 file=sys.stderr,

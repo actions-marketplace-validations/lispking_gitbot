@@ -182,7 +182,7 @@ def _int_setting(settings: Settings, key: str, default: int) -> int:
         return getter(key, default)
     try:
         return int(settings.get(key, default))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 

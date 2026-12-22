@@ -309,7 +309,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             return True
 
         state.idle_runs += 1
-        every = self.settings.get_int("workflow.brainstorm_every_n_runs", 4)
+        every = self.settings.get_int("workflow.brainstorm_every_n_runs", 4, minimum=1)
         if state.idle_runs >= every:
             state.phase = Phase.BRAINSTORM
             state.note(Phase.BRAINSTORM, "空闲触发脑洞讨论")
@@ -437,7 +437,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
 
     def _review(self, state: BotState) -> bool:
         issue = self.gh.get_issue(state.issue_number)
-        max_rounds = self.settings.get_int("review.max_rounds", 20)
+        max_rounds = self.settings.get_int("review.max_rounds", 20, minimum=1)
 
         # 已通过（计划门/人工模式等 /gitbot approve）或已僵持（auto_resolve 关闭时）：不再消耗 LLM
         if state.artifacts.get("review_status") in ("approved", "stuck"):
@@ -482,7 +482,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         if not outcome["new_findings"] and not outcome["rejects"] and not outcome["open_high"]:
             stagnant = state.stagnant_rounds + 1
         state.stagnant_rounds = stagnant
-        threshold = self.settings.get_int("review.stagnant_rounds", 2) or 2
+        threshold = self.settings.get_int("review.stagnant_rounds", 2, minimum=1)
         if stagnant >= threshold:
             self._resolve_stalemate(state, issue, max_rounds, reason=f"连续 {stagnant} 轮无新发现")
             return True
@@ -648,7 +648,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                 # 先认领批次再逐单开：循环中途崩溃/重放不得整批重复开单
                 state.artifacts["redteam_filed"] = True
                 save_state(state)
-                cap = self.settings.get_int("policy.redteam_file_cap", 10) or 10
+                cap = self.settings.get_int("policy.redteam_file_cap", 10, minimum=1)
                 for f in findings[:cap]:
                     try:
                         num = self.gh.create_issue(
@@ -694,7 +694,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         state.artifacts.pop("redteam_passed", None)
         state.artifacts.pop("diff_review_passed", None)
         state.fix_attempts += 1
-        max_cycles = self.settings.get_int("policy.max_fix_cycles", 25)
+        max_cycles = self.settings.get_int("policy.max_fix_cycles", 25, minimum=1)
         if state.fix_attempts > max_cycles:
             self._park(state, issue, f"连续自动修复 {max_cycles} 轮仍未收敛")
             return  # 没真正开跑的轮次不计报表

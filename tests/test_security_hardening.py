@@ -110,3 +110,11 @@ def test_snapshot_script_scrubs_executable_git_config():
     script = (root / "scripts" / "snapshot_state.sh").read_text(encoding="utf-8")
     assert "export GIT_CONFIG_KEY_3=commit.gpgsign" in script
     assert "filter.*" in script and "pushinsteadof" in script and "core.sshcommand" in script
+
+
+def test_cli_mode_is_normalized(monkeypatch, settings, fake_llm):
+    calls = []
+    monkeypatch.setattr(bots, "run_external_cli", lambda _s, _f: calls.append(1) or "ok")
+    settings.raw["implementation"] = {"mode": "  CLI "}
+    assert bots._run_agent_phase(settings, fake_llm, "developer", "任务") == "ok"
+    assert calls == [1]
