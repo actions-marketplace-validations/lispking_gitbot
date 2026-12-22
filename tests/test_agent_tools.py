@@ -85,3 +85,47 @@ def test_cli_mode_replaces_symlinked_task_file(monkeypatch, settings):
     assert bots._run_agent_phase(settings, None, "developer", "task body") == "task body"
     assert target.read_text(encoding="utf-8") == "keep"
     assert not task_file.is_symlink()
+
+
+def test_run_guarded_timeout_does_not_block_on_escaped_child(monkeypatch):
+    import subprocess
+
+    import pytest
+
+    class _Stream:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    class _HungProc:
+        pid = 43210
+
+        def __init__(self):
+            self.timeouts = []
+            self.killed = 0
+            self.stdin, self.stdout, self.stderr = _Stream(), _Stream(), _Stream()
+
+        def communicate(self, timeout=None, input=None):
+            self.timeouts.append(timeout)
+            raise subprocess.TimeoutExpired("cmd", timeout or 0)
+
+        def kill(self):
+            self.killed += 1
+
+    proc = _HungProc()
+    kills = []
+
+    def fake_killpg(pid, sig):
+        kills.append((pid, sig))
+        raise ProcessLookupError
+
+    monkeypatch.setattr(agent_loop.subprocess, "Popen", lambda *a, **k: proc)
+    monkeypatch.setattr(agent_loop.os, "killpg", fake_killpg)
+    with pytest.raises(subprocess.TimeoutExpired):
+        agent_loop._run_guarded("cmd", timeout=1)
+    assert kills and kills[0][0] == proc.pid
+    assert proc.timeouts == [1, 5], "清理阶段必须使用有界等待，不能在超时后无限阻塞"
+    assert proc.killed >= 1
+    assert all(s.closed for s in (proc.stdin, proc.stdout, proc.stderr))

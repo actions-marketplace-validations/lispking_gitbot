@@ -168,7 +168,20 @@ def _run_guarded(cmd: Any, *, timeout: int, input_text: str | None = None, **pop
             except (ProcessLookupError, OSError):
                 pass
         try:
-            proc.communicate()  # 排空并关闭管道：否则 stdout/stderr fd 泄漏到 GC
+            proc.communicate(timeout=5)  # 排空并关闭管道：否则 stdout/stderr fd 泄漏到 GC
+        except subprocess.TimeoutExpired:
+            # 逃逸进程组仍持有管道：再杀并关闭句柄，超时必须能返回而不是无限阻塞
+            try:
+                proc.kill()
+            except (ProcessLookupError, OSError):
+                pass
+            for stream_name in ("stdin", "stdout", "stderr"):
+                stream = getattr(proc, stream_name, None)
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
         except Exception:  # noqa: BLE001, S110
             pass
         raise
