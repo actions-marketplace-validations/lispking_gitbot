@@ -217,6 +217,54 @@ def test_get_ci_state_and_wait_for_ci(tmp_path, monkeypatch):
     assert gh.wait_for_ci("s", timeout_seconds=0) == "passing"
 
 
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def test_wait_for_ci_backs_off_to_cut_api_polls(tmp_path, monkeypatch):
+    """轮询间隔逐步退避：600s 窗口不再每 25s 打一轮同样的请求。"""
+    from gitbot.orchestrator import github_ops
+
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    clock = _FakeClock()
+    monkeypatch.setattr(github_ops, "time", clock)
+    calls: list[str] = []
+
+    def fake_state(ref: str) -> str:
+        calls.append(ref)
+        return "passing" if len(calls) == 4 else "pending"
+
+    monkeypatch.setattr(gh, "get_ci_state", fake_state)
+    assert gh.wait_for_ci("sha", timeout_seconds=600) == "passing"
+    assert len(calls) == 4
+    assert clock.sleeps == [25.0, 37.5, 56.25], "间隔应递增退避"
+    assert sum(clock.sleeps) < 600
+
+
+def test_wait_for_ci_sleeps_to_deadline_and_returns_pending(tmp_path, monkeypatch):
+    """剩余时间不足一个间隔时睡到 deadline 再判定，不提前放弃等待。"""
+    from gitbot.orchestrator import github_ops
+
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    clock = _FakeClock()
+    monkeypatch.setattr(github_ops, "time", clock)
+    calls: list[str] = []
+    monkeypatch.setattr(gh, "get_ci_state", lambda ref: calls.append(ref) or "pending")
+    assert gh.wait_for_ci("sha", timeout_seconds=50) == "pending"
+    assert clock.now == 1050.0, "必须等满超时窗口，不得提前返回"
+    assert clock.sleeps == [25.0, 25.0]
+    assert len(calls) == 3
+
+
 def test_revert_commit_rolls_back_and_pushes(tmp_path, monkeypatch):
     """真实 git revert：撤销提交并推送；失败时现场还原。"""
     work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)

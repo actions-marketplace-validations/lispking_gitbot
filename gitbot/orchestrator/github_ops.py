@@ -427,16 +427,23 @@ class Github:
                 pending = True
         return "pending" if pending else "passing"
 
-    def wait_for_ci(self, ref: str, timeout_seconds: int, interval: int = 25) -> str:
-        """轮询 CI 直到终态或超时。返回 failing / passing / pending（超时未终态）。"""
+    def wait_for_ci(self, ref: str, timeout_seconds: int, interval: float = 25) -> str:
+        """轮询 CI 直到终态或超时。返回 failing / passing / pending（超时未终态）。
+
+        轮询间隔从 interval 秒起按 1.5 倍退避、上限 60 秒，600s 窗口的 API 调用减半；
+        剩余时间不足一个间隔时睡到 deadline 再最终判定，不提前放弃等待。
+        """
         deadline = time.time() + max(0, timeout_seconds)
+        delay = max(1.0, float(interval))
         while True:
             state = self.get_ci_state(ref)
             if state != "pending":
                 return state
-            if time.time() + interval > deadline:
+            remaining = deadline - time.time()
+            if remaining <= 0:
                 return "pending"
-            time.sleep(interval)
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 1.5, 60.0)
 
     # ---------- git ----------
 
