@@ -87,3 +87,19 @@ def test_read_agents_md_bounds_and_tolerates_bad_utf8(monkeypatch, tmp_path):
     text = bots.read_agents_md()
     assert "\ufffd" in text and "已截断" in text
     assert len(text) < bots.AGENTS_MD_MAX_CHARS + 100
+
+
+def test_save_state_and_events_redact_secrets():
+    from gitbot.orchestrator import state as sm
+
+    st = BotState(issue_number=1)
+    st.issue_title = "leak sk-abcdefghijklmnop"
+    st.artifacts["nested"] = {"feedback": ["token ghp_abcdefghijklmnopqrstuvwxyz"]}
+    st.note(Phase.ANALYZE, "api_key = supersecretvalue")
+    sm.save_state(st)
+    saved = sm.STATE_PATH.read_text(encoding="utf-8")
+    events = sm.EVENTS_PATH.read_text(encoding="utf-8")
+    for secret in ("sk-abcdefghijklmnop", "ghp_abcdefghijklmnopqrstuvwxyz", "supersecretvalue"):
+        assert secret not in saved
+        assert secret not in events
+    assert "[REDACTED]" in saved and "[REDACTED]" in events

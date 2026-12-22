@@ -11,6 +11,7 @@ from enum import Enum
 from typing import Any
 
 from .config import STATE_DIR
+from .safety import redact_secrets
 
 STATE_PATH = STATE_DIR / "state.json"
 EVENTS_PATH = STATE_DIR / "events.jsonl"
@@ -78,7 +79,11 @@ class BotState:
     history: list[dict[str, Any]] = field(default_factory=list)
 
     def note(self, phase: Phase | str, message: str) -> None:
-        event = {"at": _now(), "phase": getattr(phase, "value", phase), "message": message}
+        event = {
+            "at": _now(),
+            "phase": getattr(phase, "value", phase),
+            "message": redact_secrets(str(message)),
+        }
         self.history.append(event)
         if len(self.history) > 200:
             self.history = self.history[-200:]
@@ -202,11 +207,23 @@ def load_state() -> BotState:
         return BotState()
 
 
+def _redact_value(value: Any) -> Any:
+    """递归擦除落盘状态中的疑似密钥（agent 摘要/门禁输出会进入 artifacts）。"""
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        return {k: _redact_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_value(v) for v in value]
+    return value
+
+
 def save_state(state: BotState) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     data = asdict(state)
     data["phase"] = state.phase.value
     data["saved_at"] = _now()
+    data = _redact_value(data)
     tmp = STATE_PATH.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, STATE_PATH)  # 原子替换，硬杀不留半截 JSON

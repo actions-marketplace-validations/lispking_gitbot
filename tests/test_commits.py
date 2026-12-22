@@ -170,3 +170,9 @@ def test_clean_commit_message_strips_spaced_attribution():
     out = clean_commit_message(msg, role="developer")
     assert "Co-Authored-By" not in out and "hacker" not in out
     assert out.endswith("Bot-Role: developer")
+
+
+def test_clean_commit_message_redacts_secrets():
+    msg = "feat: rotate key\n\nReplace sk-abcdefghijklmnop in config.\n\nKeep tests green."
+    out = clean_commit_message(msg)
+    assert "sk-abcdefghijklmnop" not in out and "[REDACTED]" in out

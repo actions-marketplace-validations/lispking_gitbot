@@ -70,6 +70,8 @@ def clean_commit_message(text: str, role: str | None = None) -> str:
     out = "\n".join(lines).strip()
     while "\n\n\n" in out:
         out = out.replace("\n\n\n", "\n\n")
+    # 提交信息同样可能被 agent 回显密钥：与评论/文档一致，落库前统一擦除
+    out = redact_secrets(out)
     if role:
         out = f"{out}\n\nBot-Role: {role}"
     return out
