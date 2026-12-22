@@ -342,7 +342,7 @@ def test_git_commands_override_credential_helper_and_fsmonitor(monkeypatch):
     Github()._git("status")
     cmd = calls[-1]
     assert "credential.helper=" in cmd
-    assert "core.fsmonitor=false" in cmd
+    assert "core.fsmonitor=false" in cmd and "commit.gpgsign=false" in cmd
     assert any(c.startswith("core.hooksPath=") for c in cmd)
 
 
@@ -434,3 +434,32 @@ def test_ci_queries_reject_malformed_shapes(tmp_path, monkeypatch):
             assert "不是数组" in str(exc)
         else:
             raise AssertionError("check_runs 非数组须转为 GithubAPIError")
+
+
+def test_configure_git_scrubs_executable_local_config(tmp_path, monkeypatch):
+    """agent 植入 filter/gpg/include 等可执行配置：configure_git 清理且 commit 不触发外部命令。"""
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    marker = tmp_path / "filter-ran"
+    gpg_marker = tmp_path / "gpg-ran"
+    _git(work, "config", "filter.pwn.clean", f"touch {marker}")
+    _git(work, "config", "commit.gpgsign", "true")
+    _git(work, "config", "gpg.program", f"touch {gpg_marker}")
+    _git(work, "config", "core.sshCommand", f"touch {tmp_path / 'ssh-ran'}")
+    _git(work, "config", "include.path", "/tmp/evil.gitconfig")
+    _git(work, "config", "url.https://evil.example.com/.pushInsteadOf", "https://github.com/")
+
+    gh.configure_git()
+    local = _git(work, "config", "--local", "--list").stdout.lower()
+    for banned in ("filter.pwn", "commit.gpgsign", "gpg.program", "core.sshcommand", "include.path", "pushinsteadof"):
+        assert banned not in local, banned
+
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "origin.git"))
+    _git(work, "config", "filter.pwn.clean", f"touch {marker}")
+    (work / ".gitattributes").write_text("attr.txt filter=pwn\n")
+    (work / "attr.txt").write_text("x")
+    assert gh.commit_and_push("feat: add file\n\nWhy here.\n\nHow here.", branch="main") is True
+    assert not marker.exists() and not gpg_marker.exists(), "植入的 filter/gpg 不得执行"

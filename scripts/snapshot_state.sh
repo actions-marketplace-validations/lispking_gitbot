@@ -15,13 +15,15 @@ cd "${GITHUB_WORKSPACE:-$(pwd)}"
 NOHOOKS=$(mktemp -d)   # 禁 hooks：agent 植入的 .git/hooks 不得在快照提交/推送时执行
 # 通过 GIT_CONFIG_* 环境变量对脚本内所有 git 子命令（含 worktree add / fetch）生效；
 # 同时禁用 credential helper 与 fsmonitor，防本地配置里的外部命令继承 GITBOT_GIT_TOKEN
-export GIT_CONFIG_COUNT=3
+export GIT_CONFIG_COUNT=4
 export GIT_CONFIG_KEY_0=core.hooksPath
 export GIT_CONFIG_VALUE_0="$NOHOOKS"
 export GIT_CONFIG_KEY_1=credential.helper
 export GIT_CONFIG_VALUE_1=
 export GIT_CONFIG_KEY_2=core.fsmonitor
 export GIT_CONFIG_VALUE_2=false
+export GIT_CONFIG_KEY_3=commit.gpgsign
+export GIT_CONFIG_VALUE_3=false
 git config user.name "gitbot[bot]"
 git config user.email "gitbot@users.noreply.github.com"
 
@@ -41,11 +43,16 @@ if [ -n "${GITHUB_REPOSITORY:-}" ]; then
   git config --unset-all remote.origin.pushurl 2>/dev/null || true
 fi
 git config --unset-all credential.helper 2>/dev/null || true
-while IFS=' ' read -r _key _; do
-  [ -n "$_key" ] || continue
-  git config --local --unset-all "$_key" 2>/dev/null || true
-done < <(git config --local --get-regexp '^credential\.' 2>/dev/null || true)
-git config --unset-all core.fsmonitor 2>/dev/null || true
+# 本地 config 的过滤器/签名/包含配置可能让 git add/commit 执行 agent 植入的命令并读取 token，逐键清理
+while IFS= read -r _line; do
+  [ -n "$_line" ] || continue
+  _key="${_line%%=*}"
+  _low=$(printf '%s' "$_key" | tr '[:upper:]' '[:lower:]')
+  case "$_low" in
+    alias.*|credential.*|diff.*|difftool.*|filter.*|gpg.*|include.*|includeif.*|merge.*|mergetool.*|protocol.*|core.hookspath|core.fsmonitor|core.sshcommand|core.askpass|core.pager|core.editor|core.attributesfile|core.excludesfile|core.worktree|commit.gpgsign|tag.gpgsign|commit.template|sequence.editor|http.*.extraheader|url.*.insteadof|url.*.pushinsteadof)
+      git config --local --unset-all "$_key" 2>/dev/null || true ;;
+  esac
+done < <(git config --local --list 2>/dev/null || true)
 
 # 快照抢救：无论 HEAD 在哪、工作区多脏，经 --detach worktree 把 state/docs 落回基线
 rm -rf "$RUNNER_TEMP/snap"

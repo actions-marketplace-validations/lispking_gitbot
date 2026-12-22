@@ -42,6 +42,28 @@ def _as_dict(value: Any, endpoint: str) -> dict[str, Any]:
     return value
 
 
+# 本地 .git/config 中可能执行外部程序或改写远端/过滤器的键：agent 篡改后必须清理
+_UNSAFE_LOCAL_PREFIXES = (
+    "alias.", "credential.", "diff.", "difftool.", "filter.", "gpg.",
+    "include.", "includeif.", "merge.", "mergetool.", "protocol.",
+)
+_UNSAFE_LOCAL_KEYS = {
+    "core.hookspath", "core.fsmonitor", "core.sshcommand", "core.askpass",
+    "core.pager", "core.editor", "core.attributesfile", "core.excludesfile",
+    "core.worktree", "commit.gpgsign", "tag.gpgsign", "commit.template",
+    "sequence.editor",
+}
+
+
+def _is_unsafe_local_key(key: str) -> bool:
+    low = key.lower()
+    if low in _UNSAFE_LOCAL_KEYS or low.startswith(_UNSAFE_LOCAL_PREFIXES):
+        return True
+    if low.startswith("http.") and low.endswith(".extraheader"):
+        return True
+    return low.startswith("url.") and low.endswith((".insteadof", ".pushinsteadof"))
+
+
 class Github:
     def __init__(self) -> None:
         self.token = os.environ.get("GITHUB_TOKEN", "")
@@ -397,6 +419,7 @@ class Github:
                     "-c", f"core.hooksPath={self._hooks_path()}",
                     "-c", "credential.helper=",
                     "-c", "core.fsmonitor=false",
+                    "-c", "commit.gpgsign=false",
                     *args,
                 ],
                 cwd=os.environ.get("GITHUB_WORKSPACE", "."),
@@ -470,24 +493,17 @@ class Github:
             return False
         if "remote.origin.pushurl" in kv:
             return False
-        if any(k.startswith("url.") and k.endswith(".insteadof") for k in kv):
-            return False
-        if any(k.startswith("credential.") for k in kv):
-            return False
-        if "core.fsmonitor" in kv:
-            return False
-        return not any(k.endswith(".extraheader") for k in kv)
+        return not any(_is_unsafe_local_key(k) for k in kv)
 
-    def _unset_local_regexp(self, pattern: str) -> None:
-        """删掉本地 config 中匹配 pattern 的所有键（兼容没有 --unset-regexp 的新版 git）。"""
-        proc = self._git("config", "--local", "--get-regexp", pattern, check=False)
+    def _scrub_local_config(self) -> None:
+        """逐键清理本地 config 的危险项（外部命令/过滤/签名/包含配置）。"""
+        proc = self._git("config", "--local", "--list", check=False)
         if proc.returncode != 0:
             return
         for line in proc.stdout.splitlines():
-            if not line.strip():
-                continue
-            key = line.split(None, 1)[0]
-            self._git("config", "--local", "--unset-all", key, check=False)
+            key = line.split("=", 1)[0].strip()
+            if key and _is_unsafe_local_key(key):
+                self._git("config", "--local", "--unset-all", key, check=False)
 
     def configure_git(self) -> None:
         """配置 git 身份与推送凭据。
@@ -504,10 +520,7 @@ class Github:
             self._git("config", "remote.origin.url", f"{server}/{self.repo}.git")
             self._git("config", "--unset-all", "remote.origin.pushurl", check=False)
             # 所有会执行外部命令/携带凭据的本地配置项一律清掉（含自定义 GHE host 的 extraheader）
-            self._unset_local_regexp(r"^http\..*\.extraheader$")
-            self._unset_local_regexp(r"^credential\.")
-            self._unset_local_regexp(r"^url\..*\.insteadof$")
-            self._git("config", "--local", "--unset-all", "core.fsmonitor", check=False)
+            self._scrub_local_config()
         self._fresh_askpass()
 
     def _push_pending(self, ref: str) -> bool:
@@ -539,6 +552,7 @@ class Github:
         role 指定时提交以对应 bot 角色署名（author 署名 + Bot-Role 标记）；
         伪造署名/虚荣签名由 clean_commit_message 清除。
         """
+        self._scrub_local_config()  # 暂存/提交前清掉可能执行外部命令的本地配置
         self._fresh_askpass()  # push 前现做凭据：不给 agent 留篡改窗口
         ref = branch or self.branch
         if paths is not None:

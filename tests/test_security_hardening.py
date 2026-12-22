@@ -103,3 +103,10 @@ def test_save_state_and_events_redact_secrets():
         assert secret not in saved
         assert secret not in events
     assert "[REDACTED]" in saved and "[REDACTED]" in events
+
+
+def test_snapshot_script_scrubs_executable_git_config():
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "scripts" / "snapshot_state.sh").read_text(encoding="utf-8")
+    assert "export GIT_CONFIG_KEY_3=commit.gpgsign" in script
+    assert "filter.*" in script and "pushinsteadof" in script and "core.sshcommand" in script
