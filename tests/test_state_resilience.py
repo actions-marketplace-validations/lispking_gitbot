@@ -329,3 +329,21 @@ def test_load_state_rejects_symlinked_state_directory(tmp_path, monkeypatch):
     assert st.phase is Phase.WAITING_ISSUE and st.issue_number is None
     assert not link_dir.is_symlink() and link_dir.is_dir()
     assert crafted.read_text(encoding="utf-8") == '{"phase": "done", "issue_number": 99}'
+
+
+def test_ensure_workspace_recovers_from_symlinked_and_file_paths(tmp_path, monkeypatch):
+    from gitbot.orchestrator import config as cfg
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    state_dir = tmp_path / "state-bad"
+    state_dir.symlink_to(outside)
+    docs_dir = tmp_path / "docs-bad"
+    docs_dir.write_text("not a dir", encoding="utf-8")
+    monkeypatch.setattr(cfg, "STATE_DIR", state_dir)
+    monkeypatch.setattr(cfg, "DOCS_DIR", docs_dir)
+
+    cfg.ensure_workspace()
+    assert not state_dir.is_symlink() and state_dir.is_dir()
+    assert docs_dir.is_dir()
+    assert list(outside.iterdir()) == [], "不得在符号链接目标目录里创建或写入内容"

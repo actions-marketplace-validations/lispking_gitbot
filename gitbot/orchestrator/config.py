@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -251,6 +252,19 @@ def load_settings() -> Settings:
     return Settings(base_url=base_url, api_key=api_key, model=model, raw=raw)
 
 
+def _reset_non_dir(path: Path) -> None:
+    """启动时清理被 agent 替换成符号链接/文件的 state、docs 路径，恢复为真实目录。"""
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        if path.is_symlink() or path.is_file():
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+        else:
+            shutil.rmtree(path)
+
+
 def ensure_workspace() -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    DOCS_DIR.mkdir(parents=True, exist_ok=True)
+    for path in (STATE_DIR, DOCS_DIR):
+        _reset_non_dir(path)
+        path.mkdir(parents=True, exist_ok=True)
