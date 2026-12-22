@@ -318,7 +318,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         return triaged or safety or digest
 
     def _brainstorm(self, state: BotState) -> None:
-        ideas = bots.brainstorm_bot(self.llm, state)
+        ideas = [i for i in bots.brainstorm_bot(self.llm, state) if isinstance(i, dict)]
         self._sync_base("docs: brainstorm [gitbot]")
         state.idle_runs = 0
         state.phase = Phase.WAITING_ISSUE

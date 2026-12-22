@@ -81,3 +81,32 @@ def test_park_checkpoint_is_deep_snapshot(machine_factory, fake_gh):
     st.artifacts["linked_bug_issues"].append(2)
     st.artifacts["nested"]["x"] = 2
     assert st.checkpoints["78"]["artifacts"] == {"linked_bug_issues": [1], "nested": {"x": 1}}
+
+def test_load_state_filters_corrupt_review_entries(monkeypatch, tmp_path):
+    from gitbot.orchestrator import state as sm
+
+    sp = tmp_path / "state.json"
+    sp.write_text(
+        '{"phase": "review", "issue_number": 3, '
+        '"review_findings": ["not-a-dict", {"id": 1, "status": "open"}], '
+        '"review_log": [{"round": 1}, 42, null]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sm, "STATE_PATH", sp)
+    st = sm.load_state()
+    assert st.phase is Phase.REVIEW
+    assert st.review_findings == [{"id": 1, "status": "open"}]
+    assert st.review_log == [{"round": 1}]
+    assert not list(tmp_path.glob("state.json.corrupt-*"))
+
+
+def test_config_non_mapping_top_level_is_clean_exit(tmp_path, monkeypatch):
+    bad = tmp_path / "list.yml"
+    bad.write_text("- a\n- b\n", encoding="utf-8")
+    monkeypatch.setattr(cfg, "CONFIG_PATH", bad)
+    try:
+        cfg.load_settings()
+    except SystemExit as exc:
+        assert "顶层必须是映射" in str(exc)
+    else:
+        raise AssertionError("非映射 YAML 顶层须给出明确 SystemExit")

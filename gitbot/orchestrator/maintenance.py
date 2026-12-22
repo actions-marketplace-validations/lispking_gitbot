@@ -88,8 +88,10 @@ class MaintenanceMixin:
             prior = state.checkpoints.pop(str(num), None)
             reset_for_new_issue(state, num, issue["title"])
             if prior:
-                # 自愈续跑：保留断点里的产物（快速通道标记、联动 bug 清单等）
-                state.artifacts.update(dict(prior.get("artifacts") or {}))
+                # 自愈续跑：保留断点里的产物（快速通道标记、联动 bug 清单等）；损坏断点降级忽略
+                prior_artifacts = prior.get("artifacts") if isinstance(prior, dict) else None
+                if isinstance(prior_artifacts, dict):
+                    state.artifacts.update(prior_artifacts)
             # _fix 入口会 +1，预置 N-1 使第 N 轮真正执行（否则第 max 轮宣告后即 park）
             state.fix_attempts = max(0, state.heal_attempts[key] - 1)
             state.artifacts["is_bug"] = self.labels["bug"] in names or bool(state.artifacts.get("is_bug"))
@@ -285,17 +287,24 @@ class MaintenanceMixin:
             num = issue["number"]
             try:
                 verdict = bots.triage_bot(self.llm, issue)
-            except Exception:  # noqa: BLE001, S112 - 单条分诊失败不打断整轮，下次再试
+                if not isinstance(verdict, dict):
+                    raise TypeError("分诊结论不是对象")
+                kind = str(verdict.get("kind") or "").strip().lower()
+                confidence = str(verdict.get("confidence") or "").strip().lower()
+                reason = str(verdict.get("reason") or "")
+                if kind not in {"bug", "feature", "question", "unclear"} or confidence not in {"high", "low"}:
+                    raise ValueError("分诊结论缺少合法 kind/confidence")
+            except Exception:  # noqa: BLE001, S112 - 单条分诊失败/返回畸形不打断整轮，下次再试
                 continue
             try:
-                if verdict["confidence"] == "high" and verdict["kind"] in ("bug", "feature"):
-                    label = self.labels["bug"] if verdict["kind"] == "bug" else self.labels["target"]
+                if confidence == "high" and kind in ("bug", "feature"):
+                    label = self.labels["bug"] if kind == "bug" else self.labels["target"]
                     self.gh.add_labels(num, [self.labels["triaged"], label])
                     self._mirror_labels(issue, [self.labels["triaged"], label])
                     self.gh.comment(
                         num,
-                        f"🤖 **自动分诊**：判定为 `{verdict['kind']}`，已打 `{label}` 接管流水线。\n\n"
-                        f"依据：{verdict['reason'] or '（无）'}\n\n"
+                        f"🤖 **自动分诊**：判定为 `{kind}`，已打 `{label}` 接管流水线。\n\n"
+                        f"依据：{reason or '（无）'}\n\n"
                         f"_误判请移除标签（或 `/gitbot stop`），人工指定请用 `{self.labels['target']}` / `{self.labels['bug']}`。_",
                     )
                 else:
@@ -303,12 +312,12 @@ class MaintenanceMixin:
                     self._mirror_labels(issue, [self.labels["triaged"]])
                     self.gh.comment(
                         num,
-                        f"🤖 **自动分诊**：类型不确定（`{verdict['kind']}`，置信 {verdict['confidence']}），请人工打标："
+                        f"🤖 **自动分诊**：类型不确定（`{kind}`，置信 {confidence}），请人工打标："
                         f"`{self.labels['target']}`（需求）或 `{self.labels['bug']}`（缺陷）。\n\n"
-                        f"依据：{verdict['reason'] or '（无）'}",
+                        f"依据：{reason or '（无）'}",
                     )
             except GithubAPIError:
                 continue  # 打标/留言失败：跳过该单，下轮重试（不记 acted）
-            state.note(state.phase, f"分诊 #{num} → {verdict['kind']}/{verdict['confidence']}")
+            state.note(state.phase, f"分诊 #{num} → {kind}/{confidence}")
             acted = True
         return acted

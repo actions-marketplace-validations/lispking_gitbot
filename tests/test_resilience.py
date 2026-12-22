@@ -203,3 +203,40 @@ def test_tool_loop_reports_malformed_json_arguments():
     assert out == "完成" and called == [], "参数 JSON 解析失败不得用空参数调用工具"
     tool_msgs = [m for m in captured[-1] if m.get("role") == "tool"]
     assert tool_msgs and "不是合法 JSON" in tool_msgs[-1]["content"]
+
+def test_stop_tolerates_corrupt_checkpoint(machine_factory, fake_gh, make_state):
+    from gitbot.orchestrator.state import Phase
+
+    fake_gh.issues[70] = {"number": 70, "title": "t", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}, {"name": "gitbot:in-progress"}]}
+    fake_gh.add_comment(70, "/gitbot stop", cid=7001)
+    st = make_state(num=70, phase=Phase.IMPLEMENT)
+    st.checkpoints["70"] = "corrupt"
+    assert machine_factory()._dispatch_commands(st) == "handled"
+    assert 70 in fake_gh.closed and st.phase is Phase.DONE
+
+
+def test_triage_skips_malformed_verdict(machine_factory, fake_gh, settings, monkeypatch):
+    from gitbot.orchestrator import bots
+
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "triage_batch": 3}
+    fake_gh.issues[95] = {"number": 95, "title": "a", "body": "b", "state": "open", "labels": []}
+    monkeypatch.setattr(bots, "triage_bot", lambda *a, **k: {})
+    m = machine_factory()
+    assert m._triage_new_issues(BotState()) is False
+    assert 95 not in fake_gh.labels_added
+
+
+def test_pr_self_heal_tolerates_corrupt_prior_checkpoint(machine_factory, fake_gh, settings):
+    from gitbot.orchestrator.state import Phase
+
+    settings.raw["policy"] = {"autonomy": "full", "pr_self_heal": True, "max_fix_cycles": 3}
+    fake_gh.issues[31] = {"number": 31, "title": "f", "body": "b", "state": "closed",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-31", "sha": "abc"}}]
+    fake_gh.ci_failures = ["ci/test"]
+    st = BotState()
+    st.checkpoints["31"] = "corrupt"
+    assert machine_factory()._pr_self_heal(st) is True
+    assert st.phase is Phase.FIX and st.issue_number == 31
+    assert "PR #9" in st.artifacts["fix_context"]

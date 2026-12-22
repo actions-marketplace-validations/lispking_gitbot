@@ -100,6 +100,17 @@ class CommandsMixin:
             lines.append(f"- 当前无活动 issue（阶段 `{state.phase.value}`）")
         return "\n".join(lines)
 
+    @staticmethod
+    def _checkpoint_linked_bugs(ck: Any) -> list:
+        """从断点安全提取待联动关闭的卫星单清单（兼容损坏/旧版断点）。"""
+        if not isinstance(ck, dict):
+            return []
+        artifacts = ck.get("artifacts")
+        if not isinstance(artifacts, dict):
+            return []
+        raw = artifacts.get("linked_bug_issues")
+        return list(raw) if isinstance(raw, list) else []
+
     def _dispatch_commands(self, state: BotState) -> str | None:
         """处理活动 issue 上的 /gitbot 指令。返回 'handled' 表示状态已改写，跳过本步阶段逻辑。"""
         if not state.issue_number:
@@ -114,7 +125,7 @@ class CommandsMixin:
                     self.gh.add_labels(num, [self.labels["done"]])
                     self.gh.close_issue(num, "🛑 人工停止本 issue 的自动流程（已标记完成并关闭）。")
                     ck = state.checkpoints.pop(str(num), None)
-                    extra = list((ck.get("artifacts") or {}).get("linked_bug_issues") or []) if ck else []
+                    extra = self._checkpoint_linked_bugs(ck)
                     self._close_linked_bugs(state, num, "人工停止", extra)  # 卫星单联动关闭，不留孤儿
                     state.note(state.phase, "人工 stop")
                     state.phase = Phase.DONE  # 先置 DONE 再消费，崩溃窗口不留旧阶段
@@ -209,7 +220,7 @@ class CommandsMixin:
                         self.gh.close_issue(num, "🛑 已按指令停止并关闭。")
                         ck = state.checkpoints.pop(str(num), None)
                         # 挂起 issue 的卫星单清单在断点里：联动关闭，不留孤儿
-                        extra = list((ck.get("artifacts") or {}).get("linked_bug_issues") or []) if ck else []
+                        extra = self._checkpoint_linked_bugs(ck)
                         self._close_linked_bugs(None, num, "人工停止", extra)
                         self._consume(state, num, cid)
                         acted = True

@@ -166,7 +166,7 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     except (OSError, yaml.YAMLError) as exc:
         raise SystemExit(f"读取配置 {path} 失败: {exc}") from None
     if not isinstance(data, dict):
-        raise TypeError(f"{path} 顶层必须是映射")
+        raise SystemExit(f"配置 {path} 顶层必须是映射")
     return data
 
 
