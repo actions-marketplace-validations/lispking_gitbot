@@ -292,3 +292,62 @@ def test_llm_tool_loop_rejects_empty_choices():
     )
     with pytest.raises(RuntimeError, match="choices"):
         llm.tool_loop("s", "u", [], {})
+
+
+def test_digest_tolerates_malformed_stats(machine_factory, fake_gh, settings):
+    from datetime import UTC, datetime, timedelta
+
+    m = machine_factory()
+    st = BotState()
+    st.last_digest_at = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st.stats = {"issues_closed": "bad", "tokens_in": None, "tokens_out": float("inf"),
+                "fix_rounds": -2, "usd": "oops"}
+    assert m._maybe_post_digest(st) is True
+    report = next(fake_gh.issues[n] for n, _t, labels in fake_gh.created if "gitbot:report" in labels)
+    body = report["body"]
+    assert "| 关闭 issue | 0 |" in body and "| 修复轮次 | 0 |" in body
+    assert "| tokens（入+出） | 0 |" in body and "$0.00" in body
+
+
+def test_maintenance_tolerates_malformed_issue_and_pr_shapes(machine_factory, fake_gh, settings):
+    settings.raw["policy"] = {"autonomy": "full", "pr_self_heal": True, "max_fix_cycles": 3,
+                              "auto_triage": True, "triage_batch": 3}
+    m = machine_factory()
+    fake_gh.issues[120] = {"number": 120, "title": "p", "body": "b", "state": "open",
+                           "labels": [{"name": "gitbot:parent"}]}
+    fake_gh.issues[121] = {"number": 121, "title": "s", "body": "parent: #120", "state": "closed",
+                           "labels": [{"name": "gitbot:subtask"}]}
+
+    def fake_list_issues(**kwargs):
+        if kwargs.get("state") == "all":
+            return [None, {"number": "bad", "body": 123, "labels": "bad"}, fake_gh.issues[121]]
+        return []
+
+    fake_gh.list_issues = fake_list_issues
+    m._close_finished_parents([None, {"labels": "bad"}, fake_gh.issues[120]])
+    assert 120 in fake_gh.closed
+
+    fake_gh.prs = [None, {"head": "bad"}, {"head": {"ref": 123}},
+                   {"head": {"ref": "gitbot/issue-" + "9" * 5000}}]
+    fake_gh.ci_failures = ["ci/test"]
+    assert m._pr_self_heal(BotState()) is False
+    assert m._triage_new_issues(BotState(), [None, {"number": "bad"}, {"number": 0, "labels": []}]) is False
+    issue = {"labels": "bad"}
+    m._mirror_labels(issue, ["gitbot:triaged"])
+    m._mirror_labels(issue, ["gitbot:triaged"])
+    assert issue["labels"] == [{"name": "gitbot:triaged"}]
+
+
+def test_safety_net_tolerates_malformed_commits_and_issue_numbers(machine_factory, fake_gh, settings):
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3}
+    fake_gh.commits = [
+        {"sha": "c1", "message": "[gitbot] x (#" + "9" * 5000 + ") (#9)"},
+        None,
+        {"sha": "c2", "message": 123},
+    ]
+    fake_gh.ci_state = "failing"
+    m = machine_factory()
+    st = BotState()
+    assert m._safety_net_check(st) is True
+    assert fake_gh.reverts == ["c1"]
+    assert st.reverted_merges == ["c1"]
