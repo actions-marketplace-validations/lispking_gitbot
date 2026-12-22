@@ -505,6 +505,41 @@ def test_subtask_fast_track_inherits_parent_requirements(machine_factory, fake_g
     assert "父任务完整需求与验收标准" in st.artifacts.get("requirements_summary", "")
 
 
+def test_subtask_fast_track_inherits_latest_parent_design(
+    machine_factory, fake_gh, settings, stub_agents
+):
+    """父任务多轮审核后应继承最新修订稿，且按数字轮次而非文件名字典序挑选。"""
+    from gitbot.orchestrator import bots
+
+    d = bots.DOCS_DIR / "issue-93"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "02-design.md").write_text("最初设计 v1", encoding="utf-8")
+    (d / "02-design-rev2.md").write_text("修订设计 v2", encoding="utf-8")
+    (d / "02-design-rev10.md").write_text("最终设计 v10", encoding="utf-8")
+    (d / "02-design-rev10-2.md").write_text("人工修订设计 v10-2", encoding="utf-8")
+    fake_gh.issues[94] = {
+        "number": 94, "title": "子E", "body": "goal\n\nparent: #93（父任务）", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)
+    assert st.phase is Phase.IMPLEMENT
+    assert st.artifacts.get("design_path") == "gitbot/docs/issue-93/02-design-rev10-2.md"
+    assert "人工修订设计 v10-2" in st.artifacts.get("design_summary", "")
+
+
+def test_latest_design_doc_falls_back_to_original():
+    from gitbot.orchestrator import bots
+
+    d = bots.DOCS_DIR / "issue-96"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "02-design.md").write_text("原始设计", encoding="utf-8")
+    assert bots.latest_design_doc(96) == ("02-design.md", "原始设计")
+    assert bots.latest_design_doc(999) == ("", "")
+    assert bots.latest_design_doc(True) == ("", "")
+
+
 def test_subtask_fast_track_without_parent_doc_still_works(machine_factory, fake_gh, settings, stub_agents):
     fake_gh.issues[92] = {
         "number": 92, "title": "子D", "body": "goal\n\nparent: #999", "state": "open",

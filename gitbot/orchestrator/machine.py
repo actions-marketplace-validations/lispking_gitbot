@@ -367,12 +367,15 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         if parent is None:
             return
         state.artifacts["parent_issue"] = parent
-        for key, name in (("requirements", "01-requirements.md"), ("design", "02-design.md")):
-            text = bots.read_issue_doc(parent, name)
-            if not text.strip():
-                continue
-            state.artifacts[f"{key}_path"] = f"gitbot/docs/issue-{parent}/{name}"
-            state.artifacts[f"{key}_summary"] = text[:2000]
+        requirements = bots.read_issue_doc(parent, "01-requirements.md")
+        if requirements.strip():
+            state.artifacts["requirements_path"] = f"gitbot/docs/issue-{parent}/01-requirements.md"
+            state.artifacts["requirements_summary"] = requirements[:2000]
+        # 审核可能多轮修订设计：必须继承最新修订稿，而不是最初的 02-design.md
+        design_name, design = bots.latest_design_doc(parent)
+        if design.strip():
+            state.artifacts["design_path"] = f"gitbot/docs/issue-{parent}/{design_name}"
+            state.artifacts["design_summary"] = design[:2000]
 
     def _brainstorm(self, state: BotState) -> None:
         ideas = [i for i in bots.brainstorm_bot(self.llm, state) if isinstance(i, dict)]

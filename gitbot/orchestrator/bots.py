@@ -125,6 +125,45 @@ def read_issue_doc(issue_num: int, name: str) -> str:
         return ""
 
 
+def latest_design_doc(issue_num: int) -> tuple[str, str]:
+    """读取指定 issue 的最新设计文档，返回 (文件名, 内容)。
+
+    审核修订稿命名为 02-design-revN.md（重名时追加 -seq）；取轮次/序号最高的
+    一份，其次回退 02-design.md。参数非法、目录或文件缺失/不可读返回 ("", "")。
+    """
+    if isinstance(issue_num, bool):
+        return "", ""
+    try:
+        n = int(issue_num)
+    except (TypeError, ValueError, OverflowError):
+        return "", ""
+    if n < 0 or DOCS_DIR.is_symlink() or not DOCS_DIR.is_dir():
+        return "", ""
+    d = DOCS_DIR / f"issue-{n}"
+    if d.is_symlink() or not d.is_dir():
+        return "", ""
+    try:
+        entries = list(d.iterdir())
+    except OSError:
+        return "", ""
+    best: tuple[int, int, str] | None = None
+    for p in entries:
+        if p.is_symlink() or not p.is_file():
+            continue
+        m = re.match(r"^02-design-rev(\d+)(?:-(\d+))?\.md$", p.name)
+        if not m:
+            continue
+        try:
+            score = (int(m.group(1)), int(m.group(2) or 1), p.name)
+        except (ValueError, OverflowError):
+            continue  # 超长数字段等畸形文件名忽略
+        if best is None or score > best:
+            best = score
+    name = best[2] if best else "02-design.md"
+    text = read_issue_doc(n, name)
+    return (name, text) if text else ("", "")
+
+
 def read_agents_md() -> str:
     """读取调用方仓库根的 AGENTS.md 项目约定（业界通行做法，Codex/Jules 均支持）。"""
     if AGENTS_MD.is_symlink() or not AGENTS_MD.is_file():
