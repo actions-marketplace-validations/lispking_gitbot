@@ -23,6 +23,27 @@ def estimate_tokens(text: str) -> int:
     return max(1, cjk + (other + 3) // 4)
 
 
+def _response_message(resp: Any) -> Any:
+    """校验 chat/completions 响应形状，避免代理空响应触发 IndexError/AttributeError。"""
+    choices = getattr(resp, "choices", None)
+    if not isinstance(choices, (list, tuple)) or not choices:
+        raise RuntimeError("LLM 响应缺少 choices")
+    msg = getattr(choices[0], "message", None)
+    if msg is None:
+        raise RuntimeError("LLM 响应缺少 message")
+    return msg
+
+
+def _token_count(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        n = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return max(0, n)
+
+
 def _compress_tool_history(messages: list[dict[str, Any]]) -> None:
     """就地压缩较早的 tool 结果（保留最近 TOOL_HISTORY_KEEP 条原文）。"""
     tool_idxs = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
@@ -84,8 +105,8 @@ class LLM:
 
     def _record(self, resp: Any, started: float) -> None:
         u = getattr(resp, "usage", None)
-        in_tokens = int(getattr(u, "prompt_tokens", 0) or 0) if u is not None else 0
-        out_tokens = int(getattr(u, "completion_tokens", 0) or 0) if u is not None else 0
+        in_tokens = _token_count(getattr(u, "prompt_tokens", 0)) if u is not None else 0
+        out_tokens = _token_count(getattr(u, "completion_tokens", 0)) if u is not None else 0
         with self._lock:
             self._duration += time.time() - started
             self._usage["in"] += in_tokens
@@ -116,7 +137,8 @@ class LLM:
         started = time.time()
         resp = self.client.chat.completions.create(**kwargs)
         self._record(resp, started)
-        content = resp.choices[0].message.content or ""
+        msg = _response_message(resp)
+        content = msg.content if isinstance(msg.content, str) else ""
         return content.strip()
 
     def chat_json(self, system: str, user: str, **kw: Any) -> Any:
@@ -159,30 +181,29 @@ class LLM:
                 temperature=temperature,
             )
             self._record(resp, started)
-            msg = resp.choices[0].message
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": msg.content or "",
-                    "tool_calls": [
-                        {
-                            "id": tc.id,
-                            "type": "function",
-                            "function": {
-                                "name": tc.function.name,
-                                "arguments": tc.function.arguments,
-                            },
-                        }
-                        for tc in (msg.tool_calls or [])
-                    ]
-                    or None,
-                }
-            )
+            msg = _response_message(resp)
+            content = msg.content if isinstance(msg.content, str) else ""
+            raw_calls = getattr(msg, "tool_calls", None)
+            tool_calls = raw_calls if isinstance(raw_calls, (list, tuple)) else []
+            assistant: dict[str, Any] = {"role": "assistant", "content": content}
+            if tool_calls:
+                assistant["tool_calls"] = [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.function.name,
+                            "arguments": tc.function.arguments,
+                        },
+                    }
+                    for tc in tool_calls
+                ]
+            messages.append(assistant)
 
-            if not msg.tool_calls:
-                return (msg.content or "").strip()
+            if not tool_calls:
+                return content.strip()
 
-            for tc in msg.tool_calls:
+            for tc in tool_calls:
                 name = tc.function.name
                 raw_args = tc.function.arguments
                 error = ""

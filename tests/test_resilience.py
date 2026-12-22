@@ -4,6 +4,8 @@ from __future__ import annotations
 import threading
 from types import SimpleNamespace
 
+import pytest
+
 from gitbot.orchestrator import config as cfg
 from gitbot.orchestrator.github_ops import Github, GithubAPIError
 from gitbot.orchestrator.llm import LLM
@@ -246,3 +248,47 @@ def test_quality_gate_tolerates_dirty_timeout_config(machine_factory, settings):
     settings.raw["quality"] = {"test_command": "true", "lint_command": "", "timeout_seconds": "oops"}
     ok, report = machine_factory()._run_quality_gates()
     assert ok is True and "通过" in report
+
+
+
+def test_llm_chat_validates_response_shape_and_usage():
+    replies = [SimpleNamespace(choices=[], usage=None), SimpleNamespace(choices=[SimpleNamespace(message=None)], usage=None)]
+    llm = LLM.__new__(LLM)
+    llm.settings = cfg.load_settings()
+    llm.model = "m"
+    llm._usage = {"in": 0, "out": 0}
+    llm._duration = 0.0
+    llm._lock = threading.Lock()
+
+    for reply in replies:
+        llm.client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=lambda _r=reply, **kw: _r))
+        )
+        with pytest.raises(RuntimeError, match="LLM 响应缺少"):
+            llm.chat("s", "u")
+
+    ok = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="  hi  "))],
+        usage=SimpleNamespace(prompt_tokens=float("inf"), completion_tokens="bad"),
+    )
+    llm.client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: ok))
+    )
+    assert llm.chat("s", "u") == "hi"
+    usage = llm.drain_usage()
+    assert usage["in"] == 0 and usage["out"] == 0
+
+
+def test_llm_tool_loop_rejects_empty_choices():
+    bad = SimpleNamespace(choices=[], usage=None)
+    llm = LLM.__new__(LLM)
+    llm.settings = cfg.load_settings()
+    llm.model = "m"
+    llm._usage = {"in": 0, "out": 0}
+    llm._duration = 0.0
+    llm._lock = threading.Lock()
+    llm.client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: bad))
+    )
+    with pytest.raises(RuntimeError, match="choices"):
+        llm.tool_loop("s", "u", [], {})
