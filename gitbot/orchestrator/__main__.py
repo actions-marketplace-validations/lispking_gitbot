@@ -29,7 +29,7 @@ def main() -> None:
             raise SystemExit(f"GITBOT_STEPS 必须是非负整数，收到: {explicit_steps!r}")
     else:
         steps = settings.get_int("workflow.steps_per_run", 1, minimum=0)
-        if bool(settings.get("workflow.auto_chain", True)):
+        if settings.get_bool("workflow.auto_chain", True):
             # 链式续跑：一次运行连续推进直到停顿（等人/空转）或达到上限
             steps = max(steps, settings.get_int("workflow.chain_max_steps", 30, minimum=0) or 30)
 

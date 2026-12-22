@@ -85,7 +85,7 @@ class GatesMixin:
         ok, gate_report = self._run_quality_gates()
         if ok:
             return True
-        if bool(self.settings.get("quality.commit_wip_on_failure", True)):
+        if self.settings.get_bool("quality.commit_wip_on_failure", True):
             self.gh.commit_and_push(f"wip: quality gate failed for #{issue['number']} [gitbot]", branch, role="developer")
         self.gh.checkout_base()
         self.gh.comment(
@@ -99,7 +99,7 @@ class GatesMixin:
 
     def _merge_pr_after_evaluation(self, state: BotState, issue: dict[str, Any]) -> bool:
         """评估全绿后的 PR 合并门。返回 False 表示本次不收尾（等 CI/转修复/转人工）。"""
-        if not bool(self.settings.get("policy.auto_create_pr", True)):
+        if not self.settings.get_bool("policy.auto_create_pr", True):
             return True  # 无 PR 可合
         branch = f"gitbot/issue-{issue['number']}"
         pr = self.gh.find_pr(f"{self.gh.repo.split('/')[0]}:{branch}", self.gh.branch)
@@ -121,7 +121,7 @@ class GatesMixin:
             return False
         # diff 级代码评审：设计已过不等于实现没走样；有问题/解析失败都不进合并。
         # 无论是否自动合并都要跑——人工合并者同样需要这道「实现不走样」的硬校验
-        if bool(self.settings.get("review.diff_review", True)) and not state.artifacts.get("diff_review_passed"):
+        if self.settings.get_bool("review.diff_review", True) and not state.artifacts.get("diff_review_passed"):
             try:
                 diff = self.gh.get_pr_diff(pr_num)
             except GithubAPIError:  # 重试耗尽/权限类 API 错误：diff 拉不到就无从审起：fail-closed 转人工，绝不能当空评审放行
@@ -146,7 +146,7 @@ class GatesMixin:
                 return False
             state.artifacts["diff_review_passed"] = True
             self.gh.comment(issue["number"], "🔎 **diff 级代码评审**通过，无阻塞问题。")
-        if not bool(self.settings.get("policy.auto_merge", True)):
+        if not self.settings.get_bool("policy.auto_merge", True):
             return True  # 未开自动合并：PR 留人工合并，流水线照常收尾（diff 评审仍已把关）
         head = pr.get("head")
         sha = head.get("sha") if isinstance(head, dict) else ""

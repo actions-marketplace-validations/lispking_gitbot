@@ -347,3 +347,23 @@ def test_ensure_workspace_recovers_from_symlinked_and_file_paths(tmp_path, monke
     assert not state_dir.is_symlink() and state_dir.is_dir()
     assert docs_dir.is_dir()
     assert list(outside.iterdir()) == [], "不得在符号链接目标目录里创建或写入内容"
+
+
+def test_get_bool_parses_strings_and_falls_back_on_invalid(monkeypatch, capsys):
+    from gitbot.orchestrator.config import Settings
+
+    s = Settings(
+        base_url="https://example.test",
+        api_key="k",
+        model="m",
+        raw={
+            "policy": {"auto_merge": "false", "pr_self_heal": "yes", "auto_triage": "maybe"},
+            "review": {"require_all_approvals": 0},
+        },
+    )
+    assert s.get_bool("policy.auto_merge", True) is False
+    assert s.get_bool("policy.pr_self_heal", False) is True
+    assert s.get_bool("policy.auto_triage", True) is True
+    assert s.get_bool("review.require_all_approvals", True) is False
+    assert s.get_bool("missing.flag", False) is False
+    assert "必须是布尔值" in capsys.readouterr().err

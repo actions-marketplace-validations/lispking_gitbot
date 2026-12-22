@@ -311,7 +311,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             if self.labels["bug"] in names:
                 state.artifacts["is_bug"] = True
             self.gh.add_labels(issue["number"], [self.labels["in_progress"]])
-            if self.labels["subtask"] in names and bool(self.settings.get("policy.fast_track_subtasks")):
+            if self.labels["subtask"] in names and self.settings.get_bool("policy.fast_track_subtasks", True):
                 # 子任务快速通道：拆分时已带目标+验收、父任务设计已定，直接落地
                 state.artifacts["is_subtask"] = True
                 if not self._gate_allows_autobuild(state):
@@ -469,14 +469,14 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             choice = {}
         state.review_round = 0
         state.stagnant_rounds = 0
-        state.require_all_approvals = bool(self.settings.get("review.require_all_approvals"))
+        state.require_all_approvals = self.settings.get_bool("review.require_all_approvals", True)
         state.note(Phase.DESIGN, f"设计完成，选定 {choice.get('selected')}")
         self.gh.comment(
             state.issue_number,
             "📐 **详细设计完成**，进入技术审核组多轮评审。\n\n"
             f"**选定方案**: {choice.get('selected')}\n**理由**: {choice.get('rationale', '')}",
         )
-        if state.artifacts.get("is_bug") and bool(self.settings.get("review.skip_for_bugs", True)):
+        if state.artifacts.get("is_bug") and self.settings.get_bool("review.skip_for_bugs", True):
             if self._gate_allows_autobuild(state):
                 self.gh.comment(state.issue_number, "🐛 bug 修复路径：跳过多轮技术审核，直接进入实施。")
                 state.note(Phase.DESIGN, "bug 路径跳过审核")
@@ -557,7 +557,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             f"- [{f.get('severity')}] {f.get('issue')}（{f.get('reviewer')}，证据：{f.get('evidence')}）"
             for f in open_findings[:10]
         ) or "（无未闭环问题单）"
-        if bool(self.settings.get("review.auto_resolve_stalemate", True)):
+        if self.settings.get_bool("review.auto_resolve_stalemate", True):
             state.artifacts["review_status"] = "approved"
             gated = not self._gate_allows_autobuild(state)
             headline = (
@@ -597,9 +597,9 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         _write_doc(issue["number"], "04-implementation.md", result)
         self._sync_base(f"docs: implementation notes for #{issue['number']} [gitbot]")
 
-        if bool(self.settings.get("policy.auto_create_pr", True)):
+        if self.settings.get_bool("policy.auto_create_pr", True):
             pr = self.gh.find_pr(f"{self.gh.repo.split('/')[0]}:{branch}", self.gh.branch)
-            auto_merge = bool(self.settings.get("policy.auto_merge", True))
+            auto_merge = self.settings.get_bool("policy.auto_merge", True)
             merge_note = "评估（测试 + 红蓝对抗）全绿后将自动合并。" if auto_merge else "请人工评审合并。"
             if not pr:
                 pr = self.gh.create_pr(
@@ -638,13 +638,13 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
 
         if passed:
             state.artifacts.pop("fix_context", None)
-            if state.artifacts.get("is_subtask") and bool(self.settings.get("policy.fast_track_subtasks", True)):
+            if state.artifacts.get("is_subtask") and self.settings.get_bool("policy.fast_track_subtasks", True):
                 state.phase = Phase.REDTEAM  # 发布准备属于整体交付，子任务跳过
             else:
                 state.phase = Phase.OPS
         else:
             state.artifacts["fix_context"] = report[:3000]
-            if bool(self.settings.get("policy.auto_file_bugs", True)) and not state.artifacts.get("bug_filed"):
+            if self.settings.get_bool("policy.auto_file_bugs", True) and not state.artifacts.get("bug_filed"):
                 # 先认领去重标志再开单：硬杀/重放不得重复开单（跟踪单丢失可补，重复单会双重实施）
                 state.artifacts["bug_filed"] = True
                 save_state(state)
@@ -697,7 +697,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
 
         if findings:
             state.artifacts["fix_context"] = json.dumps(findings, ensure_ascii=False)[:3000]
-            if bool(self.settings.get("policy.redteam_auto_file", True)) and not state.artifacts.get("redteam_filed"):
+            if self.settings.get_bool("policy.redteam_auto_file", True) and not state.artifacts.get("redteam_filed"):
                 # 先认领批次再逐单开：循环中途崩溃/重放不得整批重复开单
                 state.artifacts["redteam_filed"] = True
                 save_state(state)

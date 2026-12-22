@@ -81,7 +81,7 @@ class MaintenanceMixin:
 
     def _pr_self_heal(self, state: BotState) -> bool:
         """PR 阻塞自愈（Agent Merge 模式）：CI 失败的 gitbot PR 自动进修复循环。"""
-        if not bool(self.settings.get("policy.pr_self_heal")):
+        if not self.settings.get_bool("policy.pr_self_heal", True):
             return False
         max_cycles = self.settings.get_int("policy.max_fix_cycles", 25, minimum=1)
         try:
@@ -161,7 +161,7 @@ class MaintenanceMixin:
 
     def _maybe_post_digest(self, state: BotState) -> bool:
         """周期报表：到点把区间累计（吞吐/成本/迭代）出成一条汇总 issue，出完清零。"""
-        if not bool(self.settings.get("digest.enabled", True)):
+        if not self.settings.get_bool("digest.enabled", True):
             return False
         now = datetime.now(UTC)
         stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -231,7 +231,7 @@ class MaintenanceMixin:
         归因规则：只回滚「自身 CI 就是红的」[gitbot] 合并——主干红若是后来的
         人工提交所致，先前绿着的 bot 合并不是肇因，绝不误伤。
         """
-        if not bool(self.settings.get("policy.auto_revert_on_red_main", True)):
+        if not self.settings.get_bool("policy.auto_revert_on_red_main", True):
             return False
         try:
             # 拉宽窗口：状态/文档提交会挤占回溯名额，候选上限只按 [gitbot] 合并计
@@ -341,7 +341,7 @@ class MaintenanceMixin:
         self, state: BotState, open_issues: list[dict[str, Any]] | None = None
     ) -> bool:
         """自动分诊：未打任何 gitbot 标签的新 issue 由 LLM 分类，高置信自动打标接管。"""
-        if not bool(self.settings.get("policy.auto_triage", True)):
+        if not self.settings.get_bool("policy.auto_triage", True):
             return False
         if open_issues is not None:
             issues = open_issues

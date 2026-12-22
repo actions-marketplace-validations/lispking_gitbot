@@ -144,6 +144,25 @@ class Settings:
             value = max(minimum, value)
         return value
 
+    def get_bool(self, dotted: str, default: bool = False) -> bool:
+        """读取布尔配置：兼容 YAML 中带引号的 "false"/"true"，脏值告警并回退默认值。"""
+        raw = self.get(dotted, default)
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, int) and raw in (0, 1):
+            return bool(raw)
+        if isinstance(raw, str):
+            norm = raw.strip().lower()
+            if norm in {"true", "yes", "on", "1"}:
+                return True
+            if norm in {"false", "no", "off", "0"}:
+                return False
+        print(
+            f"[gitbot] 配置项 {dotted} 必须是布尔值，收到 {raw!r}，回退默认值 {default}",
+            file=sys.stderr,
+        )
+        return bool(default)
+
     def get_float(
         self, dotted: str, default: float = 0.0, *, minimum: float | None = None
     ) -> float:
