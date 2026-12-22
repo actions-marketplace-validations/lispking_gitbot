@@ -175,6 +175,59 @@ def test_auto_merge_after_full_evaluation(machine_factory, fake_gh, settings, st
     assert 50 in fake_gh.closed
 
 
+def test_implement_without_changes_routes_to_fix(machine_factory, fake_gh, settings, stub_agents, make_state):
+    """开发 agent 超时/失败导致分支无改动：不得建空 PR 崩溃，转修复循环。"""
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}
+    fake_gh.issues[55] = {
+        "number": 55, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    fake_gh.commit_and_push = lambda *a, **k: False
+    m = machine_factory()
+    st = make_state(num=55, phase=Phase.IMPLEMENT)
+    m.run(st, steps=1)
+    assert st.phase is Phase.FIX
+    assert not fake_gh.prs and not fake_gh.created
+    assert "未产生任何可提交的改动" in fake_gh.comments[55][-1]["body"]
+    assert "未产生" in st.artifacts["fix_context"]
+
+
+def test_implement_create_pr_failure_parks(machine_factory, fake_gh, settings, stub_agents, make_state):
+    """建 PR 返回 422 等确定性错误：挂起交人工，不在事件/定时触发下重复崩溃。"""
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}
+    fake_gh.issues[56] = {
+        "number": 56, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+
+    def fail_pr(**_kw):
+        raise GithubAPIError("422 No commits between main and gitbot/issue-56", 422)
+
+    fake_gh.create_pr = fail_pr
+    m = machine_factory()
+    st = make_state(num=56, phase=Phase.IMPLEMENT)
+    m.run(st, steps=1)
+    assert st.phase is Phase.DONE
+    assert "gitbot:needs-human" in fake_gh.labels_added.get(56, [])
+    assert 56 not in fake_gh.closed
+    assert any("创建 PR 失败" in c["body"] for c in fake_gh.comments[56])
+
+
+def test_fix_without_changes_stays_in_fix(machine_factory, fake_gh, settings, stub_agents, make_state):
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": True, "auto_create_pr": True}
+    fake_gh.issues[57] = {
+        "number": 57, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    fake_gh.commit_and_push = lambda *a, **k: False
+    m = machine_factory()
+    st = make_state(num=57, phase=Phase.FIX)
+    m.run(st, steps=1)
+    assert st.phase is Phase.FIX
+    assert st.fix_attempts == 1 and stub_agents["test"] == 0
+    assert "未产生任何可提交的改动" in fake_gh.comments[57][-1]["body"]
+
+
 def test_auto_merge_false_leaves_pr_to_human(machine_factory, fake_gh, settings, stub_agents):
     settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": False, "auto_create_pr": True}
     fake_gh.issues[51] = {

@@ -619,7 +619,20 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         if not self._gate_or_route_to_fix(state, issue, branch, "实施"):
             return
         commit_msg = bots.finalize_commit_message(bots.parse_commit_message(result), "feat", issue["number"], result)
-        self.gh.commit_and_push(commit_msg, branch, role="developer")
+        if not self.gh.commit_and_push(commit_msg, branch, role="developer"):
+            # 开发 agent 超时/失败/空实现：分支没有任何可提交改动，不能进测试或建 PR
+            self.gh.checkout_base()
+            state.artifacts["fix_context"] = (
+                "开发 agent 未产生任何可提交的改动（可能超时或执行失败），请重新实现本 issue。\n\n"
+                f"{result[:2000]}"
+            )
+            self.gh.comment(
+                issue["number"],
+                "⚠️ 开发 agent 未产生任何可提交的改动（可能超时或执行失败），不进入测试/PR，转修复循环。",
+            )
+            state.note(Phase.IMPLEMENT, "开发无改动，转修复")
+            state.phase = Phase.FIX
+            return
         self.gh.checkout_base()
         _write_doc(issue["number"], "04-implementation.md", result)
         self._sync_base(f"docs: implementation notes for #{issue['number']} [gitbot]")
@@ -629,12 +642,17 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             auto_merge = self.settings.get_bool("policy.auto_merge", True)
             merge_note = "评估（测试 + 红蓝对抗）全绿后将自动合并。" if auto_merge else "请人工评审合并。"
             if not pr:
-                pr = self.gh.create_pr(
-                    title=f"[gitbot] {issue['title']} (#{issue['number']})",
-                    body=f"Closes #{issue['number']}\n\n## 实施总结\n{result[:3000]}",
-                    head=branch,
-                    base=self.gh.branch,
-                )
+                try:
+                    pr = self.gh.create_pr(
+                        title=f"[gitbot] {issue['title']} (#{issue['number']})",
+                        body=f"Closes #{issue['number']}\n\n## 实施总结\n{result[:3000]}",
+                        head=branch,
+                        base=self.gh.branch,
+                    )
+                except GithubAPIError as exc:
+                    # 如 422「No commits between base and branch」等确定性错误：挂起交人工，不进崩溃循环
+                    self._park(state, issue, f"创建 PR 失败（{exc}），无法继续自动流程")
+                    return
                 self.gh.comment(issue["number"], f"🔨 **开发实施完成**，PR: {pr.get('html_url', '')}\n\n🔀 {merge_note}")
             else:
                 self.gh.comment(issue["number"], f"🔨 **开发实施完成**，已推送到 `{branch}`。\n\n🔀 {merge_note}")
@@ -797,7 +815,16 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         if not self._gate_or_route_to_fix(state, issue, branch, f"修复第 {state.fix_attempts} 轮"):
             return
         commit_msg = bots.finalize_commit_message(bots.parse_commit_message(result), "fix", issue["number"], result)
-        self.gh.commit_and_push(commit_msg, branch, role="developer")
+        if not self.gh.commit_and_push(commit_msg, branch, role="developer"):
+            # 修复 agent 未产生改动：留在修复循环重试（受 max_fix_cycles 约束），不假装修复完成去跑测试
+            self.gh.checkout_base()
+            self.gh.comment(
+                issue["number"],
+                f"⚠️ 修复第 {state.fix_attempts}/{max_cycles} 轮未产生任何可提交的改动"
+                "（可能超时或执行失败），稍后重试修复。",
+            )
+            state.note(Phase.FIX, f"第 {state.fix_attempts} 轮修复无改动")
+            return
         self.gh.checkout_base()
         _write_doc(issue["number"], "04-implementation.md", result)
         self._sync_base(f"docs: fix notes for #{issue['number']} [gitbot]")
