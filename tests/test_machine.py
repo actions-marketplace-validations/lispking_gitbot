@@ -287,6 +287,9 @@ def test_auto_merge_false_waits_for_human_merge(machine_factory, fake_gh, settin
     m.run(st, steps=1)
     assert 51 in fake_gh.closed
     assert st.phase is Phase.DONE
+    assert not any("未找到可合并的 PR" in c["body"] for c in fake_gh.comments[51]), (
+        "人工合并后的收尾不应再发误导性的“未找到可合并的 PR”评论"
+    )
 
 
 def test_merge_failure_auto_fixes_until_cap(machine_factory, fake_gh, settings, stub_agents):

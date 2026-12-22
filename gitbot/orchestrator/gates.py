@@ -106,13 +106,14 @@ class GatesMixin:
         if not pr:
             # 区分「已合并/只推分支」与「人工关掉 PR 未合并」：后者不得宣告全流程完成
             closed = self.gh.find_pr(f"{self.gh.repo.split('/')[0]}:{branch}", self.gh.branch, state="all")
-            if (
-                isinstance(closed, dict)
-                and closed.get("state") == "closed"
-                and not closed.get("merged_at")
-            ):
-                self._park(state, issue, "PR 被人工关闭且未合并，不能宣告完成")
-                return False
+            if isinstance(closed, dict):
+                if closed.get("merged_at"):
+                    # 人工合并完成：直接收尾，不发“未找到可合并的 PR”的误导性评论
+                    state.note(Phase.REDTEAM, f"PR #{closed.get('number')} 已合并，进入收尾")
+                    return True
+                if closed.get("state") == "closed":
+                    self._park(state, issue, "PR 被人工关闭且未合并，不能宣告完成")
+                    return False
             self.gh.comment(issue["number"], "ℹ️ 未找到可合并的 PR（可能已合并或仅推了分支）。")
             return True
         pr_num = _pr_number(pr.get("number"))
