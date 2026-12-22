@@ -239,6 +239,8 @@ def load_state() -> BotState:
         cost_usd = max(0.0, cost_usd)
 
         def _nonneg_int(value: Any) -> int:
+            if isinstance(value, bool):
+                return 0  # JSON 布尔不是计数：true 不能变成 1
             return max(0, int(value or 0))
 
         issue_num = _nonneg_int(data.get("issue_number"))

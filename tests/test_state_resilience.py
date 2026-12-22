@@ -488,3 +488,18 @@ def test_save_state_redacts_secret_like_dict_keys():
     sm.save_state(st)
     saved = sm.STATE_PATH.read_text(encoding="utf-8")
     assert secret not in saved and "[REDACTED]" in saved
+
+
+def test_load_state_does_not_treat_booleans_as_counts(monkeypatch, tmp_path):
+    from gitbot.orchestrator import state as sm
+
+    sp = tmp_path / "state.json"
+    monkeypatch.setattr(sm, "STATE_PATH", sp)
+    sp.write_text(
+        '{"phase": "implement", "issue_number": true, "review_round": true, "fix_attempts": false}',
+        encoding="utf-8",
+    )
+    st = sm.load_state()
+    assert st.phase is Phase.IMPLEMENT
+    assert st.issue_number is None and st.review_round == 0 and st.fix_attempts == 0
+    assert not list(tmp_path.glob("state.json.corrupt-*"))
