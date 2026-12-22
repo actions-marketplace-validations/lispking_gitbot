@@ -22,6 +22,7 @@ EVENTS_PATH = STATE_DIR / "events.jsonl"
 # 更早的发言在 03-review-round-*.md 文档里可查；不截断会让 state.json 随轮次无限膨胀。
 REVIEW_LOG_MAX_ENTRIES = 12
 STATE_MAX_BYTES = 5 * 1024 * 1024  # 状态文件硬上限：异常/恶意超大文件不得整读入内存
+EVENTS_HARD_MAX_BYTES = 8 * 1024 * 1024  # 事件日志硬上限：超大文件直接丢弃，不再整读做轮转
 
 
 def _remove_path(path: Path) -> None:
@@ -129,7 +130,13 @@ class BotState:
     def _rotate_events(self, max_bytes: int = 512 * 1024, keep_min: int = 100) -> None:
         """事件日志轮转：超体积上限按字节从头裁剪（保底 keep_min 行），防止无限增长入库。"""
         try:
-            if not (EVENTS_PATH.exists() and EVENTS_PATH.stat().st_size > max_bytes):
+            if not EVENTS_PATH.exists():
+                return
+            size = EVENTS_PATH.stat().st_size
+            if size > EVENTS_HARD_MAX_BYTES:
+                EVENTS_PATH.unlink(missing_ok=True)  # 异常/恶意超大日志直接丢弃，避免整读 OOM
+                return
+            if size <= max_bytes:
                 return
             # errors="replace"：损坏/半截字节不得让每次 note 都抛 UnicodeDecodeError
             lines = EVENTS_PATH.read_text(encoding="utf-8", errors="replace").splitlines()

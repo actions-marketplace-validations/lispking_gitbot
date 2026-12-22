@@ -453,3 +453,16 @@ def test_ensure_workspace_rejects_symlinked_parent_directory(tmp_path, monkeypat
     assert not parent.is_symlink() and parent.is_dir()
     assert (parent / "state").is_dir() and (parent / "docs").is_dir()
     assert list(outside.iterdir()) == [], "不得跟随父目录符号链接在工作区外创建目录"
+
+
+def test_events_rotation_discards_oversized_log_without_reading(tmp_path, monkeypatch):
+    from gitbot.orchestrator import state as sm
+
+    events = tmp_path / "events.jsonl"
+    events.write_text("OLD_MARKER\n" * 100, encoding="utf-8")
+    monkeypatch.setattr(sm, "EVENTS_PATH", events)
+    monkeypatch.setattr(sm, "EVENTS_HARD_MAX_BYTES", 16)
+    st = BotState(issue_number=1)
+    st.note(Phase.ANALYZE, "fresh event")
+    content = events.read_text(encoding="utf-8")
+    assert "OLD_MARKER" not in content and "fresh event" in content
