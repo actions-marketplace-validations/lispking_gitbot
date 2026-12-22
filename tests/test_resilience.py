@@ -461,3 +461,17 @@ def test_llm_chat_and_tool_loop_tolerate_missing_content_attr():
     )
     assert llm.chat("s", "u") == ""
     assert llm.tool_loop("s", "u", [], {}, max_turns=1) == ""
+
+
+def test_pr_self_heal_requires_exact_branch_name(machine_factory, fake_gh, settings):
+    settings.raw["policy"] = {"autonomy": "full", "pr_self_heal": True, "max_fix_cycles": 3}
+    fake_gh.issues[42] = {"number": 42, "title": "x", "body": "b", "state": "closed",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-42-unrelated", "sha": "abc"}}]
+    fake_gh.ci_failures = ["ci/test"]
+    m = machine_factory()
+    from gitbot.orchestrator.state import Phase
+
+    st = BotState()
+    assert m._pr_self_heal(st) is False, "带尾随后缀的分支不得触发其他 issue 的自愈"
+    assert st.phase is Phase.WAITING_ISSUE and not st.checkpoints

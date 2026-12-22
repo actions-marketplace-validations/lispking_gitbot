@@ -99,7 +99,7 @@ class MaintenanceMixin:
             head_ref = head.get("ref")
             if not isinstance(head_ref, str):
                 continue
-            m = re.match(r"gitbot/issue-(\d+)", head_ref)
+            m = re.match(r"gitbot/issue-(\d+)$", head_ref)
             if not m:
                 continue
             num = _as_positive_int(m.group(1))
