@@ -77,6 +77,16 @@ def test_extract_payload_variants():
     assert bots._extract_payload('前缀 {"metrics": {"attempted": 3}, "findings": []}')["metrics"]["attempted"] == 3
 
 
+def test_revise_design_updates_design_path(fake_llm, make_state):
+    st = make_state(phase=Phase.REVIEW)
+    st.review_round = 2
+    st.artifacts["design_path"] = "gitbot/docs/issue-7/02-design.md"
+    st.artifacts["design_summary"] = "旧设计"
+    out = bots.revise_design(fake_llm, {"number": 7, "title": "x", "body": "y"}, st)
+    assert out and st.artifacts["design_path"] == "gitbot/docs/issue-7/02-design-rev2.md"
+    assert st.artifacts["design_summary"] == out[:2000]
+
+
 def test_evidence_less_reject_is_downgraded(fake_llm, make_state):
     """只写 verdict: reject 却拿不出证据的反对票不得阻塞僵持早停。"""
     orig = fake_llm.chat

@@ -470,7 +470,9 @@ def revise_design(llm: LLM, issue: dict[str, Any], state: Any) -> str:
         f"请根据审核意见修订设计文档，保持原有模板结构，明确回应每条问题单。"
     )
     doc = llm.chat(system, user, temperature=0.3)
-    save_doc(issue["number"], f"02-design-rev{state.review_round}.md", doc)
+    rev_name = f"02-design-rev{state.review_round}.md"
+    save_doc(issue["number"], rev_name, doc)
+    state.artifacts["design_path"] = f"gitbot/docs/issue-{issue['number']}/{rev_name}"
     state.artifacts["design_summary"] = doc[:2000]
     return doc
 
