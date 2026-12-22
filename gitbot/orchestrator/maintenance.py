@@ -125,13 +125,6 @@ class MaintenanceMixin:
                 continue
             key = str(num)
             state.heal_attempts[key] = state.heal_attempts.get(key, 0) + 1
-            if state.heal_attempts[key] > max_cycles:
-                state.artifacts["fix_context"] = (
-                    f"PR #{pr.get('number')} CI 失败：{', '.join(failures)}\n请修复实现使 CI 通过。"
-                )
-                state.phase = Phase.FIX  # 断点落在修复阶段，续跑直接修
-                self._park(state, issue, f"PR CI 自愈 {max_cycles} 轮仍未通过（{', '.join(failures)}）")
-                return True  # 已挂起即结束本轮，不得再被当空闲触发脑洞
             prior = state.checkpoints.pop(str(num), None)
             reset_for_new_issue(state, num, _as_text(issue.get("title")) or f"issue #{num}")
             if prior:
@@ -147,6 +140,10 @@ class MaintenanceMixin:
                 f"PR #{pr.get('number')} CI 失败：{', '.join(failures)}\n请修复实现使 CI 通过。"
             )
             state.phase = Phase.FIX
+            if state.heal_attempts[key] > max_cycles:
+                # 断点落在修复阶段且带完整 issue 元数据，人工 retry 后可继续修复而非重走全流程
+                self._park(state, issue, f"PR CI 自愈 {max_cycles} 轮仍未通过（{', '.join(failures)}）")
+                return True  # 已挂起即结束本轮，不得再被当空闲触发脑洞
             try:
                 self.gh.comment(
                     num,

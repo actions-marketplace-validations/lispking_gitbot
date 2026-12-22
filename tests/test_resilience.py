@@ -549,3 +549,21 @@ def test_save_doc_rejects_path_traversal_issue_number(tmp_path, monkeypatch):
         with pytest.raises(ValueError, match="issue 编号"):
             bots.save_doc(bad, "note.md", "x")
     assert not outside.exists()
+
+
+def test_pr_self_heal_cap_checkpoint_keeps_issue_metadata(machine_factory, fake_gh, settings):
+    from gitbot.orchestrator.state import Phase
+
+    settings.raw["policy"] = {"autonomy": "full", "pr_self_heal": True, "max_fix_cycles": 1}
+    fake_gh.issues[95] = {"number": 95, "title": "bugfix", "body": "b", "state": "closed",
+                          "labels": [{"name": "gitbot:bug"}, {"name": "gitbot:subtask"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-95", "sha": "abc"}}]
+    fake_gh.ci_failures = ["ci/test"]
+    st = BotState()
+    st.heal_attempts["95"] = 1  # 下一次即超限 park
+    m = machine_factory()
+    assert m._pr_self_heal(st) is True
+    ck = st.checkpoints["95"]
+    assert ck["phase"] == Phase.FIX.value
+    assert ck["artifacts"].get("is_bug") is True and ck["artifacts"].get("is_subtask") is True
+    assert "ci/test" in ck["artifacts"].get("fix_context", "")
