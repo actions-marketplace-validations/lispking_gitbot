@@ -503,10 +503,11 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         issue = self.gh.get_issue(state.issue_number)
         branch = f"gitbot/issue-{issue['number']}"
         self._sync_base(f"docs: pre-implement sync for #{issue['number']} [gitbot]")
-        self.gh.configure_git()
         self.gh.ensure_branch(branch)
 
         result = bots.developer_bot(self.llm, self.settings, issue, state)
+        # agent 跑完后重钉 git 身份/远端/凭据：防 .git/config 被改后再做网络操作
+        self.gh.configure_git()
         if not self._gate_or_route_to_fix(state, issue, branch, "实施"):
             return
         commit_msg = bots.finalize_commit_message(bots.parse_commit_message(result), "feat", issue["number"], result)
@@ -537,10 +538,11 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         issue = self.gh.get_issue(state.issue_number)
         branch = f"gitbot/issue-{issue['number']}"
         self._sync_base(f"docs: pre-test sync for #{issue['number']} [gitbot]")
-        self.gh.configure_git()
         self.gh.ensure_branch(branch)
 
         report, passed = bots.tester_bot(self.llm, self.settings, issue, state)
+        # agent 跑完后重钉 git 身份/远端/凭据：防 .git/config 被改后再做网络操作
+        self.gh.configure_git()
         commit_msg = bots.finalize_commit_message(bots.parse_commit_message(report), "test", issue["number"], report)
         self.gh.commit_and_push(commit_msg, branch, role="tester")
         self.gh.checkout_base()
@@ -678,10 +680,11 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
 
     def _fix_body(self, state: BotState, issue: dict[str, Any], max_cycles: int) -> None:
         self._sync_base(f"docs: pre-fix sync for #{issue['number']} [gitbot]")
-        self.gh.configure_git()
         branch = f"gitbot/issue-{issue['number']}"
         self.gh.ensure_branch(branch)
         result = bots.developer_bot(self.llm, self.settings, issue, state)
+        # agent 跑完后重钉 git 身份/远端/凭据：防 .git/config 被改后再做网络操作
+        self.gh.configure_git()
         if not self._gate_or_route_to_fix(state, issue, branch, f"修复第 {state.fix_attempts} 轮"):
             return
         commit_msg = bots.finalize_commit_message(bots.parse_commit_message(result), "fix", issue["number"], result)

@@ -13,11 +13,26 @@ RUNNER_TEMP="${RUNNER_TEMP:-/tmp}"
 cd "${GITHUB_WORKSPACE:-$(pwd)}"
 
 NOHOOKS=$(mktemp -d)   # 禁 hooks：agent 植入的 .git/hooks 不得在快照提交/推送时执行
+# 通过 GIT_CONFIG_* 环境变量对脚本内所有 git 子命令（含 worktree add / fetch）生效
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=core.hooksPath
+export GIT_CONFIG_VALUE_0="$NOHOOKS"
 git config user.name "gitbot[bot]"
 git config user.email "gitbot@users.noreply.github.com"
-printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*) echo "${GITBOT_GIT_TOKEN}" ;;\nesac\n' > "$RUNNER_TEMP/askpass.sh"
+
+# 凭据只对本平台 host 吐出（防 agent 改写 remote 指向外域把 token 骗走）
+SERVER_HOST=$(printf '%s' "${GITHUB_SERVER_URL:-https://github.com}" \
+  | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://##; s#/.*$##' | tr -cd 'A-Za-z0-9.:-')
+printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*)\n    case "$1" in\n      *%s*) echo "${GITBOT_GIT_TOKEN}" ;;\n      *) false ;;\n    esac ;;\nesac\n' "$SERVER_HOST" > "$RUNNER_TEMP/askpass.sh"
 chmod 700 "$RUNNER_TEMP/askpass.sh"
 export GIT_ASKPASS="$RUNNER_TEMP/askpass.sh"
+
+# 钉死推送远端为当前仓库（与编排器 configure_git 同语义，防 .git/config 被改写）
+if [ -n "${GITHUB_REPOSITORY:-}" ]; then
+  git config remote.origin.url "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}.git"
+  git config --unset-all remote.origin.pushurl 2>/dev/null || true
+fi
+
 # 快照抢救：无论 HEAD 在哪、工作区多脏，经 --detach worktree 把 state/docs 落回基线
 rm -rf "$RUNNER_TEMP/snap"
 git worktree prune 2>/dev/null || true

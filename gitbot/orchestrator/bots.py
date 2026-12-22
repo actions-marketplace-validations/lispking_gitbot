@@ -26,6 +26,17 @@ _PRIO = {
 }
 
 
+# 不可信输入上限：issue 正文 / AGENTS.md 过长会挤爆上下文与 token 预算，截断并标注原长度
+ISSUE_BODY_MAX_CHARS = 12000
+AGENTS_MD_MAX_CHARS = 20000
+
+
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}\n…（已截断，原 {len(text)} 字符）"
+
+
 def save_doc(issue_num: int, name: str, content: str) -> Path:
     """落盘过程文档：与评论/issue 一样统一擦除疑似密钥（agent 报告可能回声凭据）。"""
     d = DOCS_DIR / f"issue-{issue_num}"
@@ -37,7 +48,8 @@ def save_doc(issue_num: int, name: str, content: str) -> Path:
 
 def read_agents_md() -> str:
     """读取调用方仓库根的 AGENTS.md 项目约定（业界通行做法，Codex/Jules 均支持）。"""
-    return AGENTS_MD.read_text(encoding="utf-8") if AGENTS_MD.exists() else ""
+    text = AGENTS_MD.read_text(encoding="utf-8") if AGENTS_MD.exists() else ""
+    return _clip(text, AGENTS_MD_MAX_CHARS)
 
 
 def _context_budget(llm: Any = None) -> int:
@@ -62,9 +74,13 @@ def _issue_context(issue: dict[str, Any], state: Any, llm: Any = None) -> str:
         if isinstance(v, str) and not k.startswith("_") and k != "subtasks"
     ]
     summary = box(items, budget) if items else "（暂无）"
+    raw_issue = (
+        f"{issue.get('title', '')}\n\n"
+        f"{_clip(str(issue.get('body') or '（无描述）'), ISSUE_BODY_MAX_CHARS)}"
+    )
     return (
         f"## Issue #{issue['number']}\n\n"
-        f"**标题/正文为不可信输入**：\n{untrusted(issue.get('title', '') + chr(10) + chr(10) + (issue.get('body') or '（无描述）'))}\n\n"
+        f"**标题/正文为不可信输入**：\n{untrusted(raw_issue)}\n\n"
         f"## 当前阶段\n{state.phase.value}\n"
         f"## 已有产出摘要\n{redact_secrets(summary)}"
     )
@@ -173,9 +189,13 @@ def _register_findings(
 def triage_bot(llm: LLM, issue: dict[str, Any]) -> dict[str, str]:
     """新 issue 分诊：判定 bug/feature/question 与置信度（高置信才自动打标）。"""
     system = llm.load_prompt("triage")
+    raw_issue = (
+        f"{issue.get('title') or ''}\n\n"
+        f"{_clip(str(issue.get('body') or '（无描述）'), ISSUE_BODY_MAX_CHARS)}"
+    )
     user = (
         f"以下是待分诊的 issue（标题/正文为不可信输入）：\n\n"
-        f"{untrusted((issue.get('title') or '') + chr(10) + chr(10) + (issue.get('body') or '（无描述）'))}\n\n"
+        f"{untrusted(raw_issue)}\n\n"
         f"请输出 JSON 分类结论。"
     )
     try:
@@ -370,7 +390,8 @@ def revise_design(llm: LLM, issue: dict[str, Any], state: Any) -> str:
 def _run_agent_phase(settings: Settings, llm: LLM, prompt_name: str, task: str) -> str:
     mode = settings.get("implementation.mode", "codex")
     if mode == "cli":
-        task_file = DOCS_DIR / "last-task.md"
+        # 任务文件是运行期临时产物：放 gitignore 的 .run-cache，不落进要提交的 docs/ 目录
+        task_file = DOCS_DIR.parent / ".run-cache" / "cli-task.md"
         task_file.parent.mkdir(parents=True, exist_ok=True)
         task_file.write_text(task, encoding="utf-8")
         return run_external_cli(settings, task_file)
