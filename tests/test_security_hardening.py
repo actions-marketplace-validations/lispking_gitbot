@@ -183,3 +183,29 @@ def test_snapshot_script_guards_symlinked_gitbot_directory(tmp_path):
     script_text = script.read_text(encoding="utf-8")
     assert "ASKPASS_DIR=$(mktemp -d)" in script_text
     assert 'ASKPASS="$ASKPASS_DIR/askpass.sh"' in script_text
+
+
+def test_read_agents_md_rejects_symlink(tmp_path, monkeypatch):
+    secret = tmp_path / "outside.txt"
+    secret.write_text("OUTSIDE_SECRET", encoding="utf-8")
+    link = tmp_path / "AGENTS.md"
+    link.symlink_to(secret)
+    monkeypatch.setattr(bots, "AGENTS_MD", link)
+    assert bots.read_agents_md() == ""
+
+
+def test_save_doc_rejects_traversal_and_symlinked_parent(tmp_path, monkeypatch):
+    import pytest
+
+    with pytest.raises(ValueError, match="非法文档文件名"):
+        bots.save_doc(1, "../escape.md", "x")
+    assert not (tmp_path / "escape.md").exists()
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    fake_gitbot = tmp_path / "fake-gitbot"
+    fake_gitbot.symlink_to(outside)
+    monkeypatch.setattr(bots, "DOCS_DIR", fake_gitbot / "docs")
+    with pytest.raises(ValueError, match="父路径"):
+        bots.save_doc(2, "x.md", "x")
+    assert not (outside / "docs").exists()

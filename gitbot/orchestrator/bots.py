@@ -48,6 +48,11 @@ def save_doc(issue_num: int, name: str, content: str) -> Path:
     同时清理 agent 可能在 docs/issue-* 或目标文件位置植入的符号链接/目录，
     防止写文档时越出工作区覆盖任意文件。
     """
+    if not isinstance(name, str) or not name or Path(name).name != name or name in {".", ".."}:
+        raise ValueError(f"非法文档文件名: {name!r}")
+    parent = DOCS_DIR.parent
+    if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+        raise ValueError(f"拒绝写入符号链接或非目录父路径: {parent}")
     if DOCS_DIR.is_symlink() or (DOCS_DIR.exists() and not DOCS_DIR.is_dir()):
         _reset_path(DOCS_DIR)
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
@@ -63,7 +68,7 @@ def save_doc(issue_num: int, name: str, content: str) -> Path:
 
 def read_agents_md() -> str:
     """读取调用方仓库根的 AGENTS.md 项目约定（业界通行做法，Codex/Jules 均支持）。"""
-    if not AGENTS_MD.exists():
+    if AGENTS_MD.is_symlink() or not AGENTS_MD.is_file():
         return ""
     try:
         # 有界读取：超长/非 UTF-8 的仓库文件不得拖垮上下文或解码崩溃
