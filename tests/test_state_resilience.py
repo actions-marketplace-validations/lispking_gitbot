@@ -33,6 +33,14 @@ def test_load_state_tolerates_null_collections_and_non_dict(monkeypatch, tmp_pat
     assert list(tmp_path.glob("state.json.corrupt-*")), "损坏状态须留证备份"
 
 
+def test_corrupt_state_backups_are_gitignored():
+    """损坏状态留证备份属于本地排障文件，不得被 _sync_base 提交入库。"""
+    from pathlib import Path
+
+    ignore = (Path(__file__).resolve().parents[1] / ".gitignore").read_text(encoding="utf-8")
+    assert "gitbot/state/state.json.corrupt-*" in ignore
+
+
 def test_config_invalid_yaml_and_env_trimming(tmp_path, monkeypatch):
     bad = tmp_path / "bad.yml"
     bad.write_text("policy: [unclosed", encoding="utf-8")
