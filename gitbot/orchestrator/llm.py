@@ -10,10 +10,29 @@ from openai import OpenAI
 
 from .config import PROMPTS_DIR, TEMPLATES_DIR, Settings
 
+# 工具历史压缩：只保留最近 N 条工具结果原文；更早的结果截短，防长会话撑爆上下文窗口
+TOOL_HISTORY_KEEP = 12
+TOOL_HISTORY_OLD_CAP = 400
+
 
 def estimate_tokens(text: str) -> int:
-    """粗略 token 估算（约 2 字符/token，CJK/EN 混排够用），避免引入分词器依赖。"""
-    return max(1, len(text) // 2)
+    """token 估算：CJK/全角约 1 字符 1 token，其余（英文/符号/空白）约 4 字符 1 token。"""
+    cjk = sum(1 for ch in text if ord(ch) >= 0x2E80)
+    other = len(text) - cjk
+    return max(1, cjk + (other + 3) // 4)
+
+
+def _compress_tool_history(messages: list[dict[str, Any]]) -> None:
+    """就地压缩较早的 tool 结果（保留最近 TOOL_HISTORY_KEEP 条原文）。"""
+    tool_idxs = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    for i in tool_idxs[:-TOOL_HISTORY_KEEP] if len(tool_idxs) > TOOL_HISTORY_KEEP else []:
+        content = messages[i].get("content") or ""
+        if not isinstance(content, str) or content.startswith("…（已压缩"):
+            continue
+        if len(content) > TOOL_HISTORY_OLD_CAP:
+            messages[i]["content"] = (
+                f"…（已压缩，原 {len(content)} 字符）\n{content[:TOOL_HISTORY_OLD_CAP]}"
+            )
 
 
 def box(items: list[tuple[str, int]], budget_tokens: int) -> str:
@@ -182,6 +201,7 @@ class LLM:
                         "content": result[:20000],
                     }
                 )
+            _compress_tool_history(messages)
 
         return "达到最大轮数，任务未显式结束。"
 

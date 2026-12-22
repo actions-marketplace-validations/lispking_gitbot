@@ -14,6 +14,15 @@ from .config import STATE_DIR
 STATE_PATH = STATE_DIR / "state.json"
 EVENTS_PATH = STATE_DIR / "events.jsonl"
 
+# review_log 只保留最近若干条（3 位审核人 × 4 轮 = 12 条）：上下文取用只回看最近 3 轮，
+# 更早的发言在 03-review-round-*.md 文档里可查；不截断会让 state.json 随轮次无限膨胀。
+REVIEW_LOG_MAX_ENTRIES = 12
+
+
+def trim_review_log(state: BotState) -> None:
+    if len(state.review_log) > REVIEW_LOG_MAX_ENTRIES:
+        state.review_log = state.review_log[-REVIEW_LOG_MAX_ENTRIES:]
+
 
 class Phase(str, Enum):
     WAITING_ISSUE = "waiting_issue"
@@ -38,6 +47,9 @@ class BotState:
     artifacts: dict[str, Any] = field(default_factory=dict)
     review_round: int = 0
     review_log: list[dict[str, Any]] = field(default_factory=list)
+    # 评审早停/通过规则（显式字段，不再塞进 artifacts 魔法键）
+    stagnant_rounds: int = 0
+    require_all_approvals: bool = True
     # 评审 finding 持久化（跨轮 resolve/reopen，PR-Agent 模式）
     review_findings: list[dict[str, Any]] = field(default_factory=list)
     # 红队量化指标（逃逸率/误拒率）
@@ -46,6 +58,8 @@ class BotState:
     fix_attempts: int = 0
     idle_runs: int = 0
     consumed_comments: list[str] = field(default_factory=list)
+    # 评论增量游标（issue号 → 最后已结算评论的 updated_at）：只拉新评论，省 GitHub API 配额
+    comments_since: dict[str, str] = field(default_factory=dict)
     # 成本三元组（每 issue 重置，预算熔断依据）
     cost_tokens_in: int = 0
     cost_tokens_out: int = 0
@@ -107,6 +121,7 @@ def load_state() -> BotState:
         # 语义校验：类型失配（如 artifacts 为数组）同样按损坏处理
         for key, typ in (("artifacts", dict), ("review_log", list), ("review_findings", list),
                          ("redteam_metrics", dict), ("consumed_comments", list),
+                         ("comments_since", dict),
                          ("heal_attempts", dict), ("checkpoints", dict), ("history", list),
                          ("reverted_merges", list), ("stats", dict)):
             val = data.get(key)
@@ -119,12 +134,15 @@ def load_state() -> BotState:
             artifacts=data.get("artifacts", {}),
             review_round=int(data.get("review_round", 0)),
             review_log=list(data.get("review_log", [])),
+            stagnant_rounds=int(data.get("stagnant_rounds", 0) or 0),
+            require_all_approvals=bool(data.get("require_all_approvals", True)),
             review_findings=list(data.get("review_findings", [])),
             redteam_metrics=dict(data.get("redteam_metrics", {})),
             implement_progress=str(data.get("implement_progress", "") or ""),
             fix_attempts=int(data.get("fix_attempts", 0)),
             idle_runs=int(data.get("idle_runs", 0)),
             consumed_comments=list(data.get("consumed_comments", [])),
+            comments_since=dict(data.get("comments_since", {})),
             cost_tokens_in=int(data.get("cost_tokens_in", 0)),
             cost_tokens_out=int(data.get("cost_tokens_out", 0)),
             cost_usd=float(data.get("cost_usd", 0.0)),
@@ -162,6 +180,8 @@ def reset_for_new_issue(state: BotState, issue_number: int, issue_title: str) ->
     state.artifacts = {}
     state.review_round = 0
     state.review_log = []
+    state.stagnant_rounds = 0
+    state.require_all_approvals = True
     state.review_findings = []
     state.redteam_metrics = {}
     state.implement_progress = ""

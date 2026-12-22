@@ -1,6 +1,7 @@
 """GitHub 操作：issue、评论、标签、分支与 PR。"""
 from __future__ import annotations
 
+import atexit
 import os
 import re
 import shutil
@@ -16,11 +17,7 @@ from .safety import ROLE_AUTHORS, clean_commit_message, redact_secrets
 
 API = "https://api.github.com"
 RETRY_STATUS = {429, 500, 502, 503, 504}
-
-# 编排器所有 git 操作禁用 hooks：agent 在工作区植入 .git/hooks 也劫持不到 commit/push。
-# 目录每次现建（0700）：agent 无从预植 hooks 进去
-def _no_hooks_dir() -> str:
-    return tempfile.mkdtemp(prefix="gitbot-nohooks-")
+RETRY_MAX_SLEEP = 30.0  # 尊重 Retry-After 但封顶，避免一次限流把 job 睡穿
 
 
 class GithubAPIError(RuntimeError):
@@ -38,23 +35,63 @@ class Github:
         self.branch = os.environ.get("GITBOT_BASE_BRANCH") or "main"  # 空串也回退（cron 下可能为空）
         if not self.token or not self.repo:
             raise SystemExit("缺少 GITHUB_TOKEN 或 GITHUB_REPOSITORY（workflow 会自动注入）")
+        # 连接复用：idle 路径每步十余次 API 调用，复用 TLS 连接省时延
+        self._session = requests.Session()
+        # 禁用 hooks 的空目录：进程内复用（0700 现建），退出时清理
+        self._hooks_dir: str | None = None
 
     # ---------- REST ----------
 
-    def _req(self, method: str, path: str, **kw: Any) -> Any:
+    @staticmethod
+    def _retry_after(resp: requests.Response, attempt: int) -> float | None:
+        """返回本次失败应等待的秒数；None 表示不重试。"""
+        if resp.status_code in RETRY_STATUS:
+            return Github._header_wait(resp, attempt)
+        # GitHub 二级限流：429 之外还会以 403 + retry-after / ratelimit-remaining: 0 出现
+        if resp.status_code == 403 and (
+            "retry-after" in {k.lower() for k in resp.headers}
+            or resp.headers.get("x-ratelimit-remaining") == "0"
+        ):
+            return Github._header_wait(resp, attempt)
+        return None
+
+    @staticmethod
+    def _header_wait(resp: requests.Response, attempt: int) -> float:
+        raw = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
+        if raw:
+            try:
+                return min(max(float(raw), 0.0), RETRY_MAX_SLEEP)
+            except ValueError:
+                pass
+        return float(2 ** attempt)
+
+    def _req(self, method: str, path: str, *, raw: bool = False, **kw: Any) -> Any:
         url = path if path.startswith("http") else f"{API}{path}"
         headers = {
             "Authorization": f"Bearer {self.token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         }
+        if kw.get("headers"):
+            headers.update(kw.pop("headers"))
+        timeout = kw.pop("timeout", 30)
         for attempt in range(3):
-            resp = requests.request(method, url, headers=headers, timeout=30, **kw)
+            try:
+                resp = self._session.request(method, url, headers=headers, timeout=timeout, **kw)
+            except requests.RequestException as exc:
+                if attempt < 2:  # 网络抖动/超时：退避重试
+                    time.sleep(2 ** attempt)
+                    continue
+                raise GithubAPIError(f"GitHub API {method} {path} 网络错误: {exc}", 0) from exc
             if resp.status_code < 400:
+                if raw:
+                    return resp.text
                 return resp.json() if resp.content else None
-            if resp.status_code in RETRY_STATUS and attempt < 2:
-                time.sleep(2 ** attempt)
-                continue
+            if attempt < 2:
+                wait = self._retry_after(resp, attempt)
+                if wait is not None:
+                    time.sleep(wait)
+                    continue
             raise GithubAPIError(
                 f"GitHub API {method} {path} -> {resp.status_code}: {resp.text[:500]}",
                 resp.status_code,
@@ -78,14 +115,18 @@ class Github:
     def get_issue(self, number: int) -> dict[str, Any]:
         return self._req("GET", f"/repos/{self.repo}/issues/{number}")
 
-    def get_comments(self, number: int) -> list[dict[str, Any]]:
+    def get_comments(self, number: int, since: str | None = None) -> list[dict[str, Any]]:
+        """拉取 issue 评论；since（ISO 时间）给定时只拉该时间之后更新过的评论。"""
         comments: list[dict[str, Any]] = []
         page = 1
         while True:
+            params: dict[str, Any] = {"per_page": 100, "page": page}
+            if since:
+                params["since"] = since
             batch = self._req(
                 "GET",
                 f"/repos/{self.repo}/issues/{number}/comments",
-                params={"per_page": 100, "page": page},
+                params=params,
             )
             comments.extend(batch)
             if len(batch) < 100:
@@ -109,8 +150,11 @@ class Github:
     def remove_label(self, number: int, label: str) -> None:
         try:
             self._req("DELETE", f"/repos/{self.repo}/issues/{number}/labels/{label}")
-        except RuntimeError:
-            pass
+        except GithubAPIError as exc:
+            if exc.status == 404:
+                return  # 标签本就不在：幂等成功
+            # 其余失败（5xx 重试耗尽/权限）留痕，不静默
+            print(f"[gitbot] remove_label #{number} `{label}` 失败: {exc}")
 
     def close_issue(self, number: int, comment: str | None = None) -> None:
         if comment:
@@ -132,26 +176,19 @@ class Github:
         )
         return prs[0] if prs else None
 
-    def get_pr_diff(self, number: int, max_chars: int = 20000) -> str:
-        """取 PR 的统一 diff（合并前 diff 级评审用），超长截断。"""
-        resp = requests.get(
-            f"{API}/repos/{self.repo}/pulls/{number}",
-            headers={
-                "Authorization": f"Bearer {self.token}",
-                "Accept": "application/vnd.github.v3.diff",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-            timeout=30,
+    def get_pr_diff(self, number: int) -> str:
+        """取 PR 完整统一 diff（合并前 diff 级评审用）；不在此截断，超长由评审方分片处理。
+
+        走 _req 的重试/退避：瞬时 5xx/429 不再直接把 issue 送人工。
+        """
+        text = self._req(
+            "GET",
+            f"/repos/{self.repo}/pulls/{number}",
+            raw=True,
+            headers={"Accept": "application/vnd.github.v3.diff"},
+            timeout=60,
         )
-        if resp.status_code >= 400:
-            raise GithubAPIError(
-                f"GitHub API GET /pulls/{number}.diff -> {resp.status_code}: {resp.text[:300]}",
-                resp.status_code,
-            )
-        text = resp.text or ""
-        if len(text) > max_chars:
-            text = text[:max_chars] + "\n…（diff 超长已截断）"
-        return text
+        return text or ""
 
     def merge_pr(self, number: int, commit_title: str | None = None) -> bool:
         payload: dict[str, Any] = {"merge_method": "squash"}
@@ -263,16 +300,22 @@ class Github:
 
     # ---------- git ----------
 
+    def _hooks_path(self) -> str:
+        """编排器禁用 hooks 的空目录：进程内复用（0700 现建，agent 无从预植）。
+
+        之前每次 git 调用都 mkdtemp+rmtree，一次阶段同步多出十几个临时目录读写。
+        """
+        if not self._hooks_dir or not os.path.isdir(self._hooks_dir):
+            self._hooks_dir = tempfile.mkdtemp(prefix="gitbot-nohooks-")
+            atexit.register(shutil.rmtree, self._hooks_dir, True)
+        return self._hooks_dir
+
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-        hooks_dir = _no_hooks_dir()  # 每次现建（0700）：agent 无从预植 hooks
-        try:
-            proc = subprocess.run(
-                ["git", "-c", f"core.hooksPath={hooks_dir}", *args],
-                cwd=os.environ.get("GITHUB_WORKSPACE", "."),
-                capture_output=True,
-                text=True, check=False)
-        finally:
-            shutil.rmtree(hooks_dir, ignore_errors=True)  # 用完即清：否则 /tmp 每轮膨胀上百目录
+        proc = subprocess.run(
+            ["git", "-c", f"core.hooksPath={self._hooks_path()}", *args],
+            cwd=os.environ.get("GITHUB_WORKSPACE", "."),
+            capture_output=True,
+            text=True, check=False)
         if check and proc.returncode != 0:
             raise RuntimeError(
                 f"git {args[0]} 失败（exit {proc.returncode}）: {proc.stderr.strip()[-1000:]}"
@@ -306,21 +349,47 @@ class Github:
         os.environ["GIT_TERMINAL_PROMPT"] = "0"
         self._askpass_dir = askdir  # 下次现做时清掉这一代
 
+    def _local_config_ok(self, server: str) -> bool:
+        """一条 `git config --list --local` 校验身份/远端/禁改项是否仍符合预期。
+
+        agent 阶段跑完后 .git/config 可能被改；一次列出即可判定是否需要重写，
+        常规路径把 6 次 subprocess 降到 1 次，被改则整体重写（自愈）。
+        """
+        proc = self._git("config", "--list", "--local", check=False)
+        if proc.returncode != 0:
+            return False
+        kv: dict[str, list[str]] = {}
+        for line in proc.stdout.splitlines():
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            kv.setdefault(key.lower(), []).append(val)
+        if kv.get("user.name") != ["gitbot[bot]"] or kv.get("user.email") != ["gitbot@users.noreply.github.com"]:
+            return False
+        if kv.get("remote.origin.url") != [f"{server}/{self.repo}.git"]:
+            return False
+        if "remote.origin.pushurl" in kv:
+            return False
+        if any(k.startswith("url.") and k.endswith(".insteadof") for k in kv):
+            return False
+        return not any(k.endswith(".extraheader") for k in kv)
+
     def configure_git(self) -> None:
         """配置 git 身份与推送凭据。
 
         凭据写入工作区外的 askpass 脚本（0700），并移除 checkout 注入的
         auth extraheader——.git/config 里不留 token，执行 agent 的命令读不到。
         """
-        self._git("config", "user.name", "gitbot[bot]")
-        self._git("config", "user.email", "gitbot@users.noreply.github.com")
-        self._git("config", "--unset-all", "http.https://github.com/.extraheader", check=False)
         # 钉死推送目标（config 直写：无 origin 也不崩）；pushurl/insteadOf 是已知绕过面，一并清掉。
         # askpass 的 host 白名单是第二道防线：即使改写成功，token 也不出本平台
         server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").rstrip("/")
-        self._git("config", "remote.origin.url", f"{server}/{self.repo}.git")
-        self._git("config", "--unset-all", "remote.origin.pushurl", check=False)
-        self._git("config", "--local", "--unset-regexp", r"^url\..*\.insteadof$", check=False)
+        if not self._local_config_ok(server):
+            self._git("config", "user.name", "gitbot[bot]")
+            self._git("config", "user.email", "gitbot@users.noreply.github.com")
+            self._git("config", "--unset-all", "http.https://github.com/.extraheader", check=False)
+            self._git("config", "remote.origin.url", f"{server}/{self.repo}.git")
+            self._git("config", "--unset-all", "remote.origin.pushurl", check=False)
+            self._git("config", "--local", "--unset-regexp", r"^url\..*\.insteadof$", check=False)
         self._fresh_askpass()
 
     def commit_and_push(

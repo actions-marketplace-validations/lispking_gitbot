@@ -8,11 +8,86 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+# 配置默认值唯一来源：与 config.example.yml 保持一致（测试校验两者不漂移）。
+# 调用点不要再写一份字面量默认值；Settings.get 找不到键时回退到这里。
+DEFAULTS: dict[str, Any] = {
+    "workflow": {
+        "steps_per_run": 1,
+        "auto_chain": True,
+        "chain_max_steps": 30,
+        "brainstorm_every_n_runs": 4,
+        "max_run_seconds": 5400,
+    },
+    "context": {"token_budget": 3000},
+    "budget": {
+        "max_tokens_per_issue": 2000000,
+        "max_usd_per_issue": 25.0,
+        "usd_per_1m_tokens": 2.0,
+    },
+    "digest": {"enabled": True, "interval_hours": 168},
+    "review": {
+        "max_rounds": 20,
+        "stagnant_rounds": 2,
+        "require_all_approvals": True,
+        "skip_for_bugs": True,
+        "auto_resolve_stalemate": True,
+        "diff_review": True,
+    },
+    "policy": {
+        "autonomy": "full",
+        "auto_triage": True,
+        "triage_batch": 3,
+        "fast_track_subtasks": True,
+        "auto_file_bugs": True,
+        "redteam_auto_file": True,
+        "redteam_file_cap": 10,
+        "auto_create_pr": True,
+        "auto_merge": True,
+        "ci_wait_seconds": 600,
+        "auto_revert_on_red_main": True,
+        "revert_lookback": 8,
+        "max_fix_cycles": 25,
+        "pr_self_heal": True,
+    },
+    "implementation": {
+        "mode": "codex",
+        "codex_sandbox": "danger-full-access",
+        "codex_wire_api": "chat",
+        "codex_timeout_seconds": 3600,
+        "codex_extra_flags": "",
+        "cli_command": "",
+        "cli_timeout_seconds": 3000,
+        "max_agent_turns": 150,
+        "turn_timeout": 120,
+    },
+    "quality": {
+        "test_command": "",
+        "lint_command": "",
+        "timeout_seconds": 600,
+        "commit_wip_on_failure": True,
+    },
+    "labels": {
+        "target": "gitbot:target",
+        "idea": "gitbot:idea",
+        "bug": "gitbot:bug",
+        "subtask": "gitbot:subtask",
+        "parent": "gitbot:parent",
+        "in_progress": "gitbot:working",
+        "done": "gitbot:done",
+        "needs_human": "gitbot:needs-human",
+        "triaged": "gitbot:triaged",
+        "report": "gitbot:report",
+    },
+}
+
+_MISSING = object()
 
 # 模板代码所在位置：action 依赖模式下由 GITBOT_CODE_ROOT 指向 action 包目录
 CODE_ROOT = Path(os.environ.get("GITBOT_CODE_ROOT") or Path(__file__).resolve().parents[2])
@@ -43,12 +118,39 @@ class Settings:
     raw: dict[str, Any] = field(default_factory=dict)
 
     def get(self, dotted: str, default: Any = None) -> Any:
-        node: Any = self.raw
-        for part in dotted.split("."):
-            if not isinstance(node, dict) or part not in node:
-                return default
-            node = node[part]
+        node = _dig(self.raw, dotted)
+        if node is _MISSING or node is None:
+            node = _dig(DEFAULTS, dotted)  # 缺键/显式 null：回退集中默认值，避免调用点各写一份
+        if node is _MISSING:
+            return default
         return node
+
+
+def _dig(node: Any, dotted: str) -> Any:
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return _MISSING
+        node = node[part]
+    return node
+
+
+def _flatten_keys(node: Any, prefix: str = "") -> set[str]:
+    keys: set[str] = set()
+    if isinstance(node, dict):
+        for k, v in node.items():
+            dot = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, dict) and v:
+                keys |= _flatten_keys(v, dot)
+            else:
+                keys.add(dot)
+    return keys
+
+
+def _warn_unknown_keys(raw: dict[str, Any]) -> None:
+    """配置写错 key（拼写错误）不再静默失效：对未识别的项打到 stderr。"""
+    known = _flatten_keys(DEFAULTS)
+    for key in sorted(_flatten_keys(raw) - known):
+        print(f"[gitbot] 未识别的配置项（已忽略）：{key}", file=sys.stderr)
 
 
 def _load_yaml(path: Path) -> dict[str, Any]:
@@ -76,6 +178,7 @@ def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]
 
 def load_settings() -> Settings:
     raw = _deep_merge(_load_yaml(EXAMPLE_PATH), _load_yaml(CONFIG_PATH))
+    _warn_unknown_keys(raw)
 
     base_url = os.environ.get("GITBOT_BASE_URL", "").rstrip("/")
     api_key = os.environ.get("GITBOT_API_KEY", "")

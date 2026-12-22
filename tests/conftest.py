@@ -92,9 +92,12 @@ class FakeGH:
         self.merge_commit_titles: list = []
         self.commit_messages: list[str] = []  # commit_and_push 的消息记录（勿与 list_commits 混用）
         self.commit_roles: list = []
+        self.comments_since_calls: list[tuple] = []  # (issue号, since) 记录：断言增量拉取
+        self.list_calls: list[tuple] = []  # (labels, state) 记录：断言列表请求次数
         self._cid = 1000
 
     def list_issues(self, labels=None, state="open"):
+        self.list_calls.append((tuple(labels or ()), state))
         out = [
             i for i in self.issues.values()
             if state == "all" or i.get("state", "open") == "open"
@@ -106,7 +109,8 @@ class FakeGH:
     def get_issue(self, n):
         return self.issues[n]
 
-    def get_comments(self, n):
+    def get_comments(self, n, since=None):
+        self.comments_since_calls.append((n, since))
         return self.comments.get(n, [])
 
     def add_comment(self, n, body, cid=None, association="OWNER"):
@@ -200,7 +204,7 @@ class FakeGH:
     def get_ci_failures(self, ref):
         return list(self.ci_failures)
 
-    def get_pr_diff(self, number, max_chars=20000):
+    def get_pr_diff(self, number):
         return getattr(self, "pr_diff", "diff --git a/x.py b/x.py\n+ok")
 
     def get_ci_state(self, ref):

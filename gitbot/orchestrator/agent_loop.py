@@ -271,6 +271,27 @@ def _codex_home() -> Path:
     return home
 
 
+def _toml_str(value: Any) -> str:
+    """TOML 基本字符串字面量：转义反斜杠/引号/换行等控制字符，防配置注入/写坏。"""
+    out: list[str] = []
+    for ch in str(value):
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ord(ch) < 0x20:
+            continue  # 其余控制字符直接丢弃
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
 def ensure_codex_config(settings: Settings) -> Path:
     """生成 Codex 用户级配置（model_providers 只能放用户级 config.toml）。
 
@@ -284,16 +305,16 @@ def ensure_codex_config(settings: Settings) -> Path:
     cfg = home / "config.toml"
     cfg.write_text(
         "# 由 GitBot 自动生成，勿手改（每次运行覆盖）\n"
-        f'model = "{settings.model}"\n'
-        f'model_provider = "{provider}"\n'
+        f"model = {_toml_str(settings.model)}\n"
+        f"model_provider = {_toml_str(provider)}\n"
         'approval_policy = "never"\n'
-        f'sandbox_mode = "{sandbox}"\n'
+        f"sandbox_mode = {_toml_str(sandbox)}\n"
         "\n"
         f"[model_providers.{provider}]\n"
         'name = "GitBot gateway"\n'
-        f'base_url = "{settings.base_url}"\n'
+        f"base_url = {_toml_str(settings.base_url)}\n"
         'env_key = "GITBOT_API_KEY"\n'
-        f'wire_api = "{wire_api}"\n'
+        f"wire_api = {_toml_str(wire_api)}\n"
         "\n"
         "# 密钥生命周期：codex 的 shell 工具拿不到任何凭据（API 层单独经 env_key 取 key）\n"
         "[shell_environment_policy]\n"

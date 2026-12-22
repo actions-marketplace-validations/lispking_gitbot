@@ -5,8 +5,10 @@ from gitbot.orchestrator.state import BotState, Phase
 
 
 def test_estimate_tokens_and_box_priority():
-    assert estimate_tokens("hello world") == 5
-    out = box([("高优先级", 10), ("低优先级", 1), ("中", 5)], 3)
+    # 英文约 4 字符/token；CJK 约 1 字符/token（旧实现一律 len//2 会把英文高估约一倍）
+    assert estimate_tokens("hello world") == 3
+    assert estimate_tokens("高优先级") == 4
+    out = box([("高优先级", 4), ("低优先级", 4), ("中", 1)], 5)
     assert "高优先级" in out and "中" in out and "低优先级" not in out
     assert "丢弃" in out
 

@@ -17,7 +17,7 @@ workflow:
   max_run_seconds: 5400
 
 context:
-  # 上下文装箱预算（估算 token，约 2 字符/token）。需求/评审/修复上下文按优先级装入，超出部分丢弃并标注
+  # 上下文装箱预算（估算 token：CJK 约 1 字符/token，英文约 4 字符/token）。需求/评审/修复上下文按优先级装入，超出部分丢弃并标注
   token_budget: 3000
 
 budget:
