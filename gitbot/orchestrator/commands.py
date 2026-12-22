@@ -17,7 +17,41 @@ class CommandsMixin:
 
     def _is_authorized(self, comment: dict[str, Any]) -> bool:
         """指令权限：只有仓库所有者/成员/协作者可驱动流水线。"""
-        return comment.get("author_association") in self._AUTHORIZED_ASSOCIATIONS
+        assoc = comment.get("author_association")
+        return isinstance(assoc, str) and assoc in self._AUTHORIZED_ASSOCIATIONS
+
+    @staticmethod
+    def _comment_id(comment: dict[str, Any]) -> int | None:
+        """安全解析评论 id；缺失、非正整数或超长非数字一律视为无效。"""
+        raw = comment.get("id")
+        if isinstance(raw, bool):
+            return None
+        try:
+            cid = int(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return cid if cid > 0 else None
+
+    @staticmethod
+    def _comment_body(comment: dict[str, Any]) -> str:
+        body = comment.get("body")
+        return body.strip() if isinstance(body, str) else ""
+
+    @staticmethod
+    def _label_names(issue: Any) -> list[str]:
+        """容错提取 label 名称，忽略非列表/畸形条目。"""
+        if not isinstance(issue, dict):
+            return []
+        labels = issue.get("labels")
+        if not isinstance(labels, (list, tuple)):
+            return []
+        names: list[str] = []
+        for lbl in labels:
+            if isinstance(lbl, dict) and isinstance(lbl.get("name"), str):
+                names.append(lbl["name"])
+            elif isinstance(lbl, str):
+                names.append(lbl)
+        return names
 
     def _consume(self, state: BotState, issue_num: int, cid: int) -> None:
         key = f"{issue_num}:{cid}"
@@ -41,13 +75,17 @@ class CommandsMixin:
         """
         key = str(num)
         cursor = state.comments_since.get(key)
+        if not isinstance(cursor, str):
+            cursor = None
         for c in comments:
-            cid = int(c.get("id", 0))
-            body = (c.get("body") or "").strip()
-            if body.startswith("/gitbot") and f"{num}:{cid}" not in state.consumed_comments:
+            cid = self._comment_id(c)
+            body = self._comment_body(c)
+            if body.startswith("/gitbot") and (
+                cid is None or f"{num}:{cid}" not in state.consumed_comments
+            ):
                 break
             ts = c.get("updated_at") or c.get("created_at")
-            if isinstance(ts, str) and ts > (cursor or ""):
+            if isinstance(ts, str) and (cursor is None or ts > cursor):
                 cursor = ts
         if cursor:
             state.comments_since[key] = cursor
@@ -63,10 +101,12 @@ class CommandsMixin:
         comments = self._fetch_comments_since(state, num)
         pending: list[tuple[int, str, str, str]] = []
         for c in comments:
-            cid = int(c.get("id", 0))
+            cid = self._comment_id(c)
+            if cid is None:
+                continue
             if f"{num}:{cid}" in state.consumed_comments:
                 continue
-            body = (c.get("body") or "").strip()
+            body = self._comment_body(c)
             if not body.startswith("/gitbot"):
                 continue
             if not self._is_authorized(c):
@@ -92,9 +132,9 @@ class CommandsMixin:
                 f"- 消耗：tokens {state.cost_tokens_in}+{state.cost_tokens_out}，估算 ${state.cost_usd}",
                 f"- 过程文档：`gitbot/docs/issue-{num}/`",
             ]
-        elif issue is not None:
-            names = ", ".join(lbl["name"] for lbl in issue.get("labels", []))
-            lines.append(f"- issue：#{issue['number']}　标签：{names or '（无）'}")
+        elif isinstance(issue, dict):
+            names = ", ".join(self._label_names(issue))
+            lines.append(f"- issue：#{num}　标签：{names or '（无）'}")
             lines.append("- 状态：非活动（被 needs-human 挂起或未接管）；`/gitbot retry` 可恢复")
         else:
             lines.append(f"- 当前无活动 issue（阶段 `{state.phase.value}`）")
@@ -186,9 +226,10 @@ class CommandsMixin:
         """空闲时响应 needs-human（挂起）issue 上的指令；retry 会恢复其自动流程。"""
         try:
             if open_issues is not None:
+                items = open_issues if isinstance(open_issues, (list, tuple)) else []
                 parked = [
-                    i for i in open_issues
-                    if self.labels["needs_human"] in {lbl["name"] for lbl in i.get("labels", [])}
+                    i for i in items
+                    if self.labels["needs_human"] in self._label_names(i)
                 ]
             else:
                 parked = self.gh.list_issues(labels=[self.labels["needs_human"]])
@@ -196,7 +237,9 @@ class CommandsMixin:
             return False
         acted = False
         for issue in parked:
-            num = issue["number"]
+            num = issue.get("number") if isinstance(issue, dict) else None
+            if not isinstance(num, int) or isinstance(num, bool) or num <= 0:
+                continue
             try:
                 pending, comments = self._pending_commands(state, num)
             except GithubAPIError:

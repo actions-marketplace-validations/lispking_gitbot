@@ -170,3 +170,37 @@ def test_commands_run_chronologically_latest_wins(machine_factory, fake_gh, sett
     assert m._dispatch_commands(st) == "handled"
     assert st.phase is Phase.IMPLEMENT, "最新指令 approve 应生效"
     assert "7:801" in st.consumed_comments and "7:802" in st.consumed_comments
+
+
+def test_malformed_comment_ids_and_bodies_tolerated(machine_factory, fake_gh, make_state):
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open",
+                         "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = make_state(phase=Phase.IMPLEMENT)
+    fake_gh.comments[7] = [
+        {"id": "bad", "body": "/gitbot status", "author_association": "OWNER"},
+        {"id": "9" * 5000, "body": "/gitbot status", "author_association": "OWNER"},
+        {"id": 901, "body": 123, "author_association": ["OWNER"]},
+        {"id": 902, "body": "/gitbot stop", "author_association": "OWNER"},
+    ]
+    assert m._dispatch_commands(st) == "handled"
+    assert st.phase is Phase.DONE
+
+
+def test_malformed_labels_tolerated_in_status_and_sweep(machine_factory, fake_gh, make_state):
+    from gitbot.orchestrator.state import BotState
+
+    m = machine_factory()
+    make_state(phase=Phase.TEST)
+    report = m._status_report(
+        BotState(),
+        {"number": 45, "labels": ["bad", None, {"name": 5}, {"name": "gitbot:bug"}]},
+    )
+    assert "gitbot:bug" in report and "非活动" in report
+    fake_gh.issues[45] = {
+        "number": 45, "title": "挂起", "body": "y", "state": "open",
+        "labels": [None, "bad", {"name": 5}, {"name": "gitbot:needs-human"}],
+    }
+    fake_gh.add_comment(45, "/gitbot status", cid=910)
+    assert m._sweep_parked_commands(BotState(), [fake_gh.issues[45]]) is False
+    assert "非活动" in fake_gh.comments[45][-1]["body"]
