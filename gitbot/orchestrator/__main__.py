@@ -67,13 +67,15 @@ def main() -> None:
                         state.error_streak = 0
     finally:
         machine.finish(state)
-        save_state(state)
+        save_state(state)  # 先落盘：后续 git 全失败时，快照脚本仍能抢救最新状态
         pushed = False
         for attempt in range(3):
             try:
                 gh.configure_git()
-                gh.checkout_base()
-                # 只提交状态与文档，防止 agent 半成品 WIP 混入基线
+                # 崩溃时工作区可能停在功能分支且带脏文件（agent 半成品/状态文件都会阻塞普通
+                # checkout）：强制切回基线，再从内存重写最新状态并只提交状态与文档
+                gh.checkout_base(force=True)
+                save_state(state)  # 强制切换会用基线版本覆盖 state.json，切回后须重写
                 gh.commit_and_push(
                     "chore: gitbot state update [gitbot]",
                     paths=["gitbot/state", "gitbot/docs"],

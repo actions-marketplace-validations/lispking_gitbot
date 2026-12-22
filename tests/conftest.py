@@ -205,7 +205,7 @@ class FakeGH:
     def discard_worktree(self):
         self.discarded += 1
 
-    def checkout_base(self):
+    def checkout_base(self, force=False):
         pass
 
     def list_open_prs(self):

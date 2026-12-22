@@ -657,6 +657,10 @@ class Github:
         else:
             self._git("checkout", "-B", name)
 
-    def checkout_base(self) -> None:
-        self._git("checkout", self.branch)
+    def checkout_base(self, force: bool = False) -> None:
+        """切回基线并同步远端；force=True 丢弃已跟踪文件的本地改动（崩溃恢复用）。"""
+        if force:
+            self._git("checkout", "-f", self.branch)
+        else:
+            self._git("checkout", self.branch)
         self._git("pull", "origin", self.branch)

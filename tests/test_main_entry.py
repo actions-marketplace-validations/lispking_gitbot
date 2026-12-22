@@ -10,17 +10,18 @@ from gitbot.orchestrator.state import BotState, Phase
 
 
 def _patch_entry(monkeypatch, settings, *, push, state=None, run_error=None):
+    events: list[tuple] = []
     monkeypatch.setattr(entry, "load_settings", lambda: settings)
     monkeypatch.setattr(entry, "ensure_workspace", lambda: None)
     monkeypatch.setattr(entry, "Github", lambda: SimpleNamespace(
         comment=lambda *a: None,
         configure_git=lambda: None,
-        checkout_base=lambda: None,
+        checkout_base=lambda *a, **k: events.append(("checkout", k)),
         commit_and_push=push,
     ))
     monkeypatch.setattr(entry, "LLM", lambda _s: object())
     monkeypatch.setattr(entry, "load_state", lambda: state if state is not None else BotState())
-    monkeypatch.setattr(entry, "save_state", lambda _st: None)
+    monkeypatch.setattr(entry, "save_state", lambda _st: events.append(("save",)))
     ran = []
     parked = []
 
@@ -41,7 +42,7 @@ def _patch_entry(monkeypatch, settings, *, push, state=None, run_error=None):
             pass
 
     monkeypatch.setattr(entry, "Machine", DummyMachine)
-    return ran, parked
+    return ran, parked, events
 
 
 def test_main_rejects_negative_steps(monkeypatch, settings):
@@ -70,7 +71,7 @@ def test_main_parks_issue_after_repeated_errors(monkeypatch, settings):
     monkeypatch.setenv("GITBOT_STEPS", "1")
     settings.raw["workflow"] = {"error_park_threshold": 3}
     st = BotState(phase=Phase.ANALYZE, issue_number=12, issue_title="x", error_streak=2)
-    _ran, parked = _patch_entry(
+    _ran, parked, _events = _patch_entry(
         monkeypatch, settings, push=lambda *a, **k: True, state=st, run_error=RuntimeError("boom")
     )
     with pytest.raises(SystemExit) as exc:
@@ -85,7 +86,7 @@ def test_main_keeps_issue_active_below_error_threshold(monkeypatch, settings):
     monkeypatch.setenv("GITBOT_STEPS", "1")
     settings.raw["workflow"] = {"error_park_threshold": 3}
     st = BotState(phase=Phase.ANALYZE, issue_number=12, issue_title="x")
-    _ran, parked = _patch_entry(
+    _ran, parked, _events = _patch_entry(
         monkeypatch, settings, push=lambda *a, **k: True, state=st, run_error=RuntimeError("boom")
     )
     with pytest.raises(SystemExit) as exc:
@@ -106,7 +107,7 @@ def test_main_resets_error_streak_on_success(monkeypatch, settings):
 def test_main_auto_chain_uses_chain_cap(monkeypatch, settings):
     monkeypatch.delenv("GITBOT_STEPS", raising=False)
     settings.raw["workflow"] = {"steps_per_run": 5, "auto_chain": True, "chain_max_steps": 30}
-    ran, _ = _patch_entry(monkeypatch, settings, push=lambda *a, **k: True)
+    ran, _, _events = _patch_entry(monkeypatch, settings, push=lambda *a, **k: True)
     entry.main()
     assert ran == [30]
 
@@ -114,7 +115,7 @@ def test_main_auto_chain_uses_chain_cap(monkeypatch, settings):
 def test_main_without_auto_chain_uses_steps_per_run(monkeypatch, settings):
     monkeypatch.delenv("GITBOT_STEPS", raising=False)
     settings.raw["workflow"] = {"steps_per_run": 5, "auto_chain": False, "chain_max_steps": 30}
-    ran, _ = _patch_entry(monkeypatch, settings, push=lambda *a, **k: True)
+    ran, _, _events = _patch_entry(monkeypatch, settings, push=lambda *a, **k: True)
     entry.main()
     assert ran == [5]
 
@@ -122,6 +123,16 @@ def test_main_without_auto_chain_uses_steps_per_run(monkeypatch, settings):
 def test_main_explicit_steps_env_wins(monkeypatch, settings):
     monkeypatch.setenv("GITBOT_STEPS", "7")
     settings.raw["workflow"] = {"steps_per_run": 5, "auto_chain": True, "chain_max_steps": 30}
-    ran, _ = _patch_entry(monkeypatch, settings, push=lambda *a, **k: True)
+    ran, _, _events = _patch_entry(monkeypatch, settings, push=lambda *a, **k: True)
     entry.main()
     assert ran == [7]
+
+
+def test_main_forces_base_checkout_then_saves_state(monkeypatch, settings):
+    """崩溃恢复：先强制切回基线，再从内存重写状态后提交；初始落盘保留给快照脚本兜底。"""
+    monkeypatch.setenv("GITBOT_STEPS", "0")
+    st = BotState(phase=Phase.ANALYZE, issue_number=3)
+    _ran, _parked, events = _patch_entry(monkeypatch, settings, push=lambda *a, **k: True, state=st)
+    entry.main()
+    assert [e[0] for e in events] == ["save", "checkout", "save"], "须在强制 checkout 后重写状态再提交"
+    assert events[1][1].get("force") is True

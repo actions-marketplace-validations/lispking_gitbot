@@ -3,6 +3,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from gitbot.orchestrator.github_ops import Github, GithubAPIError
 
 
@@ -132,6 +134,26 @@ def test_paths_commit_discards_staged_wip(tmp_path, monkeypatch):
     assert "state.json" in files and "wip_code.py" not in files
     staged = _git(work, "diff", "--cached", "--name-only").stdout
     assert "wip_code.py" not in staged, "暂存区应被清理"
+
+
+def test_checkout_base_force_discards_conflicting_wip(tmp_path, monkeypatch):
+    """崩溃恢复：功能分支已有提交且脏文件阻塞普通 checkout 时，force=True 须能切回基线。"""
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    _git(work, "push", "origin", "main")
+    _git(work, "checkout", "-b", "gitbot/issue-7")
+    (work / "base.txt").write_text("branch change")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "impl")
+    _git(work, "push", "origin", "gitbot/issue-7")
+    (work / "base.txt").write_text("dirty wip")  # 未提交 WIP，阻塞普通 checkout
+    with pytest.raises(RuntimeError):
+        gh.checkout_base()
+    gh.checkout_base(force=True)
+    assert _git(work, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() == "main"
+    assert (work / "base.txt").read_text() == "base"
 
 
 def test_merge_pr_returns_false_on_not_mergeable_status(tmp_path, monkeypatch):
