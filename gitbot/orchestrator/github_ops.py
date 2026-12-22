@@ -461,7 +461,7 @@ class Github:
                     "-c", "commit.gpgsign=false",
                     *args,
                 ],
-                cwd=os.environ.get("GITHUB_WORKSPACE", "."),
+                cwd=os.environ.get("GITHUB_WORKSPACE") or ".",
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -595,7 +595,7 @@ class Github:
         self._fresh_askpass()  # push 前现做凭据：不给 agent 留篡改窗口
         ref = branch or self.branch
         if paths is not None:
-            base = os.environ.get("GITHUB_WORKSPACE", ".")
+            base = os.environ.get("GITHUB_WORKSPACE") or "."
             self._git("reset", check=False)  # 清掉 agent 暂存的 WIP，只提交限定路径
             existing = [p for p in paths if os.path.exists(os.path.join(base, p))]
             if existing:

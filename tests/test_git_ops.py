@@ -522,3 +522,27 @@ def test_github_request_rejects_non_dict_headers(tmp_path, monkeypatch):
         assert "headers" in str(exc)
     else:
         raise AssertionError("非对象 headers 须显式拒绝")
+
+
+def test_github_client_falls_back_to_cwd_when_workspace_env_empty(monkeypatch):
+    from gitbot.orchestrator import github_ops as gops
+
+    seen = {}
+
+    class _Proc:
+        returncode = 23
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        seen["cwd"] = kw.get("cwd")
+        return _Proc()
+
+    monkeypatch.setenv("GITHUB_WORKSPACE", "")
+    monkeypatch.setattr(gops.subprocess, "run", fake_run)
+    gh = Github()
+    try:
+        gh._git("status")
+    except RuntimeError:
+        pass
+    assert seen["cwd"] == "."
