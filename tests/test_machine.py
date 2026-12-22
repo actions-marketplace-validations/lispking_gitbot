@@ -1314,7 +1314,7 @@ def test_safety_net_files_bug_even_when_revert_fails(machine_factory, fake_gh, s
 
 def test_digest_posts_when_due_and_resets_stats(machine_factory, fake_gh, settings):
     """到点出报表（report 标签不进流水线），出完清零统计。"""
-    from datetime import UTC, datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     fake_gh.issues[95] = {
         "number": 95, "title": "x", "body": "y", "state": "open",
@@ -1322,7 +1322,7 @@ def test_digest_posts_when_due_and_resets_stats(machine_factory, fake_gh, settin
     }
     m = machine_factory()
     st = BotState()
-    old = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old = (datetime.now(timezone.utc) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
     st.last_digest_at = old
     st.stats = {"issues_closed": 2, "tokens_in": 100, "tokens_out": 50, "usd": 0.001}
     m.run(st, steps=1)  # 空闲 → 出报表后空转停链
@@ -1337,14 +1337,14 @@ def test_digest_posts_when_due_and_resets_stats(machine_factory, fake_gh, settin
 
 def test_digest_grace_period_and_interval(machine_factory, fake_gh, settings):
     """首次见到只起算观察期；间隔未到不出报。"""
-    from datetime import UTC, datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     m = machine_factory()
     st = BotState()
     assert m._maybe_post_digest(st) is False and st.last_digest_at, "首次不出零数据报"
     assert not any("gitbot:report" in labels for _n, _t, labels in fake_gh.created)
 
-    st.last_digest_at = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st.last_digest_at = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     assert m._maybe_post_digest(st) is False, "间隔未到不得出报"
 
 
@@ -1481,11 +1481,11 @@ def test_triage_injection_tell_forces_low_confidence(fake_llm):
 
 def test_digest_report_body_contains_period_numbers(machine_factory, fake_gh, settings):
     """报表正文必须真实渲染区间指标（数字坏了要红，不是只看标签）。"""
-    from datetime import UTC, datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     m = machine_factory()
     st = BotState()
-    st.last_digest_at = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st.last_digest_at = (datetime.now(timezone.utc) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
     st.stats = {"issues_closed": 2, "tokens_in": 100, "tokens_out": 50, "fix_rounds": 3, "usd": 0.5}
     assert m._maybe_post_digest(st) is True
     report = next(fake_gh.issues[n] for n, _t, labels in fake_gh.created if "gitbot:report" in labels)
@@ -1534,7 +1534,7 @@ def test_revert_records_and_falls_back_when_tracking_issue_fails(machine_factory
 
 def test_digest_create_failure_does_not_crash(machine_factory, fake_gh, settings, monkeypatch):
     """出报 API 失败：不炸断链式续跑，统计保留并入下期。"""
-    from datetime import UTC, datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     def boom(*a, **k):
         raise GithubAPIError("-> 500", 500)
@@ -1542,7 +1542,7 @@ def test_digest_create_failure_does_not_crash(machine_factory, fake_gh, settings
     monkeypatch.setattr(fake_gh, "create_issue", boom)
     m = machine_factory()
     st = BotState()
-    st.last_digest_at = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st.last_digest_at = (datetime.now(timezone.utc) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
     st.stats = {"issues_closed": 1}
     assert m._maybe_post_digest(st) is False
     assert st.stats == {"issues_closed": 1}, "本期未出报：累计并入下期"
@@ -1922,7 +1922,7 @@ def test_diff_unreadable_parks_fail_closed(machine_factory, fake_gh, settings, m
 
 def test_full_session_integration(machine_factory, fake_gh, settings, fake_llm, stub_agents, monkeypatch):
     """全链路演练：一次链式运行里走完 分诊→拆分(带依赖)→双子任务→评估合并→父任务收尾→周期报表。"""
-    from datetime import UTC, datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     from gitbot.orchestrator import bots
     from gitbot.orchestrator.state import BotState
@@ -1943,7 +1943,7 @@ def test_full_session_integration(machine_factory, fake_gh, settings, fake_llm, 
     monkeypatch.setattr(bots, "analyst_bot", analyst_with_split)
     m = machine_factory()
     st = BotState()
-    st.last_digest_at = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st.last_digest_at = (datetime.now(timezone.utc) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
     m.run(st, steps=40)
 
     # 分诊接管

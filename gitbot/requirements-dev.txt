@@ -1,2 +1,3 @@
 pytest>=8.3.0,<10.0
+tomli>=2.0; python_version < "3.11"  # 3.10 无标准库 tomllib，测试读 TOML 用回退
 ruff==0.17.8  # 钉版本：lint 规则集随版本漂移，升级 ruff 需显式处理新规则

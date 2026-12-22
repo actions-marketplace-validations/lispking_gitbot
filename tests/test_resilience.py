@@ -295,11 +295,11 @@ def test_llm_tool_loop_rejects_empty_choices():
 
 
 def test_digest_tolerates_malformed_stats(machine_factory, fake_gh, settings):
-    from datetime import UTC, datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     m = machine_factory()
     st = BotState()
-    st.last_digest_at = (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st.last_digest_at = (datetime.now(timezone.utc) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
     st.stats = {"issues_closed": "bad", "tokens_in": None, "tokens_out": float("inf"),
                 "fix_rounds": -2, "usd": "oops"}
     assert m._maybe_post_digest(st) is True

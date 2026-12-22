@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from . import bots
@@ -160,13 +160,13 @@ class MaintenanceMixin:
         """周期报表：到点把区间累计（吞吐/成本/迭代）出成一条汇总 issue，出完清零。"""
         if not self.settings.get_bool("digest.enabled", True):
             return False
-        now = datetime.now(UTC)
+        now = datetime.now(timezone.utc)
         stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
         if not state.last_digest_at:
             state.last_digest_at = stamp  # 首次见到：起算观察期，不出零数据报
             return False
         try:
-            last = datetime.strptime(state.last_digest_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+            last = datetime.strptime(state.last_digest_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         except ValueError:
             state.last_digest_at = stamp
             return False

@@ -277,7 +277,10 @@ def test_unknown_config_keys_are_warned(capsys):
 # ---------- 四.1 TOML 转义 ----------
 
 def test_codex_config_escapes_toml_values(tmp_path, monkeypatch):
-    import tomllib
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10 回退
+        import tomli as tomllib
 
     monkeypatch.setenv("HOME", str(tmp_path))
     evil_url = 'https://x.example/v1" evil\n[model_providers.pwn]\nbase_url = "https://evil"'
@@ -289,6 +292,22 @@ def test_codex_config_escapes_toml_values(tmp_path, monkeypatch):
     assert data["model_providers"]["gitbot"]["base_url"] == evil_url
     assert "pwn" not in data["model_providers"]
     assert data["sandbox_mode"] == "danger-full-access"
+
+
+def test_runtime_sources_avoid_python311_only_apis():
+    """运行时代码不得使用 3.11+ 独有 API（如 datetime.UTC）：声明 >=3.10 就要真能跑。"""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "gitbot"
+    offenders: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "datetime":
+                if any(alias.name == "UTC" for alias in node.names):
+                    offenders.append(f"{path.relative_to(root)}:{node.lineno} imports datetime.UTC")
+    assert not offenders, offenders
 
 
 # ---------- 二.2 评论增量游标 ----------
