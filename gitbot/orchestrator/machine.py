@@ -292,30 +292,35 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         triaged = self._triage_new_issues(state, open_issues)
         issue = self._pick_issue(state, open_issues)
         if issue:
-            ck = state.checkpoints.pop(str(issue["number"]), None)
+            num = _issue_number(issue.get("number"))
+            if num is None:
+                return triaged or safety or digest
+            raw_title = issue.get("title")
+            title = raw_title if isinstance(raw_title, str) else ""
+            ck = state.checkpoints.pop(str(num), None)
             if ck:
                 # 断点续跑：恢复阶段与产物（retry 视为人工接受继续，清零成本与修复计数）
-                state.issue_number = issue["number"]
-                state.issue_title = issue["title"]
+                state.issue_number = num
+                state.issue_title = title
                 self._restore_checkpoint(state, ck)
-                state.heal_attempts[str(issue["number"])] = 0  # 续跑视为重新开始自愈预算
+                state.heal_attempts[str(num)] = 0  # 续跑视为重新开始自愈预算
                 if state.phase is Phase.DONE:
                     # 终局断点不再重新占用 working 标签，避免遗留 stale label
-                    self.gh.remove_label(issue["number"], self.labels["in_progress"])
+                    self.gh.remove_label(num, self.labels["in_progress"])
                     state.note(Phase.DONE, "断点已完成，清理残留标签")
                     return True
-                self.gh.add_labels(issue["number"], [self.labels["in_progress"]])
+                self.gh.add_labels(num, [self.labels["in_progress"]])
                 self.gh.comment(
-                    issue["number"],
+                    num,
                     f"🔁 已从断点恢复自动流程（阶段 `{state.phase.value}`），成本/修复计数已重置。",
                 )
                 state.note(state.phase, "断点续跑")
                 return True
-            reset_for_new_issue(state, issue["number"], issue["title"])
+            reset_for_new_issue(state, num, title)
             names = set(self._label_names(issue))
             if self.labels["bug"] in names:
                 state.artifacts["is_bug"] = True
-            self.gh.add_labels(issue["number"], [self.labels["in_progress"]])
+            self.gh.add_labels(num, [self.labels["in_progress"]])
             if self.labels["subtask"] in names and self.settings.get_bool("policy.fast_track_subtasks", True):
                 # 子任务快速通道：拆分时已带目标+验收、父任务设计已定，直接落地
                 state.artifacts["is_subtask"] = True
@@ -326,14 +331,14 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                     return True
                 state.phase = Phase.IMPLEMENT
                 self.gh.comment(
-                    issue["number"],
+                    num,
                     "🤖 GitBot 已接管本子任务，⚡ **快速通道**：继承父任务设计，直接进入实施"
                     "（跳过需求分析/设计/评审/发布准备，保留测试与红蓝对抗）。",
                 )
                 state.note(Phase.IMPLEMENT, "子任务快速通道：直接实施")
                 return True
             self.gh.comment(
-                issue["number"],
+                num,
                 f"🤖 GitBot 已接管本 issue，进入**需求分析**阶段。\n\n"
                 f"（状态机 → `{state.phase.value}`）",
             )

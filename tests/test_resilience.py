@@ -518,3 +518,13 @@ def test_restore_checkpoint_parses_quoted_boolean_policy(machine_factory):
     st = BotState()
     m._restore_checkpoint(st, {"phase": "review", "require_all_approvals": "false"})
     assert st.require_all_approvals is False, "断点恢复不得把字符串 false 当 True"
+
+
+def test_waiting_normalizes_string_issue_number_and_missing_title(machine_factory, fake_gh):
+    fake_gh.issues[77] = {"number": "77", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    assert m._waiting(st) is True
+    assert st.issue_number == 77 and isinstance(st.issue_number, int)
+    assert st.issue_title == ""
