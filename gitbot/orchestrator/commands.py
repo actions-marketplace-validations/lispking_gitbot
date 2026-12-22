@@ -82,16 +82,23 @@ class CommandsMixin:
         cursor = state.comments_since.get(key)
         if not isinstance(cursor, str):
             cursor = None
+        initial = cursor
         for c in comments:
             if not isinstance(c, dict):
                 continue
             cid = self._comment_id(c)
             body = self._comment_body(c)
+            ts = c.get("updated_at") or c.get("created_at")
             if self._is_command_body(body) and (
                 cid is None or f"{num}:{cid}" not in state.consumed_comments
             ):
+                # 旧评论被编辑后 updated_at 可能晚于后面的指令：游标不得越过未消费指令，
+                # 否则 since 过滤会永久跳过它；无法取得指令时间时保持原游标不变。
+                if isinstance(ts, str):
+                    cursor = ts if cursor is None else min(cursor, ts)
+                else:
+                    cursor = initial
                 break
-            ts = c.get("updated_at") or c.get("created_at")
             if isinstance(ts, str) and (cursor is None or ts > cursor):
                 cursor = ts
         if cursor:

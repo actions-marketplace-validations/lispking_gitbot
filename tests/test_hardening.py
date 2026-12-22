@@ -532,3 +532,15 @@ def test_save_doc_replaces_symlinked_dirs_and_files(tmp_path, monkeypatch):
     p3 = bots.save_doc(9, "z.md", "safe")
     assert not bad_docs.is_symlink() and p3.read_text(encoding="utf-8") == "safe"
     assert not (outside / "z.md").exists()
+
+
+def test_comment_cursor_does_not_skip_command_older_than_edited_comment(machine_factory):
+    st = BotState()
+    st.comments_since["61"] = "2025-12-31T00:00:00Z"
+    comments = [
+        _comment(1, "note", "2026-01-02T00:00:00Z"),  # 旧评论后编辑，时间戳晚于指令
+        _comment(2, "/gitbot approve", "2026-01-01T00:00:00Z"),
+    ]
+    m = machine_factory()
+    m._advance_cursor(st, 61, comments)
+    assert st.comments_since["61"] == "2026-01-01T00:00:00Z", "游标不得越过未消费指令的时间戳"
