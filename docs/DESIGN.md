@@ -143,7 +143,7 @@ stateDiagram-v2
 三位审核人（架构 / 安全 / DX）各自独立发言，**能看到前几轮所有人的意见**：
 
 - 每轮每人给出 `verdict: approve / revise / reject` + 具体意见
-- 汇总规则：有 reject → 修订；全 approve → 通过；其余 → 修订（`require_all_approvals: false` 时两票可通过）
+- 汇总规则：有 reject → 修订（reject 必须附证据级 finding，无证据的 reject 降级为普通意见，不阻塞早停）；全 approve → 通过；其余 → 修订（`require_all_approvals: false` 时两票可通过）
 - 达到 `review.max_rounds` 仍未通过 → 默认自动放行、分歧存档（`auto_resolve_stalemate=false` 时交人工）
 - 架构师根据意见修订设计，进入下一轮
 

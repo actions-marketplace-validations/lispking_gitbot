@@ -413,6 +413,9 @@ def reviewer_round(llm: LLM, issue: dict[str, Any], state: Any) -> dict[str, Any
     new_findings = 0
     for name, text in speeches:
         verdict, findings = parse_review_response(text)
+        if verdict == "reject" and not findings:
+            # 无证据的 reject 只是立场不是问题单：降级为普通 revise，不得绕过僵持早停
+            verdict = "revise"
         new_findings += _register_findings(state, name, state.review_round, findings)
         if verdict == "approve":
             for f in state.review_findings:

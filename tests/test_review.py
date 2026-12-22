@@ -77,6 +77,25 @@ def test_extract_payload_variants():
     assert bots._extract_payload('前缀 {"metrics": {"attempted": 3}, "findings": []}')["metrics"]["attempted"] == 3
 
 
+def test_evidence_less_reject_is_downgraded(fake_llm, make_state):
+    """只写 verdict: reject 却拿不出证据的反对票不得阻塞僵持早停。"""
+    orig = fake_llm.chat
+
+    def chat(system, user, **kw):
+        if "[prompt:reviewer_security]" in system:
+            return "verdict: reject\n感觉不行，但没有证据。"
+        return orig(system, user, **kw)
+
+    fake_llm.chat = chat
+    st = make_state(phase=Phase.REVIEW)
+    st.review_round = 1
+    st.artifacts["design_summary"] = "设计"
+    outcome = bots.reviewer_round(fake_llm, {"number": 7, "title": "x", "body": "y"}, st)
+    assert outcome["rejects"] == 0, "无证据 reject 不应计为硬性反对"
+    assert outcome["new_findings"] == 0 and outcome["open_high"] == 0
+    assert outcome["result"] == "revise"  # 仍非全票，但可被 stagnant_rounds 早停
+
+
 def test_reviewer_round_blocks_on_open_high_findings(machine_factory, fake_gh, fake_llm, make_state):
     st = make_state(phase=Phase.REVIEW)
     st.review_round = 1
