@@ -511,3 +511,10 @@ def test_prompt_and_template_reject_symlinked_directories(tmp_path, monkeypatch)
     with pytest.raises(FileNotFoundError):
         llm.load_prompt("ok")
     assert lm.read_template("ok") == ""
+
+
+def test_restore_checkpoint_parses_quoted_boolean_policy(machine_factory):
+    m = machine_factory()
+    st = BotState()
+    m._restore_checkpoint(st, {"phase": "review", "require_all_approvals": "false"})
+    assert st.require_all_approvals is False, "断点恢复不得把字符串 false 当 True"

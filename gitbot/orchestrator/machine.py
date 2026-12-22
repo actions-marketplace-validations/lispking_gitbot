@@ -18,7 +18,7 @@ from .gates import GatesMixin
 from .github_ops import Github, GithubAPIError
 from .llm import LLM
 from .maintenance import MaintenanceMixin
-from .state import BotState, Phase, reset_for_new_issue, save_state
+from .state import BotState, Phase, _state_bool, reset_for_new_issue, save_state
 
 
 def _write_doc(issue_num: int, name: str, content: str) -> None:
@@ -269,7 +269,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         )
         state.review_log = [r for r in logs if isinstance(r, dict)] if isinstance(logs, list) else []
         state.stagnant_rounds = stagnant
-        state.require_all_approvals = bool(data.get("require_all_approvals", True))
+        state.require_all_approvals = _state_bool(data.get("require_all_approvals"), True)
         state.redteam_metrics = dict(metrics) if isinstance(metrics, dict) else {}
         state.fix_attempts = 0
         # 断点续跑视为人工接受继续：清零成本与修复计数，挂起期空转不得提前触发脑洞
