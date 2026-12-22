@@ -528,3 +528,13 @@ def test_waiting_normalizes_string_issue_number_and_missing_title(machine_factor
     assert m._waiting(st) is True
     assert st.issue_number == 77 and isinstance(st.issue_number, int)
     assert st.issue_title == ""
+
+
+def test_autonomy_setting_is_normalized(machine_factory, settings):
+    m = machine_factory()
+    st = BotState()
+    st.artifacts["is_bug"] = True
+    settings.raw["policy"] = {"autonomy": "  MANUAL  "}
+    assert m._gate_allows_autobuild(st) is False
+    settings.raw["policy"] = {"autonomy": " Full "}
+    assert m._gate_allows_autobuild(st) is True

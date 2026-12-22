@@ -28,7 +28,7 @@ def _pr_number(value: Any) -> int | None:
 class GatesMixin:
     def _gate_allows_autobuild(self, state: BotState) -> bool:
         """计划门（分级自治）：是否允许不经人工批准直接实施。"""
-        autonomy = str(self.settings.get("policy.autonomy", "full"))
+        autonomy = str(self.settings.get("policy.autonomy", "full")).strip().lower()
         if autonomy == "full":
             return True
         if autonomy == "manual":
