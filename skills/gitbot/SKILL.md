@@ -43,7 +43,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issues' && (github.event.action == 'opened' || contains(join(github.event.issue.labels.*.name, ','), 'gitbot'))) ||
       (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gitbot')) ||
-      (github.event_name == 'pull_request' && github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'gitbot/')) ||
+      (github.event_name == 'pull_request' && startsWith(github.event.pull_request.head.ref, 'gitbot/')) ||
       (github.event_name == 'check_suite' && (startsWith(github.event.check_suite.head_branch, 'gitbot/') || (github.event.check_suite.conclusion == 'failure' && github.event.check_suite.head_branch == github.event.repository.default_branch))) ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && (startsWith(github.event.workflow_run.head_branch, 'gitbot/') || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_branch == github.event.repository.default_branch)))
     runs-on: ubuntu-latest

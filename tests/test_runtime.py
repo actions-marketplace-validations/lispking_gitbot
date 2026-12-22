@@ -516,3 +516,16 @@ def test_scrub_env_drops_runner_control_files(monkeypatch):
     leaked = [n for n in names if n in env]
     assert not leaked, f"runner 控制变量泄漏给 agent: {leaked}"
     assert env.get("PATH") == "/usr/bin", "普通环境变量须保留"
+
+
+def test_workflow_wakes_on_closed_gitbot_pr_without_merge():
+    """pull_request closed 事件须覆盖「人工关闭未合并」：条件不得要求 merged == true。"""
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    wf = yaml.safe_load((root / ".github" / "workflows" / "gitbot.yml").read_text())
+    cond = wf["jobs"]["orchestrate"]["if"]
+    assert "pull_request" in cond and "head.ref" in cond
+    assert "merged == true" not in cond, "关闭未合并的 gitbot PR 也要即时唤醒去挂起"
+    ex = (root / "examples" / "consumer-gitbot.yml").read_text(encoding="utf-8")
+    assert "merged == true" not in ex
