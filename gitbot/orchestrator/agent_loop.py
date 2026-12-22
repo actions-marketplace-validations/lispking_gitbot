@@ -37,6 +37,8 @@ def _record_external(task: str, result: str, seconds: float) -> None:
 WORKSPACE = Path(WORKSPACE).resolve()
 
 BLOCKED_PATTERNS = ("rm -rf /", "mkfs", ":(){", "dd if=", "shutdown", "reboot")
+# list_files 直接剪枝的目录：递归遍历 node_modules/.venv 等会拖慢 agent 每轮工具调用
+LIST_SKIP_DIRS = frozenset({"__pycache__", ".git", "node_modules", ".venv", ".gitbot-deps"})
 # 擦除面宁宽勿漏：凭证/口令/授权类环境变量一律不进 agent 进程
 SENSITIVE_ENV = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "ASKPASS", "PASSPHRASE", "NETRC", "AUTH")
 
@@ -181,15 +183,23 @@ class AgentRunner:
         base = _safe_path(path)
         if not base.exists():
             return f"目录不存在: {path}"
-        entries = []
-        for child in sorted(base.rglob("*")):
-            rel = child.relative_to(WORKSPACE)
-            if any(part in {"__pycache__", ".git", "node_modules", ".venv", ".gitbot-deps"} for part in rel.parts):
-                continue
-            if child.is_file():
+        if base.is_file():
+            return str(base.relative_to(WORKSPACE))
+        entries: list[str] = []
+        full = False
+        # os.walk 在进入目录前剪枝：不再先递归整个 node_modules/.venv 再过滤
+        for root, dirs, files in os.walk(base):
+            dirs[:] = sorted(d for d in dirs if d not in LIST_SKIP_DIRS)
+            for name in sorted(files):
+                rel = Path(root, name).relative_to(WORKSPACE)
+                if any(part in LIST_SKIP_DIRS for part in rel.parts):
+                    continue
                 entries.append(str(rel))
-            if len(entries) >= 500:
-                entries.append("... (截断)")
+                if len(entries) >= 500:
+                    entries.append("... (截断)")
+                    full = True
+                    break
+            if full:
                 break
         return "\n".join(entries) or "(空目录)"
 
@@ -198,8 +208,9 @@ class AgentRunner:
         p = _safe_path(path)
         if not p.is_file():
             return f"文件不存在: {path}"
-        text = p.read_text(encoding="utf-8", errors="replace")
-        return text[:30000]
+        # 只读前 30000 字符：大文件不再整读进内存再切片
+        with p.open("r", encoding="utf-8", errors="replace") as fh:
+            return fh.read(30000)
 
     def write_file(self, path: str, content: str) -> str:
         self._timeout_guard()
