@@ -211,9 +211,26 @@ class CommandsMixin:
                     self.gh.remove_label(num, self.labels["needs_human"])
                     state.fix_attempts = 0
                     state.heal_attempts[str(num)] = 0
-                    self.gh.comment(num, "🔁 已清除 needs-human 并重置修复计数，自动流程恢复。")
+                    hint = ""
+                    if state.phase is Phase.REVIEW:
+                        review_status = state.artifacts.get("review_status")
+                        if review_status == "stuck":
+                            hint = (
+                                "ℹ️ 当前处于审核僵持（stuck），`/gitbot retry` 不改变评审结论；"
+                                "请用 `/gitbot approve` 放行、`/gitbot revise <意见>` 打回修订，或 `/gitbot stop` 停止。"
+                            )
+                        elif review_status == "approved":
+                            hint = (
+                                "ℹ️ 当前在计划门等待人工批准，`/gitbot retry` 不会推进；"
+                                "请用 `/gitbot approve` 进入实施、`/gitbot revise <意见>` 返工，或 `/gitbot stop` 停止。"
+                            )
+                    if hint:
+                        self.gh.comment(num, hint)
+                        state.note(state.phase, "人工 retry（评审门等待中未推进，已提示）")
+                    else:
+                        self.gh.comment(num, "🔁 已清除 needs-human 并重置修复计数，自动流程恢复。")
+                        state.note(state.phase, "人工 retry")
                     self._consume(state, num, cid)
-                    state.note(state.phase, "人工 retry")
                     continue
                 if cmd == "approve":
                     if state.phase is Phase.REVIEW:

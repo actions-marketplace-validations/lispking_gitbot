@@ -39,6 +39,30 @@ def test_retry_resets_fix_counters(machine_factory, fake_gh, settings, make_stat
     assert (7, "gitbot:needs-human") in fake_gh.labels_removed
 
 
+def test_retry_reports_hint_during_stuck_review(machine_factory, fake_gh, settings, make_state):
+    """审核僵持时 retry 不改变裁决：回复真实可用的指令，不再谎称自动流程恢复。"""
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open", "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = make_state(num=7, phase=Phase.REVIEW)
+    st.artifacts["review_status"] = "stuck"
+    fake_gh.add_comment(7, "/gitbot retry", cid=14)
+    assert m._dispatch_commands(st) is None
+    body = fake_gh.comments[7][-1]["body"]
+    assert "stuck" in body and "/gitbot approve" in body and "自动流程恢复" not in body
+    assert st.phase is Phase.REVIEW and st.artifacts["review_status"] == "stuck"
+
+
+def test_retry_reports_hint_at_plan_gate(machine_factory, fake_gh, settings, make_state):
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open", "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = make_state(num=7, phase=Phase.REVIEW)
+    st.artifacts["review_status"] = "approved"
+    fake_gh.add_comment(7, "/gitbot retry", cid=15)
+    assert m._dispatch_commands(st) is None
+    body = fake_gh.comments[7][-1]["body"]
+    assert "计划门" in body and "自动流程恢复" not in body
+
+
 def test_approve_only_in_review(machine_factory, fake_gh, settings, make_state):
     m = machine_factory()
     st = make_state(phase=Phase.IMPLEMENT)
