@@ -4,10 +4,12 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from .config import STATE_DIR
@@ -19,6 +21,30 @@ EVENTS_PATH = STATE_DIR / "events.jsonl"
 # review_log 只保留最近若干条（3 位审核人 × 4 轮 = 12 条）：上下文取用只回看最近 3 轮，
 # 更早的发言在 03-review-round-*.md 文档里可查；不截断会让 state.json 随轮次无限膨胀。
 REVIEW_LOG_MAX_ENTRIES = 12
+
+
+def _remove_path(path: Path) -> None:
+    """删除任意路径条目（含符号链接/目录），用于清理被 agent 植入的异常状态路径。"""
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _prepare_parent(path: Path) -> None:
+    parent = path.parent
+    if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+        _remove_path(parent)
+    parent.mkdir(parents=True, exist_ok=True)
+
+
+def _prepare_file(path: Path) -> None:
+    """目标为符号链接/目录时先移除，真实文件保留（供追加/原子替换）。"""
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        _remove_path(path)
 
 
 def trim_review_log(state: BotState) -> None:
@@ -89,7 +115,8 @@ class BotState:
             self.history = self.history[-200:]
         # 全量事件轨迹（append-only，支持重放审计；随 state 一起提交）
         try:
-            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            _prepare_parent(EVENTS_PATH)
+            _prepare_file(EVENTS_PATH)
             payload = dict(event)
             payload["issue"] = self.issue_number
             self._rotate_events()
@@ -111,6 +138,7 @@ class BotState:
                 total -= len(lines[drop].encode("utf-8")) + 1
                 drop += 1
             tmp = EVENTS_PATH.with_name(EVENTS_PATH.name + ".tmp")
+            _prepare_file(tmp)
             tmp.write_text("\n".join(lines[drop:]) + "\n", encoding="utf-8")
             os.replace(tmp, EVENTS_PATH)
         except OSError:
@@ -153,6 +181,9 @@ def _clean_attempts(raw: Any) -> dict[str, int]:
 
 
 def load_state() -> BotState:
+    if STATE_PATH.is_symlink() or (STATE_PATH.exists() and not STATE_PATH.is_file()):
+        _prepare_file(STATE_PATH)
+        return BotState()
     if not STATE_PATH.exists():
         return BotState()
     try:
@@ -224,12 +255,14 @@ def _sanitize_value(value: Any) -> Any:
 
 
 def save_state(state: BotState) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    _prepare_parent(STATE_PATH)
+    _prepare_file(STATE_PATH)
     data = asdict(state)
     data["phase"] = state.phase.value
     data["saved_at"] = _now()
     data = _sanitize_value(data)
     tmp = STATE_PATH.with_suffix(".json.tmp")
+    _prepare_file(tmp)
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, STATE_PATH)  # 原子替换，硬杀不留半截 JSON
 

@@ -267,3 +267,49 @@ def test_get_float_handles_overflowing_int(capsys):
     )
     assert s.get_float("budget.max_usd_per_issue", 25.0, minimum=0.0) == 25.0
     assert "budget.max_usd_per_issue" in capsys.readouterr().err
+
+
+def test_state_paths_replace_symlinked_dirs_and_files(tmp_path, monkeypatch):
+    from gitbot.orchestrator import state as sm
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "victim.txt"
+    victim.write_text("KEEP", encoding="utf-8")
+
+    linked_dir = tmp_path / "state-link"
+    linked_dir.symlink_to(outside)
+    monkeypatch.setattr(sm, "STATE_DIR", linked_dir)
+    monkeypatch.setattr(sm, "STATE_PATH", linked_dir / "state.json")
+    monkeypatch.setattr(sm, "EVENTS_PATH", linked_dir / "events.jsonl")
+
+    st = BotState(issue_number=1)
+    sm.save_state(st)
+    st.note(Phase.ANALYZE, "safe state")
+    assert not linked_dir.is_symlink()
+    assert (linked_dir / "state.json").is_file()
+    assert "safe state" in (linked_dir / "events.jsonl").read_text(encoding="utf-8")
+    assert not (outside / "state.json").exists() and not (outside / "events.jsonl").exists()
+
+    # 事件文件与临时文件被替换成符号链接时不得写到指向的外部目标
+    events = linked_dir / "events.jsonl"
+    events.unlink()
+    events.symlink_to(victim)
+    tmp = linked_dir / "events.jsonl.tmp"
+    tmp.symlink_to(victim)
+    st.note(Phase.ANALYZE, "second event")
+    assert not events.is_symlink() and "second event" in events.read_text(encoding="utf-8")
+    assert victim.read_text(encoding="utf-8") == "KEEP"
+
+
+def test_load_state_rejects_symlinked_state_file(tmp_path, monkeypatch):
+    from gitbot.orchestrator import state as sm
+
+    target = tmp_path / "crafted.json"
+    target.write_text('{"phase": "done", "issue_number": 99}', encoding="utf-8")
+    link = tmp_path / "state.json"
+    link.symlink_to(target)
+    monkeypatch.setattr(sm, "STATE_PATH", link)
+    st = sm.load_state()
+    assert st.phase is Phase.WAITING_ISSUE and st.issue_number is None
+    assert not link.exists() and target.read_text(encoding="utf-8") == '{"phase": "done", "issue_number": 99}'
