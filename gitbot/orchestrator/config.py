@@ -265,7 +265,13 @@ def load_settings() -> Settings:
             "添加 GITBOT_API_KEY。"
         )
     if not model:
-        model = str(raw.get("model", "") or "deepseek-flash").strip() or "deepseek-flash"
+        raw_model = raw.get("model")
+        if isinstance(raw_model, str) and raw_model.strip():
+            model = raw_model.strip()
+        else:
+            if raw_model not in (None, ""):
+                print("⚠️ config 的 model 必须是字符串，已回退默认模型 deepseek-flash", file=sys.stderr)
+            model = "deepseek-flash"
         os.environ.setdefault("GITBOT_MODEL", model)
 
     return Settings(base_url=base_url, api_key=api_key, model=model, raw=raw)

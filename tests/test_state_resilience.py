@@ -466,3 +466,14 @@ def test_events_rotation_discards_oversized_log_without_reading(tmp_path, monkey
     st.note(Phase.ANALYZE, "fresh event")
     content = events.read_text(encoding="utf-8")
     assert "OLD_MARKER" not in content and "fresh event" in content
+
+
+def test_load_settings_rejects_non_string_model(tmp_path, monkeypatch):
+    good = tmp_path / "model.yml"
+    good.write_text("model:\n  - not\n  - a-string\n", encoding="utf-8")
+    monkeypatch.setattr(cfg, "CONFIG_PATH", good)
+    monkeypatch.setenv("GITBOT_BASE_URL", "https://gw.example.com/v1")
+    monkeypatch.setenv("GITBOT_API_KEY", "sk-test")
+    monkeypatch.delenv("GITBOT_MODEL", raising=False)
+    s = cfg.load_settings()
+    assert s.model == "deepseek-flash"
