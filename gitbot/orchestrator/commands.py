@@ -33,6 +33,17 @@ class CommandsMixin:
         return cid if cid > 0 else None
 
     @staticmethod
+    def _issue_number(value: Any) -> int | None:
+        """容错解析 issue 编号：拒绝布尔/非正数，接受数字字符串。"""
+        if isinstance(value, bool):
+            return None
+        try:
+            n = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return n if n > 0 else None
+
+    @staticmethod
     def _comment_body(comment: dict[str, Any]) -> str:
         body = comment.get("body")
         return body.strip() if isinstance(body, str) else ""
@@ -136,9 +147,14 @@ class CommandsMixin:
         return pending, comments
 
     def _status_report(self, state: BotState, issue: dict[str, Any] | None = None) -> str:
-        num = state.issue_number or (issue or {}).get("number")
+        active_num = self._issue_number(state.issue_number)
+        raw_num = issue.get("number") if isinstance(issue, dict) else None
+        issue_num = self._issue_number(raw_num)
+        active = active_num is not None and (issue is None or issue_num == active_num)
+        num = active_num if active else (issue_num if issue_num is not None else raw_num)
+        if num is None:
+            num = active_num
         lines = ["📊 **GitBot 状态**"]
-        active = state.issue_number and (issue is None or state.issue_number == issue.get("number"))
         if active:
             open_findings = [f for f in state.review_findings if f.get("status") in ("open", "reopened")]
             lines += [
@@ -253,8 +269,8 @@ class CommandsMixin:
             return False
         acted = False
         for issue in parked:
-            num = issue.get("number") if isinstance(issue, dict) else None
-            if not isinstance(num, int) or isinstance(num, bool) or num <= 0:
+            num = self._issue_number(issue.get("number")) if isinstance(issue, dict) else None
+            if num is None:
                 continue
             try:
                 pending, comments = self._pending_commands(state, num)

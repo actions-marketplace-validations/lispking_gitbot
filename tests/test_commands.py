@@ -224,3 +224,20 @@ def test_non_command_slash_prefix_and_malformed_comments_ignored(machine_factory
     replies = [c for c in fake_gh.comments[7] if isinstance(c, dict)]
     assert not any("无法识别" in c.get("body", "") for c in replies)
     assert any("GitBot 状态" in c.get("body", "") for c in replies)
+
+
+def test_parked_and_status_commands_normalize_string_issue_number(machine_factory, fake_gh):
+    fake_gh.issues[77] = {"number": "77", "title": "t", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:needs-human"}]}
+    fake_gh.comments[77] = [{"id": 5, "body": "/gitbot retry", "author_association": "OWNER",
+                             "created_at": "2026-01-01T00:00:00Z"}]
+    from gitbot.orchestrator.state import BotState
+
+    m = machine_factory()
+    st = BotState()
+    assert m._sweep_parked_commands(st, [fake_gh.issues[77]]) is True
+    assert (77, "gitbot:needs-human") in fake_gh.labels_removed
+
+    st.issue_number = 77
+    report = m._status_report(st, {"number": "77", "labels": []})
+    assert "阶段：" in report and "非活动" not in report
