@@ -414,3 +414,15 @@ def test_load_state_rejects_oversized_state_file(tmp_path, monkeypatch):
     st = sm.load_state()
     assert st.phase is Phase.WAITING_ISSUE and st.issue_number is None
     assert not sp.exists(), "超大状态文件应清理重建，避免下轮继续读取/入库"
+
+
+def test_load_state_parses_quoted_boolean_review_policy(monkeypatch, tmp_path):
+    from gitbot.orchestrator import state as sm
+
+    sp = tmp_path / "state.json"
+    monkeypatch.setattr(sm, "STATE_PATH", sp)
+    sp.write_text('{"phase": "review", "issue_number": 3, "require_all_approvals": "false"}', encoding="utf-8")
+    st = sm.load_state()
+    assert st.require_all_approvals is False, "字符串 false 不得被 bool() 误判为 True"
+    sp.write_text('{"phase": "review", "require_all_approvals": "yes"}', encoding="utf-8")
+    assert sm.load_state().require_all_approvals is True

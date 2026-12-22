@@ -164,6 +164,21 @@ def _clean_stats(raw: Any) -> dict[str, float]:
     return out
 
 
+def _state_bool(value: Any, default: bool) -> bool:
+    """状态中的布尔字段容错解析：兼容字符串 "false"/"true" 等旧值/手改值。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        norm = value.strip().lower()
+        if norm in {"true", "yes", "on", "1"}:
+            return True
+        if norm in {"false", "no", "off", "0"}:
+            return False
+    return default
+
+
 def _clean_attempts(raw: Any) -> dict[str, int]:
     """自愈轮数必须是正整数：字符串/布尔等脏值会让自愈计数加法崩溃。"""
     out: dict[str, int] = {}
@@ -228,7 +243,7 @@ def load_state() -> BotState:
             review_round=_nonneg_int(data.get("review_round")),
             review_log=[r for r in (data.get("review_log") or []) if isinstance(r, dict)],
             stagnant_rounds=_nonneg_int(data.get("stagnant_rounds")),
-            require_all_approvals=bool(data.get("require_all_approvals", True)),
+            require_all_approvals=_state_bool(data.get("require_all_approvals"), True),
             review_findings=[f for f in (data.get("review_findings") or []) if isinstance(f, dict)],
             redteam_metrics=dict(data.get("redteam_metrics") or {}),
             implement_progress=str(data.get("implement_progress", "") or ""),
