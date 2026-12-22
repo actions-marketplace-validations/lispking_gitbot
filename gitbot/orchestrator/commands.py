@@ -86,8 +86,11 @@ class CommandsMixin:
     def _advance_cursor(self, state: BotState, num: int, comments: list[dict[str, Any]]) -> None:
         """结算后推进评论游标：遇到仍未消费的 /gitbot 指令即停（绝不跳过待执行指令）。
 
-        游标取评论的 updated_at/created_at（ISO UTC 字符串可直接比较大小）；
-        没有时间戳的替身/旧数据不推进——退化为全量扫描但不丢指令。
+        游标取评论的 updated_at/created_at（ISO UTC 字符串可直接比较大小）。
+        GitHub 的 since 是闭区间（updated_at >= since，已实测）：游标可以等于边界评论
+        的时间戳，边界评论会被再次返回并由 consumed_comments 去重；与游标同秒的新评论
+        同样会被带回来，不会漏指令。没有时间戳的替身/旧数据不推进——退化为全量扫描
+        但不丢指令。
         """
         key = str(num)
         cursor = state.comments_since.get(key)

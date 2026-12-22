@@ -112,7 +112,20 @@ class FakeGH:
 
     def get_comments(self, n, since=None):
         self.comments_since_calls.append((n, since))
-        return self.comments.get(n, [])
+        items = self.comments.get(n, [])
+        if not isinstance(since, str):
+            return items
+        # 对齐 GitHub 实测语义：since 是闭区间（updated_at >= since）；无时间戳的替身评论不参与过滤
+        out = []
+        for c in items:
+            if not isinstance(c, dict):
+                out.append(c)
+                continue
+            ts = c.get("updated_at") or c.get("created_at")
+            if isinstance(ts, str) and ts < since:
+                continue
+            out.append(c)
+        return out
 
     def add_comment(self, n, body, cid=None, association="OWNER"):
         self._cid += 1

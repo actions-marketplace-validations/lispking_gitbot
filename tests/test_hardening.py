@@ -563,3 +563,20 @@ def test_comment_cursor_does_not_skip_command_older_than_edited_comment(machine_
     m = machine_factory()
     m._advance_cursor(st, 61, comments)
     assert st.comments_since["61"] == "2026-01-01T00:00:00Z", "游标不得越过未消费指令的时间戳"
+
+
+def test_inclusive_since_cursor_does_not_skip_same_second_command(machine_factory, fake_gh):
+    """GitHub since 为闭区间：边界评论重返回靠 consumed 去重，同秒新指令不得被跳过。"""
+    fake_gh.issues[63] = {"number": 63, "title": "t", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.comments[63] = [_comment(1, "/gitbot status", "2026-01-01T00:00:00Z")]
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 63, "t")
+    assert m._dispatch_commands(st) is None
+    assert st.comments_since["63"] == "2026-01-01T00:00:00Z"
+    fake_gh.comments[63].append(_comment(2, "/gitbot status", "2026-01-01T00:00:00Z"))
+    assert m._dispatch_commands(st) is None
+    assert fake_gh.comments_since_calls[-1] == (63, "2026-01-01T00:00:00Z")
+    replies = [c for c in fake_gh.comments[63] if "GitBot 状态" in c["body"]]
+    assert len(replies) == 2, "同秒新指令必须执行，且边界旧指令不得重放"
