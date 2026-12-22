@@ -27,7 +27,7 @@ DEFAULTS: dict[str, Any] = {
         "brainstorm_every_n_runs": 4,
         "max_run_seconds": 5400,
     },
-    "context": {"token_budget": 3000},
+    "context": {"token_budget": 8000},
     "budget": {
         "max_tokens_per_issue": 2000000,
         "max_usd_per_issue": 25.0,

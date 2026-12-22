@@ -17,8 +17,9 @@ workflow:
   max_run_seconds: 5400
 
 context:
-  # 上下文装箱预算（估算 token：CJK 约 1 字符/token，英文约 4 字符/token）。需求/评审/修复上下文按优先级装入，超出部分丢弃并标注
-  token_budget: 3000
+  # 上下文装箱预算（估算 token：CJK 约 1 字符/token，英文约 4 字符/token）。需求/评审/修复上下文按优先级装入，
+  # 整段装不下的截断保留前缀，剩余预算连最小片段都装不下才丢弃，末尾统一标注
+  token_budget: 8000
 
 budget:
   # 每个 issue 的 LLM 消耗上限，超限自动 park 交人工（0 = 不启用）

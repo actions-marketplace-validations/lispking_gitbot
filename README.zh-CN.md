@@ -240,7 +240,7 @@ workflow:
   max_run_seconds: 5400       # 内置循环软超时（秒）
 
 context:
-  token_budget: 3000          # 上下文装箱预算（估算 token），替代硬截断
+  token_budget: 8000          # 上下文装箱预算（估算 token）：超出截断保留前缀，再装不下才丢弃
 
 budget:
   max_tokens_per_issue: 2000000 # issue 级预算熔断（0=不启用）

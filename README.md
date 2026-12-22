@@ -243,7 +243,7 @@ workflow:
   max_run_seconds: 5400       # soft time budget for the built-in loop
 
 context:
-  token_budget: 3000          # context boxing budget (est. tokens) for prompts
+  token_budget: 8000          # context boxing budget (est. tokens); overflow is clipped before drop
 
 budget:
   max_tokens_per_issue: 2000000 # circuit breaker per issue (0 = off)

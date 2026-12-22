@@ -57,26 +57,62 @@ def _compress_tool_history(messages: list[dict[str, Any]]) -> None:
             )
 
 
+BOX_CLIP_NOTE = "\n…（已截断）"
+BOX_MIN_CLIP_TOKENS = 32
+
+
+def _clip_to_tokens(text: str, budget_tokens: int) -> str:
+    """截取能装进预算的最长前缀并标注截断；预算连最小片段都装不下返回空串。"""
+    avail = budget_tokens - estimate_tokens(BOX_CLIP_NOTE)
+    if avail < BOX_MIN_CLIP_TOKENS:
+        return ""
+    if estimate_tokens(text) <= budget_tokens:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if estimate_tokens(text[:mid]) <= avail:
+            lo = mid
+        else:
+            hi = mid - 1
+    if lo <= 0:
+        return ""
+    return text[:lo].rstrip() + BOX_CLIP_NOTE
+
+
 def box(items: list[tuple[str, int]], budget_tokens: int) -> str:
     """按优先级把多段文本装进 token 预算（PR-Agent 式装箱，替代硬截断）。
 
-    items: (文本, 优先级) —— 优先级高者先装；装不下的段落丢弃并在末尾标注。
+    items: (文本, 优先级) —— 优先级高者先装；整段装不下的截断保留前缀，
+    剩余预算连最小片段都装不下才丢弃，末尾标注截断/丢弃段数。
     """
     ranked = sorted(enumerate(items), key=lambda x: (-x[1][1], x[0]))
     used = 0
     kept: list[tuple[int, str]] = []
     dropped = 0
+    clipped = 0
     for idx, (text, _pri) in ranked:
         cost = estimate_tokens(text)
         if used + cost <= budget_tokens:
             kept.append((idx, text))
             used += cost
+            continue
+        piece = _clip_to_tokens(text, budget_tokens - used)
+        if piece:
+            kept.append((idx, piece))
+            used += estimate_tokens(piece)
+            clipped += 1
         else:
             dropped += 1
     kept.sort(key=lambda x: x[0])
     out = "\n\n".join(t for _, t in kept)
+    notes: list[str] = []
+    if clipped:
+        notes.append(f"…（另有 {clipped} 段上下文超出预算 {budget_tokens} tokens 已截断）")
     if dropped:
-        out += f"\n\n…（另有 {dropped} 段上下文因预算 {budget_tokens} tokens 被丢弃）"
+        notes.append(f"…（另有 {dropped} 段上下文因预算 {budget_tokens} tokens 被丢弃）")
+    if notes:
+        out += "\n\n" + "\n".join(notes)
     return out
 
 

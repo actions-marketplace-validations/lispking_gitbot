@@ -201,7 +201,7 @@ def test_context_budget_tolerates_nonfinite_and_nonpositive():
 
     from gitbot.orchestrator import bots
 
-    for raw, expected in ((float("inf"), 3000), (-50, 3000), (True, 3000), (64, 64)):
+    for raw, expected in ((float("inf"), 8000), (-50, 8000), (True, 8000), (64, 64)):
         cfg_obj = cfg.Settings(
             base_url="u", api_key="k", model="m", raw={"context": {"token_budget": raw}}
         )

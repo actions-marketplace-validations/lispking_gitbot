@@ -14,7 +14,7 @@ from .agent_loop import (
     run_codex_agent,
     run_external_cli,
 )
-from .config import AGENTS_MD, DOCS_DIR, Settings, load_settings
+from .config import AGENTS_MD, DEFAULTS, DOCS_DIR, Settings, load_settings
 from .llm import LLM, box, read_template
 from .safety import clean_commit_message, redact_secrets, untrusted
 from .state import trim_review_log
@@ -115,22 +115,23 @@ def read_agents_md() -> str:
 
 def _context_budget(llm: Any = None) -> int:
     """上下文装箱预算：优先用调用方 LLM 已加载的 settings，避免每次重读 YAML。"""
+    default = int(DEFAULTS["context"]["token_budget"])
     cfg = getattr(llm, "settings", None)
     if cfg is None:
         try:
             cfg = load_settings()
         except SystemExit:
-            return 3000
+            return default
     try:
         getter = getattr(cfg, "get_int", None)
         value = int(
-            getter("context.token_budget", 3000)
+            getter("context.token_budget", default)
             if callable(getter)
-            else (cfg.get("context.token_budget", 3000) or 3000)
+            else (cfg.get("context.token_budget", default) or default)
         )
     except (TypeError, ValueError, OverflowError):
-        return 3000
-    return value if value > 0 else 3000
+        return default
+    return value if value > 0 else default
 
 
 def _issue_context(issue: dict[str, Any], state: Any, llm: Any = None) -> str:

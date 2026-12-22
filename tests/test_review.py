@@ -13,6 +13,27 @@ def test_estimate_tokens_and_box_priority():
     assert "丢弃" in out
 
 
+def test_box_clips_overflow_instead_of_dropping_whole_item():
+    out = box([("a" * 400, 100), ("b" * 400, 90)], 150)
+    assert "a" * 400 in out
+    assert "…（已截断）" in out and out.count("b") > 20
+    assert "b" * 400 not in out
+    assert "丢弃" not in out and "已截断" in out
+
+
+def test_default_budget_keeps_requirements_design_and_fix_context():
+    from gitbot.orchestrator.config import DEFAULTS
+
+    items = [
+        ("### requirements_summary\n" + "需" * 2000, 100),
+        ("### fix_context\n" + "修" * 3000, 95),
+        ("### design_summary\n" + "设" * 2000, 90),
+    ]
+    out = box(items, DEFAULTS["context"]["token_budget"])
+    assert "需" * 2000 in out and "设" * 2000 in out and "修" * 3000 in out
+    assert "截断" not in out and "丢弃" not in out
+
+
 def test_parse_review_response_requires_evidence():
     verdict, findings = bots.parse_review_response(
         'verdict: revise\n\n问题。\n```json\n'
