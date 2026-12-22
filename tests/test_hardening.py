@@ -304,9 +304,12 @@ def test_runtime_sources_avoid_python311_only_apis():
     for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module == "datetime":
-                if any(alias.name == "UTC" for alias in node.names):
-                    offenders.append(f"{path.relative_to(root)}:{node.lineno} imports datetime.UTC")
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module == "datetime"
+                and any(alias.name == "UTC" for alias in node.names)
+            ):
+                offenders.append(f"{path.relative_to(root)}:{node.lineno} imports datetime.UTC")
     assert not offenders, offenders
 
 
