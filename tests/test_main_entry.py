@@ -101,3 +101,27 @@ def test_main_resets_error_streak_on_success(monkeypatch, settings):
     _patch_entry(monkeypatch, settings, push=lambda *a, **k: True, state=st)
     entry.main()
     assert st.error_streak == 0
+
+
+def test_main_auto_chain_uses_chain_cap(monkeypatch, settings):
+    monkeypatch.delenv("GITBOT_STEPS", raising=False)
+    settings.raw["workflow"] = {"steps_per_run": 5, "auto_chain": True, "chain_max_steps": 30}
+    ran, _ = _patch_entry(monkeypatch, settings, push=lambda *a, **k: True)
+    entry.main()
+    assert ran == [30]
+
+
+def test_main_without_auto_chain_uses_steps_per_run(monkeypatch, settings):
+    monkeypatch.delenv("GITBOT_STEPS", raising=False)
+    settings.raw["workflow"] = {"steps_per_run": 5, "auto_chain": False, "chain_max_steps": 30}
+    ran, _ = _patch_entry(monkeypatch, settings, push=lambda *a, **k: True)
+    entry.main()
+    assert ran == [5]
+
+
+def test_main_explicit_steps_env_wins(monkeypatch, settings):
+    monkeypatch.setenv("GITBOT_STEPS", "7")
+    settings.raw["workflow"] = {"steps_per_run": 5, "auto_chain": True, "chain_max_steps": 30}
+    ran, _ = _patch_entry(monkeypatch, settings, push=lambda *a, **k: True)
+    entry.main()
+    assert ran == [7]

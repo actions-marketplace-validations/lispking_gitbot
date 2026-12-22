@@ -4,7 +4,8 @@
 # 复制为 config.yml 后按需修改；config.yml 会被 gitbot 读取。
 
 workflow:
-  # 每次定时触发推进几步状态机（每步 = 一个阶段的一次执行）
+  # auto_chain 关闭时每次定时触发推进几步状态机（每步 = 一个阶段的一次执行）；
+  # 开启 auto_chain 时忽略本项，改用 chain_max_steps
   steps_per_run: 1
   # 链式续跑：非等人状态下一次运行连续推进（子任务批量消费），直到停顿或 chain_max_steps；
   # 手动 workflow_dispatch 显式给步数时按指定步数精确推进

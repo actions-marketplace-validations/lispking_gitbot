@@ -255,7 +255,7 @@ Non-sensitive settings live in `gitbot/config.yml` (copy from `gitbot/config.exa
 
 ```yaml
 workflow:
-  steps_per_run: 1            # state-machine steps per scheduled run
+  steps_per_run: 1            # steps per scheduled run when auto_chain is off (ignored otherwise)
   auto_chain: true            # keep stepping while making progress (stops at human gates)
   chain_max_steps: 30         # hard cap of chained steps per run
   brainstorm_every_n_runs: 4  # idle runs before brainstorming

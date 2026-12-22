@@ -252,7 +252,7 @@ jobs:
 
 ```yaml
 workflow:
-  steps_per_run: 1            # 每次运行推进几步
+  steps_per_run: 1            # auto_chain 关闭时每次运行推进几步（开启时忽略，改用 chain_max_steps）
   auto_chain: true            # 有进展就链式续跑（等人工即停）
   chain_max_steps: 30         # 单次运行链式步数硬上限
   brainstorm_every_n_runs: 4  # 空闲多少次后开脑洞
