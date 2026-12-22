@@ -351,3 +351,11 @@ def test_safety_net_tolerates_malformed_commits_and_issue_numbers(machine_factor
     assert m._safety_net_check(st) is True
     assert fake_gh.reverts == ["c1"]
     assert st.reverted_merges == ["c1"]
+
+
+def test_triage_tolerates_non_string_issue_fields(fake_llm):
+    from gitbot.orchestrator import bots
+
+    verdict = bots.triage_bot(fake_llm, {"number": 1, "title": 123, "body": {"detail": "x"}})
+    assert verdict["kind"] in {"bug", "feature", "question", "unclear"}
+    assert verdict["confidence"] in {"high", "low"}

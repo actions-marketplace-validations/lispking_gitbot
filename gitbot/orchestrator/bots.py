@@ -8,7 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from .agent_loop import run_builtin_agent, run_codex_agent, run_external_cli
+from .agent_loop import (
+    _reset_path,
+    run_builtin_agent,
+    run_codex_agent,
+    run_external_cli,
+)
 from .config import AGENTS_MD, DOCS_DIR, Settings, load_settings
 from .llm import LLM, box, read_template
 from .safety import clean_commit_message, redact_secrets, untrusted
@@ -229,8 +234,9 @@ def triage_bot(llm: LLM, issue: dict[str, Any]) -> dict[str, str]:
     confidence = str(data.get("confidence", "")).strip().lower()
     # 注入面收窄：正文里藏着「可解析的结论 JSON」（同时含 kind/confidence 键）才降级，
     # 普通 JSON（如 K8s 的 kind）或问 /gitbot 用法的单不得误伤
-    body_text = (issue.get("title") or "") + "\n" + (issue.get("body") or "")
-    if _has_verdict_shaped_json(body_text):
+    title_text = str(issue.get("title") or "")
+    body_text = str(issue.get("body") or "")
+    if _has_verdict_shaped_json(title_text + "\n" + body_text):
         confidence = "low"
     return {
         "kind": kind if kind in {"bug", "feature", "question"} else "unclear",
@@ -414,8 +420,12 @@ def _run_agent_phase(settings: Settings, llm: LLM, prompt_name: str, task: str) 
     mode = str(settings.get("implementation.mode", "codex") or "codex").strip().lower()
     if mode == "cli":
         # 任务文件是运行期临时产物：放 gitignore 的 .run-cache，不落进要提交的 docs/ 目录
-        task_file = DOCS_DIR.parent / ".run-cache" / "cli-task.md"
-        task_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_dir = DOCS_DIR.parent / ".run-cache"
+        if cache_dir.is_symlink() or (cache_dir.exists() and not cache_dir.is_dir()):
+            raise ValueError(f"拒绝使用符号链接或非目录运行缓存: {cache_dir}")
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        task_file = cache_dir / "cli-task.md"
+        _reset_path(task_file)  # 清掉 agent 留下的符号链接/目录，防止写入工作区外
         task_file.write_text(task, encoding="utf-8")
         return run_external_cli(settings, task_file)
     if mode in ("codex", "auto"):

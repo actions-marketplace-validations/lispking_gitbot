@@ -54,3 +54,34 @@ def test_external_cli_rejects_non_string_template(settings):
     s = settings
     s.raw.setdefault("implementation", {})["cli_command"] = ["echo"]
     assert agent_loop.run_external_cli(s, agent_loop.WORKSPACE / "task.md") == "未配置 implementation.cli_command"
+
+
+def test_cli_mode_rejects_symlinked_cache(monkeypatch, settings):
+    import pytest
+
+    from gitbot.orchestrator import bots
+
+    cache = bots.DOCS_DIR.parent / ".run-cache"
+    outside = bots.DOCS_DIR.parent / "outside"
+    outside.mkdir()
+    cache.symlink_to(outside)
+    settings.raw.setdefault("implementation", {})["mode"] = "cli"
+    with pytest.raises(ValueError, match="符号链接"):
+        bots._run_agent_phase(settings, None, "developer", "task")
+    assert not (outside / "cli-task.md").exists()
+
+
+def test_cli_mode_replaces_symlinked_task_file(monkeypatch, settings):
+    from gitbot.orchestrator import bots
+
+    cache = bots.DOCS_DIR.parent / ".run-cache"
+    cache.mkdir(parents=True)
+    target = bots.DOCS_DIR.parent / "target.txt"
+    target.write_text("keep", encoding="utf-8")
+    task_file = cache / "cli-task.md"
+    task_file.symlink_to(target)
+    settings.raw.setdefault("implementation", {})["mode"] = "cli"
+    monkeypatch.setattr(bots, "run_external_cli", lambda _s, tf: tf.read_text(encoding="utf-8"))
+    assert bots._run_agent_phase(settings, None, "developer", "task body") == "task body"
+    assert target.read_text(encoding="utf-8") == "keep"
+    assert not task_file.is_symlink()
