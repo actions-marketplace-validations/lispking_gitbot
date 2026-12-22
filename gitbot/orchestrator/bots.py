@@ -165,7 +165,7 @@ def _normalize_severity(value: Any) -> str:
 
 
 def _is_high_severity(finding: dict[str, Any]) -> bool:
-    return str(finding.get("severity") or "").strip().lower() in {"high", "critical"}
+    return _normalize_severity(finding.get("severity")) == "high"
 
 
 def parse_review_response(text: str) -> tuple[str, list[dict[str, str]]]:

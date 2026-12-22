@@ -376,3 +376,9 @@ def test_register_findings_updates_escalated_severity():
         [{"issue": "同一个问题", "evidence": "e2", "severity": "high"}],
     )
     assert st.review_findings[0]["severity"] == "high"
+
+
+def test_high_severity_supports_legacy_aliases():
+    assert bots._is_high_severity({"severity": "blocker"}) is True
+    assert bots._is_high_severity({"severity": "FATAL"}) is True
+    assert bots._is_high_severity({"severity": "weird"}) is False
