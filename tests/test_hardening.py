@@ -466,3 +466,40 @@ def test_retry_after_nonfinite_falls_back_to_backoff(monkeypatch):
     ])
     assert gh._req("GET", "/repos/o/r/issues") == {"ok": True}
     assert sleeps == [1.0]
+
+
+def test_req_accepts_empty_headers_override(monkeypatch):
+    gh = Github()
+    seen = {}
+
+    class Resp:
+        status_code = 200
+        content = b"{}"
+        text = "{}"
+
+        def json(self):
+            return {"ok": True}
+
+    def request(method, url, **kw):
+        seen.update(kw)
+        return Resp()
+
+    gh._session = _FakeSession([])
+    gh._session.request = request
+    assert gh._req("GET", "/repos/o/r/issues", headers={}) == {"ok": True}
+    assert seen["headers"]["Accept"] == "application/vnd.github+json"
+
+
+def test_find_pr_skips_malformed_entries(monkeypatch):
+    gh = Github()
+    monkeypatch.setattr(gh, "_req", lambda *a, **k: [
+        None,
+        {"number": "bad"},
+        {"number": True},
+        {"number": 0},
+        {"number": "12", "id": 1},
+    ])
+    assert gh.find_pr("o:branch", "main") == {"number": "12", "id": 1}
+
+    monkeypatch.setattr(gh, "_req", lambda *a, **k: [{"number": float("inf")}, "junk"])
+    assert gh.find_pr("o:branch", "main") is None

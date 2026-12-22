@@ -43,6 +43,16 @@ def _as_dict(value: Any, endpoint: str) -> dict[str, Any]:
     return value
 
 
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        n = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return n if n > 0 else None
+
+
 # 本地 .git/config 中可能执行外部程序或改写远端/过滤器的键：agent 篡改后必须清理
 _UNSAFE_LOCAL_PREFIXES = (
     "alias.", "credential.", "diff.", "difftool.", "filter.", "gpg.",
@@ -119,8 +129,8 @@ class Github:
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         }
-        if kw.get("headers"):
-            headers.update(kw.pop("headers"))
+        if "headers" in kw:
+            headers.update(kw.pop("headers") or {})
         timeout = kw.pop("timeout", 30)
         # 非幂等请求（开单/评论/建 PR/合并）在 5xx 或断网后服务端可能已处理，
         # 盲目重放会产生重复评论/issue 或把已合并误判为冲突；只对明确的限流响应重试。
@@ -210,14 +220,8 @@ class Github:
             ),
             endpoint,
         )
-        number = data.get("number")
-        if isinstance(number, bool):
-            number = None
-        try:
-            num = int(number)
-        except (TypeError, ValueError, OverflowError):
-            num = 0
-        if num <= 0:
+        num = _positive_int(data.get("number"))
+        if num is None:
             raise GithubAPIError(f"GitHub API {endpoint} 响应缺少有效 issue 编号", 200)
         return num
 
@@ -258,7 +262,10 @@ class Github:
             ) or [],
             f"/repos/{self.repo}/pulls",
         )
-        return next((p for p in prs if isinstance(p, dict)), None)
+        for pr in prs:
+            if isinstance(pr, dict) and _positive_int(pr.get("number")) is not None:
+                return pr
+        return None
 
     def get_pr_diff(self, number: int) -> str:
         """取 PR 完整统一 diff（合并前 diff 级评审用）；不在此截断，超长由评审方分片处理。
