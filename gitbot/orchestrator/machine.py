@@ -758,17 +758,25 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         """关闭跟踪卫星单（测试/红队开的 bug）：主线收尾或人工停止时联动。"""
         nums: list = []
         if state is not None:
-            nums.extend(state.artifacts.get("linked_bug_issues") or [])
+            linked = state.artifacts.get("linked_bug_issues")
+            if isinstance(linked, list):
+                nums.extend(linked)
             state.artifacts.pop("linked_bug_issues", None)
         for n in extra or []:
             if n not in nums:
                 nums.append(n)
         for n in nums:
             try:
-                self.gh.close_issue(int(n), f"✅ {reason}（来源 #{issue_num}）")
+                target = int(n)
+            except (TypeError, ValueError):
+                if state is not None:
+                    state.note(state.phase, f"关联 issue 编号无效（已跳过）: {n!r}")
+                continue
+            try:
+                self.gh.close_issue(target, f"✅ {reason}（来源 #{issue_num}）")
             except Exception as exc:  # noqa: BLE001 - 关联 issue 关闭失败不影响主流程，但留痕
                 if state is not None:
-                    state.note(state.phase, f"关联 issue #{int(n)} 关闭失败: {exc}")
+                    state.note(state.phase, f"关联 issue #{target} 关闭失败: {exc}")
 
     def finish(self, state: BotState) -> None:
         if state.phase is Phase.DONE:

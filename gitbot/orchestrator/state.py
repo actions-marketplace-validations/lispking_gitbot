@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from dataclasses import asdict, dataclass, field
@@ -97,19 +98,53 @@ class BotState:
         try:
             if not (EVENTS_PATH.exists() and EVENTS_PATH.stat().st_size > max_bytes):
                 return
-            lines = EVENTS_PATH.read_text(encoding="utf-8").splitlines()
+            # errors="replace"：损坏/半截字节不得让每次 note 都抛 UnicodeDecodeError
+            lines = EVENTS_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
             total = sum(len(ln.encode("utf-8")) + 1 for ln in lines)
             drop = 0
             while total > max_bytes and len(lines) - drop > keep_min:
                 total -= len(lines[drop].encode("utf-8")) + 1
                 drop += 1
-            EVENTS_PATH.write_text("\n".join(lines[drop:]) + "\n", encoding="utf-8")
+            tmp = EVENTS_PATH.with_name(EVENTS_PATH.name + ".tmp")
+            tmp.write_text("\n".join(lines[drop:]) + "\n", encoding="utf-8")
+            os.replace(tmp, EVENTS_PATH)
         except OSError:
             pass
 
 
 def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _clean_stats(raw: Any) -> dict[str, float]:
+    """统计值只接受有限数字：手改/损坏的字符串会让周期报表格式化崩溃。"""
+    out: dict[str, float] = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        if isinstance(v, float) and not math.isfinite(v):
+            continue
+        out[str(k)] = v
+    return out
+
+
+def _clean_attempts(raw: Any) -> dict[str, int]:
+    """自愈轮数必须是正整数：字符串/布尔等脏值会让自愈计数加法崩溃。"""
+    out: dict[str, int] = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        if isinstance(v, bool):
+            continue
+        try:
+            n = int(v)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if n > 0:
+            out[str(k)] = n
+    return out
 
 
 def load_state() -> BotState:
@@ -143,17 +178,19 @@ def load_state() -> BotState:
             implement_progress=str(data.get("implement_progress", "") or ""),
             fix_attempts=int(data.get("fix_attempts") or 0),
             idle_runs=int(data.get("idle_runs") or 0),
-            consumed_comments=list(data.get("consumed_comments") or []),
-            comments_since=dict(data.get("comments_since") or {}),
+            consumed_comments=[x for x in (data.get("consumed_comments") or []) if isinstance(x, str)],
+            comments_since={
+                str(k): v for k, v in dict(data.get("comments_since") or {}).items() if isinstance(v, str)
+            },
             cost_tokens_in=int(data.get("cost_tokens_in") or 0),
             cost_tokens_out=int(data.get("cost_tokens_out") or 0),
             cost_usd=float(data.get("cost_usd") or 0.0),
-            heal_attempts=dict(data.get("heal_attempts") or {}),
-            reverted_merges=list(data.get("reverted_merges") or []),
-            stats=dict(data.get("stats") or {}),
+            heal_attempts=_clean_attempts(data.get("heal_attempts")),
+            reverted_merges=[x for x in (data.get("reverted_merges") or []) if isinstance(x, str)],
+            stats=_clean_stats(data.get("stats")),
             last_digest_at=str(data.get("last_digest_at", "") or ""),
             checkpoints=dict(data.get("checkpoints") or {}),
-            history=list(data.get("history") or []),
+            history=[h for h in (data.get("history") or []) if isinstance(h, dict)],
         )
     except (json.JSONDecodeError, OSError, ValueError, TypeError, KeyError):
         # 半截 JSON 或语义损坏（非法 phase/类型错）：移开留证并安全重建，避免死循环

@@ -129,3 +129,57 @@ def test_settings_numeric_getters_fallback_and_clamp(tmp_path, monkeypatch, caps
     assert s.get_float("budget.max_usd_per_issue", 25.0, minimum=0.0) == 0.0
     assert s.get_int("implementation.codex_timeout_seconds", 3600) == 3600
     assert s.get_int("review.max_rounds", 20) == 20
+
+
+def test_load_state_sanitizes_stats_attempts_and_entries(monkeypatch, tmp_path):
+    from gitbot.orchestrator import state as sm
+
+    sp = tmp_path / "state.json"
+    monkeypatch.setattr(sm, "STATE_PATH", sp)
+    sp.write_text(
+        '{"phase": "waiting_issue", '
+        '"stats": {"issues_closed": "bad", "tokens_in": 3, "usd": NaN, "flag": true}, '
+        '"heal_attempts": {"7": "2", "8": "x", "9": -1, "10": true}, '
+        '"comments_since": {"7": "2026-01-01T00:00:00Z", "8": 123}, '
+        '"consumed_comments": ["7:1", 5, null], '
+        '"reverted_merges": ["abc", 3], '
+        '"history": [{"message": "ok"}, "bad"]}',
+        encoding="utf-8",
+    )
+    st = sm.load_state()
+    assert st.stats == {"tokens_in": 3}
+    assert st.heal_attempts == {"7": 2}
+    assert st.comments_since == {"7": "2026-01-01T00:00:00Z"}
+    assert st.consumed_comments == ["7:1"]
+    assert st.reverted_merges == ["abc"]
+    assert st.history == [{"message": "ok"}]
+
+
+def test_note_survives_corrupt_oversized_events_log(monkeypatch, tmp_path):
+    from gitbot.orchestrator import state as sm
+
+    events = tmp_path / "events.jsonl"
+    monkeypatch.setattr(sm, "EVENTS_PATH", events)
+    events.write_bytes(b"\xff\xff\n" * 200000)  # >512KB 且非法 UTF-8
+    st = BotState()
+    st.note(Phase.ANALYZE, "恢复事件")
+    assert events.stat().st_size <= 512 * 1024 + 2000
+    assert "恢复事件" in events.read_text(encoding="utf-8").splitlines()[-1]
+
+
+def test_close_linked_bugs_tolerates_corrupt_entries(machine_factory, fake_gh):
+    fake_gh.issues[300] = {
+        "number": 300, "title": "bug", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:bug"}],
+    }
+    st = BotState()
+    st.artifacts["linked_bug_issues"] = [300, "bad", None]
+    m = machine_factory()
+    m._close_linked_bugs(st, 7, "完成")
+    assert 300 in fake_gh.closed
+    assert "linked_bug_issues" not in st.artifacts
+    assert sum("编号无效" in e["message"] for e in st.history) == 2
+
+    st2 = BotState()
+    st2.artifacts["linked_bug_issues"] = "corrupt"
+    m._close_linked_bugs(st2, 8, "完成")  # 不得抛 TypeError
