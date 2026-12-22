@@ -228,3 +228,33 @@ def test_save_state_sanitizes_nonfinite_values():
     sm.save_state(st)
     saved = sm.STATE_PATH.read_text(encoding="utf-8")
     assert "Infinity" not in saved and "-Infinity" not in saved
+
+
+def test_checkpoint_handles_overflow_and_oversized_counts(machine_factory, fake_gh, settings):
+    import math
+
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3}
+    fake_gh.issues[79] = {"number": 79, "title": "t", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    st.checkpoints["79"] = {"phase": "review", "review_round": float("inf"),
+                            "stagnant_rounds": "9" * 5000, "artifacts": {"x": 1}}
+    assert m._waiting(st) is True
+    assert st.phase is Phase.REVIEW and st.review_round == 0 and st.stagnant_rounds == 0
+    assert math.isfinite(st.cost_usd)
+
+
+def test_done_checkpoint_does_not_add_working_label(machine_factory, fake_gh, settings):
+    from gitbot.orchestrator.state import BotState
+
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3}
+    fake_gh.issues[81] = {"number": 81, "title": "t", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}, {"name": "gitbot:working"}]}
+    m = machine_factory()
+    st = BotState()
+    st.checkpoints["81"] = {"phase": "done", "artifacts": {}}
+    assert m._waiting(st) is True
+    assert st.phase is Phase.DONE
+    assert (81, "gitbot:working") in fake_gh.labels_removed
+    assert "gitbot:working" not in fake_gh.labels_added.get(81, [])

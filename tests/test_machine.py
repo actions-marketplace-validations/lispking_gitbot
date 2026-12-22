@@ -1747,3 +1747,35 @@ def test_full_session_integration(machine_factory, fake_gh, settings, fake_llm, 
     reports = [(n, t) for n, t, labels in fake_gh.created if "gitbot:report" in labels]
     assert len(reports) == 1, reports
     assert st.phase is Phase.WAITING_ISSUE
+
+
+def test_parse_dep_indices_ignores_oversized_numbers():
+    from gitbot.orchestrator.machine import _parse_dep_indices
+
+    assert _parse_dep_indices("0, " + "9" * 5000 + ", 2") == [0, 2]
+    assert _parse_dep_indices(["1", "8" * 5000, True]) == [1]
+
+
+def test_analyze_and_design_tolerate_malformed_artifacts(machine_factory, fake_gh, settings, monkeypatch):
+    from gitbot.orchestrator import bots
+    from gitbot.orchestrator.state import BotState
+
+    fake_gh.issues[82] = {"number": 82, "title": "t", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    st.issue_number = 82
+    st.issue_title = "t"
+    st.phase = Phase.ANALYZE
+    st.artifacts["subtasks"] = 123
+    called = []
+    monkeypatch.setattr(bots, "analyst_bot", lambda *a, **k: called.append("analyst") or "doc")
+    monkeypatch.setattr(m, "_sync_base", lambda *a, **k: None)
+    m._analyze(st)
+    assert called == ["analyst"] and st.phase is Phase.DESIGN
+
+    st.phase = Phase.DESIGN
+    st.artifacts["design_choice"] = "bad"
+    monkeypatch.setattr(bots, "architect_bot", lambda *a, **k: "doc")
+    m._design(st)
+    assert st.phase is Phase.REVIEW
