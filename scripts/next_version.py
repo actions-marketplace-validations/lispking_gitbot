@@ -15,8 +15,9 @@ import re
 import subprocess
 import sys
 
-SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
-TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)$")  # 只认三段 tag，排除 v1/v2 浮动主版本 tag
+SEMVER_CORE = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+SEMVER_RE = re.compile(rf"^v?({SEMVER_CORE})$")
+TAG_RE = re.compile(rf"^v({SEMVER_CORE})$")  # 只认三段 tag，排除 v1/v2 浮动主版本 tag
 
 
 def git(*args: str) -> str:
@@ -29,7 +30,10 @@ def release_tags() -> list[tuple[int, int, int, str]]:
     for tag in out:
         m = TAG_RE.match(tag)
         if m:
-            a, b, c = (int(x) for x in m.group(1).split("."))
+            try:
+                a, b, c = (int(x) for x in m.group(1).split("."))
+            except ValueError:
+                continue  # 超长数字段超出 Python int 限制：忽略畸形 tag
             tags.append((a, b, c, tag))
     return sorted(tags, reverse=True)
 
@@ -48,7 +52,11 @@ def main() -> int:
         if not m:
             print(f"非法版本号（需为 X.Y.Z）：{args.version}", file=sys.stderr)
             return 2
-        ver = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        try:
+            ver = tuple(int(x) for x in m.group(1).split("."))
+        except ValueError:
+            print(f"非法版本号（数值过大）：{args.version}", file=sys.stderr)
+            return 2
         if ver <= (latest[0], latest[1], latest[2]):
             print(
                 f"版本 {args.version} 未高于当前最新 v{latest[0]}.{latest[1]}.{latest[2]}，拒绝降级发布",

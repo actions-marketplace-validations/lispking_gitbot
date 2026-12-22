@@ -26,6 +26,7 @@ GROUPS = [
     ("chore", "🔨 杂项"),
 ]
 SUBJECT_RE = re.compile(r"^(\w+)(\([A-Za-z0-9_\-/]+\))?!?:\s*(.+)$")
+SEMVER_TAG_RE = re.compile(r"^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$")
 
 
 def git(*args: str) -> str:
@@ -38,7 +39,7 @@ def latest_tag() -> str | None:
     # 只认 vX.Y.Z 三段发布 tag；v1/v2 等浮动主版本 tag 不是发布边界
     out = git("tag", "--list", "v*", "--sort=-v:refname").split()
     for tag in out:
-        if re.match(r"^v\d+\.\d+\.\d+$", tag):
+        if SEMVER_TAG_RE.match(tag):
             return tag
     return None
 

@@ -59,3 +59,18 @@ def test_release_notes_prefers_semver_tag_and_groups(tmp_path):
     assert out.returncode == 0
     assert "🐛 缺陷修复" in out.stdout and "fix: patch a bug" in out.stdout
     assert "feat: init" not in out.stdout  # since v1.2.3，不含其之前
+
+
+def test_release_scripts_reject_leading_zero_versions(tmp_path):
+    _repo_with_tags(tmp_path, ["v1.2.3", "v01.9.9"])
+    out = _run_script("next_version.py", tmp_path, "--bump", "patch")
+    assert out.returncode == 0 and out.stdout.strip() == "1.2.4", out.stderr
+    for bad in ("01.2.3", "1.02.3", "1.2.03", "v01.2.3"):
+        res = _run_script("next_version.py", tmp_path, "--version", bad)
+        assert res.returncode == 2, bad
+    (tmp_path / "b.py").write_text("2")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "fix: another bug\n\nWhy.\n\nHow.")
+    notes = _run_script("release_notes.py", tmp_path)
+    assert notes.returncode == 0
+    assert "fix: another bug" in notes.stdout and "feat: init" not in notes.stdout
