@@ -443,3 +443,21 @@ def test_unknown_issue_state_stays_blocked_not_finished(machine_factory, fake_gh
     fake_gh.issues[305] = {"number": 305, "title": "p", "body": "", "state": "weird", "labels": []}
     sat = {"number": 304, "title": "s", "body": "来源 #305", "labels": []}
     assert m._satellite_ready(sat) is False, "父任务状态未知时应保守等待"
+
+
+def test_llm_chat_and_tool_loop_tolerate_missing_content_attr():
+    class _Msg:
+        tool_calls = None
+
+    resp = SimpleNamespace(choices=[SimpleNamespace(message=_Msg())], usage=None)
+    llm = LLM.__new__(LLM)
+    llm.settings = cfg.load_settings()
+    llm.model = "m"
+    llm._usage = {"in": 0, "out": 0}
+    llm._duration = 0.0
+    llm._lock = threading.Lock()
+    llm.client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: resp))
+    )
+    assert llm.chat("s", "u") == ""
+    assert llm.tool_loop("s", "u", [], {}, max_turns=1) == ""

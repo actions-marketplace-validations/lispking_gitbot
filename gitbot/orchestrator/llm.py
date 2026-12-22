@@ -141,8 +141,8 @@ class LLM:
         resp = self.client.chat.completions.create(**kwargs)
         self._record(resp, started)
         msg = _response_message(resp)
-        content = msg.content if isinstance(msg.content, str) else ""
-        return content.strip()
+        content = getattr(msg, "content", None)
+        return content.strip() if isinstance(content, str) else ""
 
     def chat_json(self, system: str, user: str, **kw: Any) -> Any:
         text = self.chat(system, user, json_mode=True, **kw)
@@ -185,7 +185,8 @@ class LLM:
             )
             self._record(resp, started)
             msg = _response_message(resp)
-            content = msg.content if isinstance(msg.content, str) else ""
+            raw_content = getattr(msg, "content", None)
+            content = raw_content.strip() if isinstance(raw_content, str) else ""
             raw_calls = getattr(msg, "tool_calls", None)
             tool_calls = raw_calls if isinstance(raw_calls, (list, tuple)) else []
             normalized: list[tuple[str, str, Any, str]] = []
