@@ -62,7 +62,8 @@ def main() -> None:
                 break
             except Exception as exc:  # noqa: BLE001 - 状态推送失败重试后上报
                 print(f"[gitbot] state commit 失败（第 {attempt + 1} 次）: {exc}")
-                time.sleep(2 * (attempt + 1))
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
         if not pushed:
             # 状态丢失会导致指令重放/阶段回退，必须显式报错给 Actions
             print("::error::gitbot 状态推送失败（已重试 3 次），consumed/checkpoints/phase 可能回退")

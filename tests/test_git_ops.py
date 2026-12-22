@@ -303,3 +303,94 @@ def test_list_issues_and_comments_paginate(tmp_path, monkeypatch):
     assert len(issues) == 130, f"应拉全两页，实际 {len(issues)}"
     comments = gh.get_comments(1)
     assert len(comments) == 200, f"评论应拉到空页为止，实际 {len(comments)}"
+
+
+def test_configure_git_clears_malicious_config(tmp_path, monkeypatch):
+    """agent 植入的 credential helper / 任意 host extraheader / fsmonitor 必须被清掉。"""
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    _git(work, "config", "credential.helper", "!touch /tmp/pwned")
+    _git(work, "config", "http.https://ghe.example.com/.extraheader", "AUTHORIZATION: basic secret")
+    _git(work, "config", "url.https://evil.example.com/.insteadOf", "https://github.com/")
+    _git(work, "config", "core.fsmonitor", "true")
+
+    gh.configure_git()
+    local = _git(work, "config", "--local", "--list").stdout.lower()
+    assert "credential.helper" not in local
+    assert "extraheader" not in local
+    assert "insteadof" not in local
+    assert "fsmonitor" not in local
+    assert "remote.origin.url=https://github.com/local/x.git" in local
+
+
+def test_git_commands_override_credential_helper_and_fsmonitor(monkeypatch):
+    """所有 _git 调用都带 -c 覆盖：即使跳过 configure_git 也不会触发植入的外部命令。"""
+    from types import SimpleNamespace
+
+    from gitbot.orchestrator import github_ops
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(github_ops.subprocess, "run", fake_run)
+    Github()._git("status")
+    cmd = calls[-1]
+    assert "credential.helper=" in cmd
+    assert "core.fsmonitor=false" in cmd
+    assert any(c.startswith("core.hooksPath=") for c in cmd)
+
+
+def test_askpass_only_answers_exact_platform_host(tmp_path, monkeypatch):
+    """askpass 只对平台 host 精确边界吐 token，子串/路径伪装 host 一律拒绝。"""
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://ghe.example.com/api/v3")
+    gh.token = "tok-secret"
+    gh._fresh_askpass()
+    ask = Path(os.environ["GIT_ASKPASS"])
+    env = {**os.environ, "GITBOT_GIT_TOKEN": gh.token}
+
+    def run(prompt: str):
+        return subprocess.run([str(ask), prompt], capture_output=True, text=True, env=env, check=False)
+
+    assert run("Password for 'https://ghe.example.com/':").stdout.strip() == "tok-secret"
+    assert run("Password for 'https://user@ghe.example.com/':").stdout.strip() == "tok-secret"
+    assert run("Password for 'https://ghe.example.com:8443/':").stdout.strip() == "tok-secret"
+    for evil in ("https://ghe.example.com.evil.com/", "https://evil.example.com/ghe.example.com/"):
+        res = run(f"Password for '{evil}':")
+        assert res.returncode != 0 and res.stdout.strip() == ""
+
+
+def test_commit_and_push_recovers_unpushed_local_commit(tmp_path, monkeypatch):
+    """上次 commit 成功但 push 失败：重试时即便暂存区无改动也要把本地领先提交补推。"""
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    bare = tmp_path / "origin.git"
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    _git(work, "push", "origin", "main")
+
+    (work / "gitbot" / "state").mkdir(parents=True)
+    (work / "gitbot" / "state" / "state.json").write_text('{"x": 1}')
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "broken.git"))
+    try:
+        gh.commit_and_push("chore: state snapshot\n\nBody here.\n\nMore body.", paths=["gitbot/state"])
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("push 到坏 remote 应失败")
+    assert "chore: state snapshot" in _git(work, "log", "-1", "--format=%s").stdout
+
+    _git(work, "remote", "set-url", "origin", str(bare))
+    assert gh.commit_and_push("chore: state snapshot\n\nBody here.\n\nMore body.", paths=["gitbot/state"]) is True
+    pushed = subprocess.run(
+        ["git", "--git-dir", str(bare), "log", "-1", "--format=%s", "main"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert pushed == "chore: state snapshot"
+    assert gh.commit_and_push("chore: state snapshot\n\nBody here.\n\nMore body.", paths=["gitbot/state"]) is False

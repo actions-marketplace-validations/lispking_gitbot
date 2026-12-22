@@ -13,25 +13,39 @@ RUNNER_TEMP="${RUNNER_TEMP:-/tmp}"
 cd "${GITHUB_WORKSPACE:-$(pwd)}"
 
 NOHOOKS=$(mktemp -d)   # 禁 hooks：agent 植入的 .git/hooks 不得在快照提交/推送时执行
-# 通过 GIT_CONFIG_* 环境变量对脚本内所有 git 子命令（含 worktree add / fetch）生效
-export GIT_CONFIG_COUNT=1
+# 通过 GIT_CONFIG_* 环境变量对脚本内所有 git 子命令（含 worktree add / fetch）生效；
+# 同时禁用 credential helper 与 fsmonitor，防本地配置里的外部命令继承 GITBOT_GIT_TOKEN
+export GIT_CONFIG_COUNT=3
 export GIT_CONFIG_KEY_0=core.hooksPath
 export GIT_CONFIG_VALUE_0="$NOHOOKS"
+export GIT_CONFIG_KEY_1=credential.helper
+export GIT_CONFIG_VALUE_1=
+export GIT_CONFIG_KEY_2=core.fsmonitor
+export GIT_CONFIG_VALUE_2=false
 git config user.name "gitbot[bot]"
 git config user.email "gitbot@users.noreply.github.com"
 
 # 凭据只对本平台 host 吐出（防 agent 改写 remote 指向外域把 token 骗走）
-SERVER_HOST=$(printf '%s' "${GITHUB_SERVER_URL:-https://github.com}" \
+SERVER_URL="${GITHUB_SERVER_URL:-https://github.com}"
+SERVER_URL="${SERVER_URL%/}"
+SERVER_HOST=$(printf '%s' "$SERVER_URL" \
   | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://##; s#/.*$##' | tr -cd 'A-Za-z0-9.:-')
-printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*)\n    case "$1" in\n      *%s*) echo "${GITBOT_GIT_TOKEN}" ;;\n      *) false ;;\n    esac ;;\nesac\n' "$SERVER_HOST" > "$RUNNER_TEMP/askpass.sh"
+if [ -z "$SERVER_HOST" ]; then SERVER_HOST="github.com"; fi
+printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*)\n    case "$1" in\n      *//%s/*|*@%s/*|*//%s:*/*|*@%s:*/*) echo "${GITBOT_GIT_TOKEN}" ;;\n      *) false ;;\n    esac ;;\nesac\n' "$SERVER_HOST" "$SERVER_HOST" "$SERVER_HOST" "$SERVER_HOST" > "$RUNNER_TEMP/askpass.sh"
 chmod 700 "$RUNNER_TEMP/askpass.sh"
 export GIT_ASKPASS="$RUNNER_TEMP/askpass.sh"
 
 # 钉死推送远端为当前仓库（与编排器 configure_git 同语义，防 .git/config 被改写）
 if [ -n "${GITHUB_REPOSITORY:-}" ]; then
-  git config remote.origin.url "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}.git"
+  git config remote.origin.url "${SERVER_URL}/${GITHUB_REPOSITORY}.git"
   git config --unset-all remote.origin.pushurl 2>/dev/null || true
 fi
+git config --unset-all credential.helper 2>/dev/null || true
+while IFS=' ' read -r _key _; do
+  [ -n "$_key" ] || continue
+  git config --local --unset-all "$_key" 2>/dev/null || true
+done < <(git config --local --get-regexp '^credential\.' 2>/dev/null || true)
+git config --unset-all core.fsmonitor 2>/dev/null || true
 
 # 快照抢救：无论 HEAD 在哪、工作区多脏，经 --detach worktree 把 state/docs 落回基线
 rm -rf "$RUNNER_TEMP/snap"

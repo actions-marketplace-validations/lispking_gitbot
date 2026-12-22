@@ -63,6 +63,9 @@ def test_snapshot_script_hardened():
     root = Path(__file__).resolve().parents[1]
     script = (root / "scripts" / "snapshot_state.sh").read_text(encoding="utf-8")
     assert "export GIT_CONFIG_KEY_0=core.hooksPath" in script, "hooks 禁用须对 worktree/fetch 等所有 git 子命令生效"
+    assert "export GIT_CONFIG_KEY_1=credential.helper" in script, "导出环境须禁用 credential helper"
+    assert "export GIT_CONFIG_KEY_2=core.fsmonitor" in script, "导出环境须禁用 fsmonitor"
     assert "SERVER_HOST" in script and "*) false ;;" in script, "askpass 须按平台 host 白名单吐 token"
-    assert "remote.origin.url" in script, "快照推送前须钉死 origin，防 remote 被改指向外域"
+    assert "*//%s/*|*@%s/*" in script, "askpass host 必须按边界匹配，不能子串匹配"
+    assert "SERVER_URL=" in script and "remote.origin.url" in script, "快照推送前须钉死 origin，防 remote 被改指向外域"
     assert "exit 1" not in script

@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import requests
 
@@ -319,8 +319,16 @@ class Github:
         return self._hooks_dir
 
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        # 每次调用都禁用 credential helper 与 fsmonitor：即使 .git/config 被 agent 植入
+        # 外部命令，也不会在 push/commit 时随环境继承到推送凭据
         proc = subprocess.run(
-            ["git", "-c", f"core.hooksPath={self._hooks_path()}", *args],
+            [
+                "git",
+                "-c", f"core.hooksPath={self._hooks_path()}",
+                "-c", "credential.helper=",
+                "-c", "core.fsmonitor=false",
+                *args,
+            ],
             cwd=os.environ.get("GITHUB_WORKSPACE", "."),
             capture_output=True,
             text=True, check=False)
@@ -330,13 +338,20 @@ class Github:
             )
         return proc
 
+    @staticmethod
+    def _server_host(server: str) -> str:
+        """提取平台 host（去 scheme/path/端口），askpass 只对该 host 吐 token。"""
+        parsed = urlparse(server if "://" in server else f"https://{server}")
+        host = re.sub(r"[^A-Za-z0-9.:\-]", "", parsed.hostname or "")
+        return host or "github.com"
+
     def _fresh_askpass(self) -> None:
         """push 前现做 askpass（0700）：不给 agent 留篡改窗口；脚本只对本平台 host 吐 token。"""
         old = getattr(self, "_askpass_dir", None)
         if old:
             shutil.rmtree(old, ignore_errors=True)  # 上一代即清，防 /tmp 膨胀
-        server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").rstrip("/")
-        host = re.sub(r"[^A-Za-z0-9.:\-]", "", server.split("//", 1)[-1])
+        server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").strip().rstrip("/")
+        host = self._server_host(server)
         askdir = tempfile.mkdtemp(prefix="gitbot-cred-")
         ask = Path(askdir) / "askpass.sh"
         ask.write_text(
@@ -345,8 +360,9 @@ class Github:
             "  *[Uu]sername*) echo \"x-access-token\" ;;\n"
             "  *[Pp]assword*)\n"
             f"    case \"$1\" in\n"
-            f"      *{host}*) echo \"${{GITBOT_GIT_TOKEN}}\" ;;\n"
-            "      *) exit 1 ;;\n"
+            # 必须以 //host/ 或 @host/ 边界出现：避免 github.com.evil.com 之类的子串绕过
+            f"      *//{host}/*|*@{host}/*|*//{host}:*/*|*@{host}:*/*) echo \"${{GITBOT_GIT_TOKEN}}\" ;;\n"
+            "      *) false ;;\n"
             "    esac ;;\n"
             "esac\n",
             encoding="utf-8",
@@ -356,6 +372,7 @@ class Github:
         os.environ["GIT_ASKPASS"] = str(ask)
         os.environ["GIT_TERMINAL_PROMPT"] = "0"
         self._askpass_dir = askdir  # 下次现做时清掉这一代
+        atexit.register(shutil.rmtree, askdir, True)  # 进程退出清最后一代，不在 /tmp 留 askpass
 
     def _local_config_ok(self, server: str) -> bool:
         """一条 `git config --list --local` 校验身份/远端/禁改项是否仍符合预期。
@@ -380,7 +397,22 @@ class Github:
             return False
         if any(k.startswith("url.") and k.endswith(".insteadof") for k in kv):
             return False
+        if any(k.startswith("credential.") for k in kv):
+            return False
+        if "core.fsmonitor" in kv:
+            return False
         return not any(k.endswith(".extraheader") for k in kv)
+
+    def _unset_local_regexp(self, pattern: str) -> None:
+        """删掉本地 config 中匹配 pattern 的所有键（兼容没有 --unset-regexp 的新版 git）。"""
+        proc = self._git("config", "--local", "--get-regexp", pattern, check=False)
+        if proc.returncode != 0:
+            return
+        for line in proc.stdout.splitlines():
+            if not line.strip():
+                continue
+            key = line.split(None, 1)[0]
+            self._git("config", "--local", "--unset-all", key, check=False)
 
     def configure_git(self) -> None:
         """配置 git 身份与推送凭据。
@@ -390,15 +422,35 @@ class Github:
         """
         # 钉死推送目标（config 直写：无 origin 也不崩）；pushurl/insteadOf 是已知绕过面，一并清掉。
         # askpass 的 host 白名单是第二道防线：即使改写成功，token 也不出本平台
-        server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").rstrip("/")
+        server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").strip().rstrip("/")
         if not self._local_config_ok(server):
             self._git("config", "user.name", "gitbot[bot]")
             self._git("config", "user.email", "gitbot@users.noreply.github.com")
-            self._git("config", "--unset-all", "http.https://github.com/.extraheader", check=False)
             self._git("config", "remote.origin.url", f"{server}/{self.repo}.git")
             self._git("config", "--unset-all", "remote.origin.pushurl", check=False)
-            self._git("config", "--local", "--unset-regexp", r"^url\..*\.insteadof$", check=False)
+            # 所有会执行外部命令/携带凭据的本地配置项一律清掉（含自定义 GHE host 的 extraheader）
+            self._unset_local_regexp(r"^http\..*\.extraheader$")
+            self._unset_local_regexp(r"^credential\.")
+            self._unset_local_regexp(r"^url\..*\.insteadof$")
+            self._git("config", "--local", "--unset-all", "core.fsmonitor", check=False)
         self._fresh_askpass()
+
+    def _push_pending(self, ref: str) -> bool:
+        """暂存区无新改动时，若本地领先远端（上次 push 失败留下提交）则补推。"""
+        remote_ref = f"origin/{ref}"
+        if self._git("rev-parse", "--verify", remote_ref, check=False).returncode != 0:
+            return False
+        proc = self._git("rev-list", "--count", f"{remote_ref}..HEAD", check=False)
+        if proc.returncode != 0:
+            return False
+        try:
+            ahead = int(proc.stdout.strip() or "0")
+        except ValueError:
+            return False
+        if ahead <= 0:
+            return False
+        self._git("push", "origin", f"HEAD:{ref}")
+        return True
 
     def commit_and_push(
         self,
@@ -413,6 +465,7 @@ class Github:
         伪造署名/虚荣签名由 clean_commit_message 清除。
         """
         self._fresh_askpass()  # push 前现做凭据：不给 agent 留篡改窗口
+        ref = branch or self.branch
         if paths is not None:
             base = os.environ.get("GITHUB_WORKSPACE", ".")
             self._git("reset", check=False)  # 清掉 agent 暂存的 WIP，只提交限定路径
@@ -423,7 +476,7 @@ class Github:
             # :(exclude) 防止依赖式接入时把 .gitbot-deps（action 检出目录）带进提交
             self._git("add", "-A", "--", ".", ":(exclude).gitbot-deps")
         if self._git("diff", "--cached", "--quiet", check=False).returncode == 0:
-            return False
+            return self._push_pending(ref)
         # git-skills 规范：多段 body 走 -F 提交；角色署名经 --author + Bot-Role 落实
         msg = clean_commit_message(message, role=role)
         msg_dir = tempfile.mkdtemp(prefix="gitbot-msg-")
@@ -436,7 +489,6 @@ class Github:
             self._git(*cmd)
         finally:
             shutil.rmtree(msg_dir, ignore_errors=True)  # 用完即清：防 /tmp 膨胀
-        ref = branch or self.branch
         self._git("push", "origin", f"HEAD:{ref}")
         return True
 
