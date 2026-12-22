@@ -204,3 +204,23 @@ def test_malformed_labels_tolerated_in_status_and_sweep(machine_factory, fake_gh
     fake_gh.add_comment(45, "/gitbot status", cid=910)
     assert m._sweep_parked_commands(BotState(), [fake_gh.issues[45]]) is False
     assert "非活动" in fake_gh.comments[45][-1]["body"]
+
+
+def test_non_command_slash_prefix_and_malformed_comments_ignored(machine_factory, fake_gh, make_state):
+    fake_gh.issues[7] = {"number": 7, "title": "x", "body": "y", "state": "open",
+                         "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = make_state(phase=Phase.TEST)
+    fake_gh.comments[7] = [
+        "not-a-dict",
+        None,
+        {"id": 930, "body": "/gitbotfoo", "author_association": "OWNER"},
+        {"id": 931, "body": "/gitbot status", "author_association": "OWNER"},
+    ]
+    assert m._dispatch_commands(st) is None
+    assert st.phase is Phase.TEST
+    assert "7:930" not in st.consumed_comments
+    assert "7:931" in st.consumed_comments
+    replies = [c for c in fake_gh.comments[7] if isinstance(c, dict)]
+    assert not any("无法识别" in c.get("body", "") for c in replies)
+    assert any("GitBot 状态" in c.get("body", "") for c in replies)

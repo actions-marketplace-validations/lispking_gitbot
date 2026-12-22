@@ -38,6 +38,11 @@ class CommandsMixin:
         return body.strip() if isinstance(body, str) else ""
 
     @staticmethod
+    def _is_command_body(body: str) -> bool:
+        """是否为 /gitbot 指令：要求精确前缀，`/gitbotfoo` 等普通文本不得被当成指令消费。"""
+        return body == "/gitbot" or (body.startswith("/gitbot") and body[7].isspace())
+
+    @staticmethod
     def _label_names(issue: Any) -> list[str]:
         """容错提取 label 名称，忽略非列表/畸形条目。"""
         if not isinstance(issue, dict):
@@ -78,9 +83,11 @@ class CommandsMixin:
         if not isinstance(cursor, str):
             cursor = None
         for c in comments:
+            if not isinstance(c, dict):
+                continue
             cid = self._comment_id(c)
             body = self._comment_body(c)
-            if body.startswith("/gitbot") and (
+            if self._is_command_body(body) and (
                 cid is None or f"{num}:{cid}" not in state.consumed_comments
             ):
                 break
@@ -101,13 +108,15 @@ class CommandsMixin:
         comments = self._fetch_comments_since(state, num)
         pending: list[tuple[int, str, str, str]] = []
         for c in comments:
+            if not isinstance(c, dict):
+                continue
             cid = self._comment_id(c)
             if cid is None:
                 continue
             if f"{num}:{cid}" in state.consumed_comments:
                 continue
             body = self._comment_body(c)
-            if not body.startswith("/gitbot"):
+            if not self._is_command_body(body):
                 continue
             if not self._is_authorized(c):
                 self.gh.comment(num, "🔒 该指令仅限仓库所有者/成员/协作者执行，已忽略。")
