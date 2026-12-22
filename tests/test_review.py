@@ -87,6 +87,41 @@ def test_revise_design_updates_design_path(fake_llm, make_state):
     assert st.artifacts["design_summary"] == out[:2000]
 
 
+def test_revise_design_keeps_history_on_repeated_round(fake_llm, make_state):
+    """人工反复 revise 会把轮次重置为 0：重名修订稿自动加序号，不覆盖旧稿。"""
+    st = make_state(phase=Phase.REVIEW)
+    st.review_round = 0
+    issue = {"number": 7, "title": "x", "body": "y"}
+    bots.revise_design(fake_llm, issue, st)
+    assert st.artifacts["design_path"].endswith("/02-design-rev0.md")
+    bots.revise_design(fake_llm, issue, st)
+    assert st.artifacts["design_path"].endswith("/02-design-rev0-2.md")
+    d = bots.DOCS_DIR / "issue-7"
+    assert (d / "02-design-rev0.md").is_file() and (d / "02-design-rev0-2.md").is_file()
+
+
+def test_reviewer_round_keeps_docs_after_round_reset(fake_llm, make_state):
+    """轮次重置后再次跑到同一轮号：旧评审记录保留，新记录另存 -2。"""
+    st = make_state(phase=Phase.REVIEW)
+    issue = {"number": 7, "title": "x", "body": "y"}
+    st.review_round = 1
+    bots.reviewer_round(fake_llm, issue, st)
+    st.review_round = 1  # 模拟人工 revise 重置轮次后重新审核
+    bots.reviewer_round(fake_llm, issue, st)
+    d = bots.DOCS_DIR / "issue-7"
+    assert (d / "03-review-round-1.md").is_file()
+    assert (d / "03-review-round-1-2.md").is_file()
+
+
+def test_unique_doc_name_versions_collisions_only():
+    from gitbot.orchestrator import bots
+
+    bots.save_doc(8, "04-implementation-fix-1.md", "old")
+    assert bots.unique_doc_name(8, "04-implementation-fix-1.md") == "04-implementation-fix-1-2.md"
+    assert bots.unique_doc_name(8, "fresh.md") == "fresh.md"
+    assert bots.unique_doc_name(8, "../escape.md") == "../escape.md"  # 非法名交 save_doc 拒绝
+
+
 def test_evidence_less_reject_is_downgraded(fake_llm, make_state):
     """只写 verdict: reject 却拿不出证据的反对票不得阻塞僵持早停。"""
     orig = fake_llm.chat

@@ -22,7 +22,8 @@ from .state import BotState, Phase, _state_bool, reset_for_new_issue, save_state
 
 
 def _write_doc(issue_num: int, name: str, content: str) -> None:
-    bots.save_doc(issue_num, name, content)
+    # 重名自动加序号（如人工 retry 后修复计数归零）：不覆盖此前同名的过程文档
+    bots.save_doc(issue_num, bots.unique_doc_name(issue_num, name), content)
 
 
 def _parse_nonneg_int(value: Any) -> int | None:

@@ -42,6 +42,33 @@ def _clip(text: str, limit: int) -> str:
     return f"{text[:limit]}\n…（已截断，原 {len(text)} 字符）"
 
 
+def unique_doc_name(issue_num: Any, name: str) -> str:
+    """返回不覆盖既有文档的文件名：重名时在扩展名前追加 -2、-3…（保留历次修订轨迹）。
+
+    人工反复 `/gitbot revise` 会重置轮次计数，同一轮次名可能再次出现；直接写入
+    会覆盖旧修订稿，审计轨迹丢失。目录尚不存在/参数非法时按原名返回（由 save_doc 校验）。
+    """
+    try:
+        n = int(issue_num)
+    except (TypeError, ValueError, OverflowError):
+        return name
+    if isinstance(issue_num, bool) or n < 0 or not isinstance(name, str) or not name:
+        return name
+    p = Path(name)
+    if p.name != name or name in {".", ".."}:
+        return name
+    d = DOCS_DIR / f"issue-{n}"
+    if d.is_symlink() or not d.is_dir():
+        return name
+    stem, ext = p.stem, p.suffix
+    candidate = name
+    seq = 2
+    while (d / candidate).exists() or (d / candidate).is_symlink():
+        candidate = f"{stem}-{seq}{ext}"
+        seq += 1
+    return candidate
+
+
 def save_doc(issue_num: int, name: str, content: str) -> Path:
     """落盘过程文档：与评论/issue 一样统一擦除疑似密钥（agent 报告可能回声凭据）。
 
@@ -446,7 +473,7 @@ def reviewer_round(llm: LLM, issue: dict[str, Any], state: Any) -> dict[str, Any
     for v in verdicts:
         summary += f"### {v['reviewer']}（{v['verdict']}）\n{v['comments']}\n\n"
 
-    save_doc(issue["number"], f"03-review-round-{state.review_round}.md", summary)
+    save_doc(issue["number"], unique_doc_name(issue["number"], f"03-review-round-{state.review_round}.md"), summary)
     return {
         "result": result,
         "approvals": approvals,
@@ -470,7 +497,7 @@ def revise_design(llm: LLM, issue: dict[str, Any], state: Any) -> str:
         f"请根据审核意见修订设计文档，保持原有模板结构，明确回应每条问题单。"
     )
     doc = llm.chat(system, user, temperature=0.3)
-    rev_name = f"02-design-rev{state.review_round}.md"
+    rev_name = unique_doc_name(issue["number"], f"02-design-rev{state.review_round}.md")
     save_doc(issue["number"], rev_name, doc)
     state.artifacts["design_path"] = f"gitbot/docs/issue-{issue['number']}/{rev_name}"
     state.artifacts["design_summary"] = doc[:2000]
