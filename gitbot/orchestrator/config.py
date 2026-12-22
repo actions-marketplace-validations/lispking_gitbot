@@ -153,7 +153,7 @@ class Settings:
             value = float(raw)
             if not math.isfinite(value):
                 raise ValueError("非有限数")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             print(
                 f"[gitbot] 配置项 {dotted} 必须是数字，收到 {raw!r}，回退默认值 {default}",
                 file=sys.stderr,

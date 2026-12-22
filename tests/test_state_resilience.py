@@ -258,3 +258,12 @@ def test_done_checkpoint_does_not_add_working_label(machine_factory, fake_gh, se
     assert st.phase is Phase.DONE
     assert (81, "gitbot:working") in fake_gh.labels_removed
     assert "gitbot:working" not in fake_gh.labels_added.get(81, [])
+
+
+def test_get_float_handles_overflowing_int(capsys):
+    s = cfg.Settings(
+        base_url="u", api_key="k", model="m",
+        raw={"budget": {"max_usd_per_issue": 10 ** 400}},
+    )
+    assert s.get_float("budget.max_usd_per_issue", 25.0, minimum=0.0) == 25.0
+    assert "budget.max_usd_per_issue" in capsys.readouterr().err
