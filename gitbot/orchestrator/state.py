@@ -207,26 +207,32 @@ def load_state() -> BotState:
         cost_usd = float(data.get("cost_usd") or 0.0)
         if not math.isfinite(cost_usd):
             raise ValueError(f"state 字段 cost_usd 必须为有限数: {cost_usd!r}")
+        cost_usd = max(0.0, cost_usd)
+
+        def _nonneg_int(value: Any) -> int:
+            return max(0, int(value or 0))
+
+        issue_num = _nonneg_int(data.get("issue_number"))
         return BotState(
             phase=phase,
-            issue_number=(int(data.get("issue_number") or 0) or None),
+            issue_number=issue_num or None,
             issue_title=str(data.get("issue_title", "") or ""),
             artifacts=dict(data.get("artifacts") or {}),
-            review_round=int(data.get("review_round") or 0),
+            review_round=_nonneg_int(data.get("review_round")),
             review_log=[r for r in (data.get("review_log") or []) if isinstance(r, dict)],
-            stagnant_rounds=int(data.get("stagnant_rounds") or 0),
+            stagnant_rounds=_nonneg_int(data.get("stagnant_rounds")),
             require_all_approvals=bool(data.get("require_all_approvals", True)),
             review_findings=[f for f in (data.get("review_findings") or []) if isinstance(f, dict)],
             redteam_metrics=dict(data.get("redteam_metrics") or {}),
             implement_progress=str(data.get("implement_progress", "") or ""),
-            fix_attempts=int(data.get("fix_attempts") or 0),
-            idle_runs=int(data.get("idle_runs") or 0),
+            fix_attempts=_nonneg_int(data.get("fix_attempts")),
+            idle_runs=_nonneg_int(data.get("idle_runs")),
             consumed_comments=[x for x in (data.get("consumed_comments") or []) if isinstance(x, str)],
             comments_since={
                 str(k): v for k, v in dict(data.get("comments_since") or {}).items() if isinstance(v, str)
             },
-            cost_tokens_in=int(data.get("cost_tokens_in") or 0),
-            cost_tokens_out=int(data.get("cost_tokens_out") or 0),
+            cost_tokens_in=_nonneg_int(data.get("cost_tokens_in")),
+            cost_tokens_out=_nonneg_int(data.get("cost_tokens_out")),
             cost_usd=cost_usd,
             heal_attempts=_clean_attempts(data.get("heal_attempts")),
             reverted_merges=[x for x in (data.get("reverted_merges") or []) if isinstance(x, str)],
