@@ -554,11 +554,14 @@ def reviewer_round(llm: LLM, issue: dict[str, Any], state: Any) -> dict[str, Any
 
 def revise_design(llm: LLM, issue: dict[str, Any], state: Any) -> str:
     system = llm.load_prompt("architect")
-    reviews = json.dumps(state.review_log[-9:], ensure_ascii=False)
+    # 与 reviewer_round 同口径装箱：每条 comments 已截 2000 字，9 条全量会挤爆上下文预算
+    reviews = box(
+        [(json.dumps(r, ensure_ascii=False), 40) for r in state.review_log[-9:]], 800
+    )
     open_findings = _open_findings(state)
     user = (
         f"{_issue_context(issue, state, llm)}\n\n"
-        f"## 审核组意见\n{reviews}\n\n"
+        f"## 审核组意见\n{reviews or '（无）'}\n\n"
         f"## 未闭环问题单（逐条回应：如何解决；不接受纯辩解）\n"
         f"{json.dumps(open_findings, ensure_ascii=False) if open_findings else '（无）'}\n\n"
         f"请根据审核意见修订设计文档，保持原有模板结构，明确回应每条问题单。"

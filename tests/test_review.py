@@ -515,3 +515,25 @@ def test_latest_doc_helpers_pick_highest_round_or_sequence():
     assert bots.latest_design_doc(88) == ("02-design-rev1-2.md", "修订 v1-2")
     assert bots.latest_requirements_doc(999) == ("", "")
     assert bots.latest_requirements_doc(True) == ("", "")
+
+
+def test_revise_design_boxes_oversized_review_context(fake_llm, make_state):
+    """revise_design 的评审意见上下文须装箱：超长 review_log 不得整段灌进 prompt。"""
+    st = make_state(phase=Phase.REVIEW)
+    st.review_round = 3
+    st.review_log = [
+        {"round": i, "reviewer": "架构师", "verdict": "revise", "comments": "评" * 2000}
+        for i in range(1, 10)
+    ]
+    captured = {}
+
+    def chat(system, user, **kw):
+        captured["user"] = user
+        return "修订设计"
+
+    fake_llm.chat = chat
+    out = bots.revise_design(fake_llm, {"number": 7, "title": "x", "body": "y"}, st)
+    assert out == "修订设计"
+    user = captured["user"]
+    assert len(user) < 6000, f"评审上下文未装箱，prompt 长度 {len(user)}"
+    assert "截断" in user or "丢弃" in user
