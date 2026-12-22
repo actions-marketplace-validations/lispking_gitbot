@@ -91,8 +91,11 @@ class LLM:
 
     def load_prompt(self, name: str) -> str:
         path = PROMPTS_DIR / f"{name}.md"
-        if not path.exists():
+        if path.is_symlink() or not path.is_file():
             raise FileNotFoundError(f"提示词不存在: {path}")
+        base = PROMPTS_DIR.resolve()
+        if not path.resolve().is_relative_to(base):
+            raise FileNotFoundError(f"提示词路径越界: {path}")
         return path.read_text(encoding="utf-8")
 
     def drain_usage(self) -> dict[str, float]:
@@ -265,4 +268,8 @@ class LLM:
 
 def read_template(name: str) -> str:
     path = TEMPLATES_DIR / f"{name}.md"
-    return path.read_text(encoding="utf-8") if path.exists() else ""
+    if path.is_symlink() or not path.is_file():
+        return ""
+    if not path.resolve().is_relative_to(TEMPLATES_DIR.resolve()):
+        return ""
+    return path.read_text(encoding="utf-8")

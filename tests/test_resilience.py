@@ -402,3 +402,26 @@ def test_tool_loop_tolerates_malformed_tool_call_entries():
     tool_msgs = [m for m in history if m.get("role") == "tool"]
     assert [m["tool_call_id"] for m in tool_msgs] == ids
     assert all("格式非法" in m["content"] for m in tool_msgs[:3])
+
+
+def test_load_prompt_and_template_reject_symlinks_and_traversal(tmp_path, monkeypatch):
+    from gitbot.orchestrator import llm as lm
+
+    secret = tmp_path / "secret.md"
+    secret.write_text("TOP_SECRET", encoding="utf-8")
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    (prompts / "evil.md").symlink_to(secret)
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    (templates / "evil.md").symlink_to(secret)
+    monkeypatch.setattr(lm, "PROMPTS_DIR", prompts)
+    monkeypatch.setattr(lm, "TEMPLATES_DIR", templates)
+
+    llm = LLM.__new__(LLM)
+    with pytest.raises(FileNotFoundError):
+        llm.load_prompt("evil")
+    with pytest.raises(FileNotFoundError):
+        llm.load_prompt("../secret")
+    assert lm.read_template("evil") == ""
+    assert lm.read_template("../secret") == ""
