@@ -204,3 +204,27 @@ def test_context_budget_tolerates_nonfinite_and_nonpositive():
             base_url="u", api_key="k", model="m", raw={"context": {"token_budget": raw}}
         )
         assert bots._context_budget(SimpleNamespace(settings=cfg_obj)) == expected
+
+
+def test_load_state_handles_nonfinite_numbers(monkeypatch, tmp_path):
+    from gitbot.orchestrator import state as sm
+
+    for idx, payload in enumerate(('{"review_round": 1e999}', '{"cost_usd": Infinity}')):
+        d = tmp_path / str(idx)
+        d.mkdir()
+        sp = d / "state.json"
+        monkeypatch.setattr(sm, "STATE_PATH", sp)
+        sp.write_text(payload, encoding="utf-8")
+        st = sm.load_state()
+        assert st.review_round == 0 and st.cost_usd == 0.0
+        assert list(d.glob("state.json.corrupt-*")), "非有限字段应按损坏状态备份重建"
+
+
+def test_save_state_sanitizes_nonfinite_values():
+    from gitbot.orchestrator import state as sm
+
+    st = BotState()
+    st.artifacts["weird"] = {"x": float("inf")}
+    sm.save_state(st)
+    saved = sm.STATE_PATH.read_text(encoding="utf-8")
+    assert "Infinity" not in saved and "-Infinity" not in saved

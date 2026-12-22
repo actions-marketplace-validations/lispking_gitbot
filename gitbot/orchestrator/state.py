@@ -169,6 +169,9 @@ def load_state() -> BotState:
             val = data.get(key)
             if val is not None and not isinstance(val, typ):
                 raise TypeError(f"state 字段 {key} 类型错误: {type(val).__name__}")
+        cost_usd = float(data.get("cost_usd") or 0.0)
+        if not math.isfinite(cost_usd):
+            raise ValueError(f"state 字段 cost_usd 必须为有限数: {cost_usd!r}")
         return BotState(
             phase=phase,
             issue_number=(int(data.get("issue_number") or 0) or None),
@@ -189,7 +192,7 @@ def load_state() -> BotState:
             },
             cost_tokens_in=int(data.get("cost_tokens_in") or 0),
             cost_tokens_out=int(data.get("cost_tokens_out") or 0),
-            cost_usd=float(data.get("cost_usd") or 0.0),
+            cost_usd=cost_usd,
             heal_attempts=_clean_attempts(data.get("heal_attempts")),
             reverted_merges=[x for x in (data.get("reverted_merges") or []) if isinstance(x, str)],
             stats=_clean_stats(data.get("stats")),
@@ -197,7 +200,7 @@ def load_state() -> BotState:
             checkpoints=dict(data.get("checkpoints") or {}),
             history=[h for h in (data.get("history") or []) if isinstance(h, dict)],
         )
-    except (json.JSONDecodeError, OSError, ValueError, TypeError, KeyError):
+    except (json.JSONDecodeError, OSError, ValueError, TypeError, KeyError, OverflowError):
         # 半截 JSON 或语义损坏（非法 phase/类型错）：移开留证并安全重建，避免死循环
         backup = STATE_PATH.with_name(f"state.json.corrupt-{int(time.time())}")
         try:
@@ -207,14 +210,16 @@ def load_state() -> BotState:
         return BotState()
 
 
-def _redact_value(value: Any) -> Any:
-    """递归擦除落盘状态中的疑似密钥（agent 摘要/门禁输出会进入 artifacts）。"""
+def _sanitize_value(value: Any) -> Any:
+    """递归擦除落盘状态中的疑似密钥，并把非有限数收敛为 0.0。"""
     if isinstance(value, str):
         return redact_secrets(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return 0.0
     if isinstance(value, dict):
-        return {k: _redact_value(v) for k, v in value.items()}
+        return {k: _sanitize_value(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_redact_value(v) for v in value]
+        return [_sanitize_value(v) for v in value]
     return value
 
 
@@ -223,7 +228,7 @@ def save_state(state: BotState) -> None:
     data = asdict(state)
     data["phase"] = state.phase.value
     data["saved_at"] = _now()
-    data = _redact_value(data)
+    data = _sanitize_value(data)
     tmp = STATE_PATH.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, STATE_PATH)  # 原子替换，硬杀不留半截 JSON

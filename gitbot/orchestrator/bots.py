@@ -579,16 +579,19 @@ def redteam_bot(llm: LLM, issue: dict[str, Any], state: Any) -> tuple[str, list[
     metrics = payload.get("metrics") or {}
 
     def _as_int(v: Any) -> int:
+        if isinstance(v, bool):
+            return 0
         try:
-            return int(v)
-        except (TypeError, ValueError):
-            return 0  # 指标是脏数据（非数字）时按 0 计，不让整条流水线崩溃
+            return max(0, int(v))
+        except (TypeError, ValueError, OverflowError):
+            return 0  # 指标是脏数据/非有限数时按 0 计，不让整条流水线崩溃
 
     if isinstance(metrics, dict) and metrics:
         attempted = _as_int(metrics.get("attempted", 0))
         escaped = _as_int(metrics.get("escaped", 0))
         metrics["attempted"] = attempted
         metrics["escaped"] = escaped
+        metrics["false_rejects"] = _as_int(metrics.get("false_rejects", 0))
         metrics["escape_rate"] = round(escaped / attempted, 3) if attempted else 0.0
         state.redteam_metrics = metrics
     else:

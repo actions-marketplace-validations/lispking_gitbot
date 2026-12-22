@@ -318,3 +318,22 @@ def test_analyst_tolerates_non_list_subtasks(fake_llm, monkeypatch):
     st = BotState()
     bots.analyst_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, st)
     assert "subtasks" not in st.artifacts
+
+
+def test_redteam_metrics_tolerate_infinite_values(fake_llm):
+    from gitbot.orchestrator.state import BotState
+
+    st = BotState()
+    orig = bots._extract_payload
+    bots._extract_payload = lambda text: {
+        "metrics": {"attempted": float("inf"), "escaped": 1e999, "false_rejects": True},
+        "findings": [],
+    }
+    try:
+        bots.redteam_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, st)
+    finally:
+        bots._extract_payload = orig
+    assert st.redteam_metrics["attempted"] == 0
+    assert st.redteam_metrics["escaped"] == 0
+    assert st.redteam_metrics["false_rejects"] == 0
+    assert st.redteam_metrics["escape_rate"] == 0.0
