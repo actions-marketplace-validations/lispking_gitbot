@@ -157,6 +157,17 @@ def _extract_payload(text: str) -> dict[str, Any] | None:
     return kept[-1][2] if kept else None
 
 
+def _normalize_severity(value: Any) -> str:
+    sev = str(value or "medium").strip().lower()
+    if sev in {"critical", "blocker", "fatal"}:
+        return "high"
+    return sev if sev in {"low", "medium", "high"} else "medium"
+
+
+def _is_high_severity(finding: dict[str, Any]) -> bool:
+    return str(finding.get("severity") or "").strip().lower() in {"high", "critical"}
+
+
 def parse_review_response(text: str) -> tuple[str, list[dict[str, str]]]:
     """解析评审发言：verdict 行 + findings（每条必须带可执行证据）。"""
     verdict = "revise"
@@ -178,7 +189,7 @@ def parse_review_response(text: str) -> tuple[str, list[dict[str, str]]]:
                 {
                     "issue": str(f["issue"]),
                     "evidence": evidence,
-                    "severity": str(f.get("severity") or "medium"),
+                    "severity": _normalize_severity(f.get("severity")),
                 }
             )
     return verdict, findings
@@ -206,6 +217,7 @@ def _register_findings(
             if existing.get("status") == "resolved":
                 existing["status"] = "reopened"
             existing["last_seen_round"] = round_no
+            existing["severity"] = f["severity"]
             if f["evidence"] and not f["evidence"].startswith("（未提供"):
                 existing["evidence"] = f["evidence"]
         else:
@@ -382,9 +394,7 @@ def reviewer_round(llm: LLM, issue: dict[str, Any], state: Any) -> dict[str, Any
     approvals = sum(1 for v in verdicts if v["verdict"] == "approve")
     rejects = sum(1 for v in verdicts if v["verdict"] == "reject")
     require_all = bool(getattr(state, "require_all_approvals", True))
-    open_high = [
-        f for f in _open_findings(state) if f.get("severity") == "high"
-    ]
+    open_high = [f for f in _open_findings(state) if _is_high_severity(f)]
 
     if rejects or open_high:
         result = "revise"

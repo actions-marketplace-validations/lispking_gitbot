@@ -337,3 +337,42 @@ def test_redteam_metrics_tolerate_infinite_values(fake_llm):
     assert st.redteam_metrics["escaped"] == 0
     assert st.redteam_metrics["false_rejects"] == 0
     assert st.redteam_metrics["escape_rate"] == 0.0
+
+
+def test_review_severity_is_normalized_and_blocks_existing_high(fake_llm, make_state):
+    _, findings = bots.parse_review_response(
+        'verdict: revise\n{"findings": [{"issue": "x", "evidence": "a.py:1", "severity": "HIGH"}]}'
+    )
+    assert findings[0]["severity"] == "high"
+    _, findings2 = bots.parse_review_response(
+        'verdict: revise\n{"findings": [{"issue": "x", "evidence": "a.py:1", "severity": "CRITICAL"}]}'
+    )
+    assert findings2[0]["severity"] == "high"
+    _, findings3 = bots.parse_review_response(
+        'verdict: revise\n{"findings": [{"issue": "x", "evidence": "a.py:1", "severity": "weird"}]}'
+    )
+    assert findings3[0]["severity"] == "medium"
+
+    st = make_state(phase=Phase.REVIEW)
+    st.review_round = 1
+    st.artifacts["design_summary"] = "设计"
+    st.review_findings = [
+        {"id": 1, "reviewer": "外部", "issue": "遗留高危", "evidence": "e", "severity": "HIGH",
+         "status": "open", "round": 1, "last_seen_round": 1}
+    ]
+    fake_llm.mode = "approve"
+    outcome = bots.reviewer_round(fake_llm, {"number": 7, "title": "x", "body": "y"}, st)
+    assert outcome["result"] == "revise", "大小写不一致的遗留 high finding 仍须拦截放行"
+
+
+def test_register_findings_updates_escalated_severity():
+    st = BotState()
+    bots._register_findings(
+        st, "架构师", 1,
+        [{"issue": "同一个问题", "evidence": "e1", "severity": "low"}],
+    )
+    bots._register_findings(
+        st, "架构师", 2,
+        [{"issue": "同一个问题", "evidence": "e2", "severity": "high"}],
+    )
+    assert st.review_findings[0]["severity"] == "high"
