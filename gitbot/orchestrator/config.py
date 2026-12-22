@@ -279,15 +279,15 @@ def load_settings() -> Settings:
 
 
 def _reset_non_dir(path: Path) -> None:
-    """启动时清理被 agent 替换成符号链接/文件的 state、docs 路径，恢复为真实目录。"""
+    """启动时清理被 agent 替换成符号链接/文件/FIFO 的 state、docs 路径，恢复为真实目录。"""
     if path.is_symlink() or (path.exists() and not path.is_dir()):
-        if path.is_symlink() or path.is_file():
-            try:
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
                 path.unlink()
-            except FileNotFoundError:
-                pass
-        else:
-            shutil.rmtree(path)
+        except FileNotFoundError:
+            pass
 
 
 def ensure_workspace() -> None:

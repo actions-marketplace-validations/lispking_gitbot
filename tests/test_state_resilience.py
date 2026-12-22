@@ -359,6 +359,18 @@ def test_ensure_workspace_recovers_from_symlinked_and_file_paths(tmp_path, monke
     assert list(outside.iterdir()) == [], "不得在符号链接目标目录里创建或写入内容"
 
 
+def test_reset_non_dir_unlinks_fifo(tmp_path):
+    """非普通文件（FIFO）走 rmtree 会抛 NotADirectoryError：须 unlink，否则启动恢复即崩。"""
+    import os
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("mkfifo unavailable")
+    fifo = tmp_path / "state-fifo"
+    os.mkfifo(fifo)
+    cfg._reset_non_dir(fifo)
+    assert not fifo.exists() and not fifo.is_symlink()
+
+
 def test_get_bool_parses_strings_and_falls_back_on_invalid(monkeypatch, capsys):
     from gitbot.orchestrator.config import Settings
 
