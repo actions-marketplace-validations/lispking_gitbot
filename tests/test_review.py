@@ -517,6 +517,15 @@ def test_latest_doc_helpers_pick_highest_round_or_sequence():
     assert bots.latest_requirements_doc(True) == ("", "")
 
 
+def test_latest_design_doc_prefers_rev0_over_base():
+    """/gitbot revise 会把 review_round 归零写出 02-design-rev0.md，不得按文件名选回旧基线稿。"""
+    d = bots.DOCS_DIR / "issue-87"
+    d.mkdir(parents=True)
+    (d / "02-design.md").write_text("原始设计", encoding="utf-8")
+    (d / "02-design-rev0.md").write_text("人工修订后的设计", encoding="utf-8")
+    assert bots.latest_design_doc(87) == ("02-design-rev0.md", "人工修订后的设计")
+
+
 def test_revise_design_boxes_oversized_review_context(fake_llm, make_state):
     """revise_design 的评审意见上下文须装箱：超长 review_log 不得整段灌进 prompt。"""
     st = make_state(phase=Phase.REVIEW)

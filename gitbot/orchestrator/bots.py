@@ -140,7 +140,8 @@ def read_issue_doc(issue_num: int, name: str) -> str:
 def _latest_matching_doc(issue_num: int, pattern: str) -> tuple[str, str]:
     """在 issue 文档目录中按正则挑「轮次/序号最高」的文档，返回 (文件名, 内容)。
 
-    正则须含两个可选数字组 (轮次, 序号)；缺省视为 (0, 1)。缺失/畸形/不可读返回 ("", "")。
+    正则须含两个可选数字组 (轮次, 序号)；无任何后缀命中的基线稿排在带后缀稿件之前，
+    仅命中部分组时缺省按 (0, 1) 计。缺失/畸形/不可读返回 ("", "")。
     """
     if isinstance(issue_num, bool):
         return "", ""
@@ -165,9 +166,14 @@ def _latest_matching_doc(issue_num: int, pattern: str) -> tuple[str, str]:
         if not m:
             continue
         try:
-            round_no = int(m.group(1) or 0) if m.re.groups >= 1 else 0
-            seq = int(m.group(2) or 1) if m.re.groups >= 2 else 1
-            score = (round_no, seq, p.name)
+            if all(g is None for g in m.groups()):
+                # 基线稿（如 02-design.md）与 rev0 同分时按文件名比较 '-' < '.' 会选回旧稿，
+                # 故让无后缀基线稿固定排在带轮次/序号后缀的稿件之前
+                score = (-1, 0, p.name)
+            else:
+                round_no = int(m.group(1) or 0) if m.re.groups >= 1 else 0
+                seq = int(m.group(2) or 1) if m.re.groups >= 2 else 1
+                score = (round_no, seq, p.name)
         except (ValueError, OverflowError):
             continue  # 超长数字段等畸形文件名忽略
         if best is None or score > best:
@@ -182,7 +188,8 @@ def latest_design_doc(issue_num: int) -> tuple[str, str]:
     """读取指定 issue 的最新设计文档，返回 (文件名, 内容)。
 
     候选含审核修订稿 02-design-revN.md 与重名顺延的 02-design-N.md（两者重名时
-    再追加 -seq）；取轮次/序号最高的一份。参数非法、目录或文件缺失/不可读返回 ("", "")。
+    再追加 -seq）；取轮次/序号最高的一份，无后缀基线稿排在所有带后缀稿件之前。
+    参数非法、目录或文件缺失/不可读返回 ("", "")。
     """
     return _latest_matching_doc(issue_num, r"^02-design(?:-rev(\d+))?(?:-(\d+))?\.md$")
 
