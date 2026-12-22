@@ -71,7 +71,7 @@ class MaintenanceMixin:
 
             def _finished(sub: dict[str, Any]) -> bool:
                 labels = set(self._label_names(sub))
-                return sub.get("state", "open") != "open" or self.labels["done"] in labels
+                return sub.get("state", "open") == "closed" or self.labels["done"] in labels
 
             if mine and all(_finished(s) for s in mine):
                 try:

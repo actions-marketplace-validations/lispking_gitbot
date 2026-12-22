@@ -425,3 +425,21 @@ def test_load_prompt_and_template_reject_symlinks_and_traversal(tmp_path, monkey
         llm.load_prompt("../secret")
     assert lm.read_template("evil") == ""
     assert lm.read_template("../secret") == ""
+
+
+def test_unknown_issue_state_stays_blocked_not_finished(machine_factory, fake_gh):
+    m = machine_factory()
+    fake_gh.issues[300] = {"number": 300, "title": "p", "body": "", "state": "open",
+                           "labels": [{"name": "gitbot:parent"}]}
+    fake_gh.issues[301] = {"number": 301, "title": "c", "body": "parent: #300", "state": None,
+                           "labels": [{"name": "gitbot:subtask"}]}
+    m._close_finished_parents([fake_gh.issues[300]])
+    assert 300 not in fake_gh.closed, "未知 state 的子任务不得视为已完成"
+
+    fake_gh.issues[302] = {"number": 302, "title": "dep", "body": "", "state": "weird", "labels": []}
+    child = {"number": 303, "title": "c2", "body": "**依赖**: #302", "labels": [{"name": "gitbot:subtask"}]}
+    assert m._subtask_ready(child) is False, "依赖状态未知时应保守等待"
+
+    fake_gh.issues[305] = {"number": 305, "title": "p", "body": "", "state": "weird", "labels": []}
+    sat = {"number": 304, "title": "s", "body": "来源 #305", "labels": []}
+    assert m._satellite_ready(sat) is False, "父任务状态未知时应保守等待"

@@ -224,7 +224,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             except Exception:  # noqa: BLE001 - 测试替身等非 API 异常同样保守
                 return False
             d_labels = set(self._label_names(d))
-            if d.get("state", "open") == "open" and self.labels["done"] not in d_labels:
+            if d.get("state", "open") != "closed" and self.labels["done"] not in d_labels:
                 return False
         return True
 
@@ -243,7 +243,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         except GithubAPIError:  # 父单读不到（含 404/网络）按消失处理，放行卫星单
             return True
         names = set(self._label_names(parent))
-        parent_open = parent.get("state", "open") == "open" and self.labels["done"] not in names
+        parent_open = parent.get("state", "open") != "closed" and self.labels["done"] not in names
         # 父任务仍 open（含挂起）：等联动关单或人工收掉父任务
         return not parent_open
 
