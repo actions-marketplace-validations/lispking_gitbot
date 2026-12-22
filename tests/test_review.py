@@ -305,3 +305,16 @@ def test_diff_review_rejects_non_object_findings():
 
     report, findings = bots.diff_review_bot(_LLM(), {"number": 2, "title": "t", "body": "b"}, BotState(), "diff --git a b")
     assert "坏条目" in report and findings is None
+
+
+def test_parse_review_response_tolerates_non_list_findings():
+    for raw in ('{"findings": 123}', '{"findings": {"issue": "x"}}'):
+        verdict, findings = bots.parse_review_response(f"verdict: revise\n```json\n{raw}\n```")
+        assert verdict == "revise" and findings == []
+
+
+def test_analyst_tolerates_non_list_subtasks(fake_llm, monkeypatch):
+    monkeypatch.setattr(fake_llm, "chat", lambda *a, **k: '分析完成 {"subtasks": 7}')
+    st = BotState()
+    bots.analyst_bot(fake_llm, {"number": 1, "title": "t", "body": "b"}, st)
+    assert "subtasks" not in st.artifacts

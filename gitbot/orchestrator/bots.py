@@ -139,8 +139,11 @@ def parse_review_response(text: str) -> tuple[str, list[dict[str, str]]]:
     if m:
         verdict = m.group(1).lower()
     payload = _extract_payload(text) or {}
+    raw_findings = payload.get("findings")
+    if not isinstance(raw_findings, list):
+        raw_findings = []  # 模型输出 findings 为数字/对象等畸形值时按无问题单处理，不得崩溃
     findings = []
-    for f in payload.get("findings") or []:
+    for f in raw_findings:
         if isinstance(f, dict) and f.get("issue"):
             evidence = str(f.get("evidence") or "")
             if not evidence.strip() or evidence.startswith("（未提供"):
@@ -149,7 +152,7 @@ def parse_review_response(text: str) -> tuple[str, list[dict[str, str]]]:
                 {
                     "issue": str(f["issue"]),
                     "evidence": evidence,
-                    "severity": str(f.get("severity", "medium")),
+                    "severity": str(f.get("severity") or "medium"),
                 }
             )
     return verdict, findings
@@ -260,8 +263,10 @@ def analyst_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
     )
     doc = llm.chat(system, user, temperature=0.3)
     payload = _extract_payload(doc) or {}
-    # 只认对象条目：字符串等坏条目会造出 0 个子任务的死父任务/续拆下标错位
-    subtasks = [s for s in (payload.get("subtasks") or []) if isinstance(s, dict)]
+    # 只认对象条目：字符串等坏条目会造出 0 个子任务的死父任务/续拆下标错位；
+    # subtasks 非列表（如整数）时按无拆分处理，避免迭代 TypeError
+    raw_subtasks = payload.get("subtasks")
+    subtasks = [s for s in raw_subtasks if isinstance(s, dict)] if isinstance(raw_subtasks, list) else []
     state.artifacts["requirements_path"] = f"gitbot/docs/issue-{issue['number']}/01-requirements.md"
     state.artifacts["requirements_summary"] = doc[:2000]
     if subtasks:
