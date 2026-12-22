@@ -359,3 +359,46 @@ def test_triage_tolerates_non_string_issue_fields(fake_llm):
     verdict = bots.triage_bot(fake_llm, {"number": 1, "title": 123, "body": {"detail": "x"}})
     assert verdict["kind"] in {"bug", "feature", "question", "unclear"}
     assert verdict["confidence"] in {"high", "low"}
+
+
+def test_tool_loop_tolerates_malformed_tool_call_entries():
+    good = SimpleNamespace(id="good-1", function=SimpleNamespace(name="t", arguments='{"x": 1}'))
+    bad_calls = [
+        None,
+        SimpleNamespace(id=None, function=None),
+        SimpleNamespace(id=123, function=SimpleNamespace(name=None, arguments="{}")),
+        good,
+    ]
+    first = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=bad_calls))], usage=None
+    )
+    second = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="完成", tool_calls=None))], usage=None
+    )
+    replies = [first, second]
+    captured: list[list[dict]] = []
+
+    def create(**kw):
+        captured.append([dict(m) for m in kw["messages"]])
+        return replies.pop(0)
+
+    llm = LLM.__new__(LLM)
+    llm.settings = cfg.load_settings()
+    llm.model = "m"
+    llm.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    llm._usage = {"in": 0, "out": 0}
+    llm._duration = 0.0
+    llm._lock = threading.Lock()
+    called: list = []
+    out = llm.tool_loop("s", "u", [], {"t": lambda **kw: called.append(kw) or "ok"}, max_turns=4)
+
+    assert out == "完成"
+    assert called == [{"x": 1}], "合法调用必须照常执行"
+    history = captured[-1]
+    assistant = next(m for m in history if m.get("role") == "assistant" and m.get("tool_calls"))
+    ids = [tc["id"] for tc in assistant["tool_calls"]]
+    assert len(ids) == len(bad_calls) and len(set(ids)) == len(ids)
+    assert all(isinstance(tc["function"]["name"], str) and tc["function"]["name"] for tc in assistant["tool_calls"])
+    tool_msgs = [m for m in history if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_msgs] == ids
+    assert all("格式非法" in m["content"] for m in tool_msgs[:3])

@@ -185,28 +185,49 @@ class LLM:
             content = msg.content if isinstance(msg.content, str) else ""
             raw_calls = getattr(msg, "tool_calls", None)
             tool_calls = raw_calls if isinstance(raw_calls, (list, tuple)) else []
-            assistant: dict[str, Any] = {"role": "assistant", "content": content}
-            if tool_calls:
-                assistant["tool_calls"] = [
+            normalized: list[tuple[str, str, Any, str]] = []
+            assistant_calls: list[dict[str, Any]] = []
+            used_ids: set[str] = set()
+            for idx, tc in enumerate(tool_calls):
+                call_id = getattr(tc, "id", None)
+                if not isinstance(call_id, str) or not call_id.strip() or call_id in used_ids:
+                    call_id = f"call_missing_{idx}"
+                    while call_id in used_ids:
+                        call_id += "_"
+                used_ids.add(call_id)
+                fn_obj = getattr(tc, "function", None)
+                name = getattr(fn_obj, "name", None)
+                raw_args = getattr(fn_obj, "arguments", None)
+                error = ""
+                if not isinstance(name, str) or not name.strip():
+                    name = "invalid_tool_call"
+                    raw_args = "{}"
+                    error = "错误: 工具调用格式非法"
+                if isinstance(raw_args, dict):
+                    arg_text = json.dumps(raw_args, ensure_ascii=False)
+                elif isinstance(raw_args, str):
+                    arg_text = raw_args
+                elif raw_args is None:
+                    arg_text = "{}"
+                else:
+                    arg_text = "{}"
+                normalized.append((call_id, name, raw_args, error))
+                assistant_calls.append(
                     {
-                        "id": tc.id,
+                        "id": call_id,
                         "type": "function",
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments,
-                        },
+                        "function": {"name": name, "arguments": arg_text},
                     }
-                    for tc in tool_calls
-                ]
+                )
+            assistant: dict[str, Any] = {"role": "assistant", "content": content}
+            if assistant_calls:
+                assistant["tool_calls"] = assistant_calls
             messages.append(assistant)
 
-            if not tool_calls:
+            if not normalized:
                 return content.strip()
 
-            for tc in tool_calls:
-                name = tc.function.name
-                raw_args = tc.function.arguments
-                error = ""
+            for call_id, name, raw_args, error in normalized:
                 if isinstance(raw_args, dict):
                     args = raw_args
                 else:
@@ -214,15 +235,15 @@ class LLM:
                         args = json.loads(raw_args or "{}")
                     except (json.JSONDecodeError, TypeError):
                         args = {}
-                        error = "错误: 工具参数不是合法 JSON"
+                        error = error or "错误: 工具参数不是合法 JSON"
                     else:
                         if not isinstance(args, dict):
-                            error = "错误: 工具参数必须是 JSON 对象"
+                            error = error or "错误: 工具参数必须是 JSON 对象"
                 fn = executor.get(name)
-                if fn is None:
-                    result = f"错误: 未知工具 {name}"
-                elif error:
+                if error:
                     result = error
+                elif fn is None:
+                    result = f"错误: 未知工具 {name}"
                 else:
                     try:
                         result = str(fn(**args))
@@ -233,7 +254,7 @@ class LLM:
                 messages.append(
                     {
                         "role": "tool",
-                        "tool_call_id": tc.id,
+                        "tool_call_id": call_id,
                         "content": result[:20000],
                     }
                 )
