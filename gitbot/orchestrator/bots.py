@@ -50,6 +50,14 @@ def save_doc(issue_num: int, name: str, content: str) -> Path:
     """
     if not isinstance(name, str) or not name or Path(name).name != name or name in {".", ".."}:
         raise ValueError(f"非法文档文件名: {name!r}")
+    if isinstance(issue_num, bool):
+        raise ValueError(f"非法 issue 编号: {issue_num!r}")  # noqa: TRY004 - 统一按参数值错误处理
+    try:
+        issue_num = int(issue_num)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"非法 issue 编号: {issue_num!r}") from None
+    if issue_num < 0:
+        raise ValueError(f"非法 issue 编号: {issue_num!r}")
     parent = DOCS_DIR.parent
     if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
         raise ValueError(f"拒绝写入符号链接或非目录父路径: {parent}")

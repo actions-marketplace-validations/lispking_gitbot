@@ -538,3 +538,14 @@ def test_autonomy_setting_is_normalized(machine_factory, settings):
     assert m._gate_allows_autobuild(st) is False
     settings.raw["policy"] = {"autonomy": " Full "}
     assert m._gate_allows_autobuild(st) is True
+
+
+def test_save_doc_rejects_path_traversal_issue_number(tmp_path, monkeypatch):
+    from gitbot.orchestrator import bots
+
+    monkeypatch.setattr(bots, "DOCS_DIR", tmp_path / "docs")
+    outside = tmp_path / "evil"
+    for bad in ("../../evil", -1, True, None):
+        with pytest.raises(ValueError, match="issue 编号"):
+            bots.save_doc(bad, "note.md", "x")
+    assert not outside.exists()
