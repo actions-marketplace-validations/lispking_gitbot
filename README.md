@@ -241,6 +241,7 @@ workflow:
   chain_max_steps: 30         # hard cap of chained steps per run
   brainstorm_every_n_runs: 4  # idle runs before brainstorming
   max_run_seconds: 5400       # soft time budget for the built-in loop
+  error_park_threshold: 3     # park the active issue after N consecutive crashes
 
 context:
   token_budget: 8000          # context boxing budget (est. tokens); overflow is clipped before drop

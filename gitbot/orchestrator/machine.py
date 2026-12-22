@@ -276,6 +276,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         state.cost_tokens_in = state.cost_tokens_out = 0
         state.cost_usd = 0.0
         state.idle_runs = 0
+        state.error_streak = 0
 
     def _waiting(self, state: BotState) -> bool:
         # 一次拉全 open issue，供父任务收尾/挂起指令/分诊/选题共用（省多次分页请求）；

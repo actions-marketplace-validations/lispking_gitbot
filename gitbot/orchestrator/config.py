@@ -26,6 +26,7 @@ DEFAULTS: dict[str, Any] = {
         "chain_max_steps": 30,
         "brainstorm_every_n_runs": 4,
         "max_run_seconds": 5400,
+        "error_park_threshold": 3,
     },
     "context": {"token_budget": 8000},
     "budget": {

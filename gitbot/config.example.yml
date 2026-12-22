@@ -12,6 +12,8 @@ workflow:
   chain_max_steps: 30
   # 空闲（无 issue）时，每隔多少次运行做一次脑洞讨论
   brainstorm_every_n_runs: 4
+  # 连续多少次顶层运行异常后自动挂起当前 issue 交人工（防确定性错误在事件/cron 下反复重跑刷评论）
+  error_park_threshold: 3
   # 内置 agent 循环（兜底模式）的单次会话时间上限（秒）；
   # codex 模式由 codex_timeout_seconds 控制，整次运行由 workflow 的 timeout-minutes 兜底
   max_run_seconds: 5400

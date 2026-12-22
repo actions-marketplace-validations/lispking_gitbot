@@ -1,4 +1,4 @@
-"""入口脚本：GITBOT_STEPS 校验与状态推送失败退出码。"""
+"""入口脚本：GITBOT_STEPS 校验、崩溃计数挂起与状态推送失败退出码。"""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from gitbot.orchestrator import __main__ as entry
-from gitbot.orchestrator.state import BotState
+from gitbot.orchestrator.state import BotState, Phase
 
 
-def _patch_entry(monkeypatch, settings, *, push):
+def _patch_entry(monkeypatch, settings, *, push, state=None, run_error=None):
     monkeypatch.setattr(entry, "load_settings", lambda: settings)
     monkeypatch.setattr(entry, "ensure_workspace", lambda: None)
     monkeypatch.setattr(entry, "Github", lambda: SimpleNamespace(
@@ -19,9 +19,10 @@ def _patch_entry(monkeypatch, settings, *, push):
         commit_and_push=push,
     ))
     monkeypatch.setattr(entry, "LLM", lambda _s: object())
-    monkeypatch.setattr(entry, "load_state", lambda: BotState())
+    monkeypatch.setattr(entry, "load_state", lambda: state if state is not None else BotState())
     monkeypatch.setattr(entry, "save_state", lambda _st: None)
     ran = []
+    parked = []
 
     class DummyMachine:
         def __init__(self, *a):
@@ -29,12 +30,18 @@ def _patch_entry(monkeypatch, settings, *, push):
 
         def run(self, _st, steps=0):
             ran.append(steps)
+            if run_error is not None:
+                raise run_error
+
+        def _park(self, st, issue, reason):
+            parked.append((issue["number"], reason))
+            st.phase = Phase.DONE
 
         def finish(self, _st):
             pass
 
     monkeypatch.setattr(entry, "Machine", DummyMachine)
-    return ran
+    return ran, parked
 
 
 def test_main_rejects_negative_steps(monkeypatch, settings):
@@ -56,3 +63,41 @@ def test_main_fails_when_state_push_fails(monkeypatch, settings):
     with pytest.raises(SystemExit) as exc:
         entry.main()
     assert exc.value.code == 1
+
+
+def test_main_parks_issue_after_repeated_errors(monkeypatch, settings):
+    """连续异常达到阈值：挂起当前 issue 交人工并清零计数，避免事件/cron 反复重跑刷屏。"""
+    monkeypatch.setenv("GITBOT_STEPS", "1")
+    settings.raw["workflow"] = {"error_park_threshold": 3}
+    st = BotState(phase=Phase.ANALYZE, issue_number=12, issue_title="x", error_streak=2)
+    _ran, parked = _patch_entry(
+        monkeypatch, settings, push=lambda *a, **k: True, state=st, run_error=RuntimeError("boom")
+    )
+    with pytest.raises(SystemExit) as exc:
+        entry.main()
+    assert exc.value.code == 1
+    assert parked and parked[0][0] == 12 and "连续 3 次" in parked[0][1]
+    assert "boom" in parked[0][1]
+    assert st.error_streak == 0
+
+
+def test_main_keeps_issue_active_below_error_threshold(monkeypatch, settings):
+    monkeypatch.setenv("GITBOT_STEPS", "1")
+    settings.raw["workflow"] = {"error_park_threshold": 3}
+    st = BotState(phase=Phase.ANALYZE, issue_number=12, issue_title="x")
+    _ran, parked = _patch_entry(
+        monkeypatch, settings, push=lambda *a, **k: True, state=st, run_error=RuntimeError("boom")
+    )
+    with pytest.raises(SystemExit) as exc:
+        entry.main()
+    assert exc.value.code == 1
+    assert parked == [] and st.phase is Phase.ANALYZE
+    assert st.error_streak == 1
+
+
+def test_main_resets_error_streak_on_success(monkeypatch, settings):
+    monkeypatch.setenv("GITBOT_STEPS", "1")
+    st = BotState(error_streak=2)
+    _patch_entry(monkeypatch, settings, push=lambda *a, **k: True, state=st)
+    entry.main()
+    assert st.error_streak == 0

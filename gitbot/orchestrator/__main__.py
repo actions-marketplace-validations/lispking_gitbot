@@ -9,7 +9,7 @@ from .config import ensure_workspace, load_settings
 from .github_ops import Github
 from .llm import LLM
 from .machine import Machine
-from .state import load_state, save_state
+from .state import Phase, load_state, save_state
 
 
 def main() -> None:
@@ -37,15 +37,34 @@ def main() -> None:
     failed = False
     try:
         machine.run(state, steps=steps)
+        state.error_streak = 0
     except Exception:  # noqa: BLE001 - 顶层崩溃上报必须全捕获
         err = traceback.format_exc()
         print(err)
         failed = True
+        state.error_streak += 1
         if state.issue_number:
             try:
                 gh.comment(state.issue_number, f"⚠️ GitBot 运行异常：\n```\n{err[-1500:]}\n```")
             except Exception:  # noqa: BLE001, S110 - 崩溃上报失败不掩盖原始异常
                 pass
+            threshold = settings.get_int("workflow.error_park_threshold", 3, minimum=1) or 3
+            if state.error_streak >= threshold:
+                # 确定性错误会在事件/cron 下反复命中同一阶段：连续失败达阈值即挂起交人工，阻止刷屏
+                if state.phase is Phase.DONE:
+                    state.error_streak = 0
+                else:
+                    tail = err.strip().splitlines()[-1][:200] if err.strip() else "unknown error"
+                    try:
+                        machine._park(
+                            state,
+                            {"number": state.issue_number},
+                            f"连续 {state.error_streak} 次运行异常，最近错误：{tail}",
+                        )
+                    except Exception as exc:  # noqa: BLE001 - 挂起失败保留计数，下轮继续尝试
+                        print(f"[gitbot] 连续异常挂起失败: {exc}")
+                    else:
+                        state.error_streak = 0
     finally:
         machine.finish(state)
         save_state(state)

@@ -238,6 +238,7 @@ workflow:
   chain_max_steps: 30         # 单次运行链式步数硬上限
   brainstorm_every_n_runs: 4  # 空闲多少次后开脑洞
   max_run_seconds: 5400       # 内置循环软超时（秒）
+  error_park_threshold: 3     # 连续异常多少次后挂起当前 issue 交人工
 
 context:
   token_budget: 8000          # 上下文装箱预算（估算 token）：超出截断保留前缀，再装不下才丢弃

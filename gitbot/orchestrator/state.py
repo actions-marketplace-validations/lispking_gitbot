@@ -87,6 +87,8 @@ class BotState:
     implement_progress: str = ""
     fix_attempts: int = 0
     idle_runs: int = 0
+    # 连续顶层运行异常次数（跨运行持久化）：达到阈值后自动挂起当前 issue，防确定性错误反复刷屏
+    error_streak: int = 0
     consumed_comments: list[str] = field(default_factory=list)
     # 评论增量游标（issue号 → 最后已结算评论的 updated_at）：只拉新评论，省 GitHub API 配额
     comments_since: dict[str, str] = field(default_factory=dict)
@@ -258,6 +260,7 @@ def load_state() -> BotState:
             implement_progress=str(data.get("implement_progress", "") or ""),
             fix_attempts=_nonneg_int(data.get("fix_attempts")),
             idle_runs=_nonneg_int(data.get("idle_runs")),
+            error_streak=_nonneg_int(data.get("error_streak")),
             consumed_comments=[x for x in (data.get("consumed_comments") or []) if isinstance(x, str)],
             comments_since={
                 str(k): v for k, v in dict(data.get("comments_since") or {}).items() if isinstance(v, str)
@@ -325,6 +328,7 @@ def reset_for_new_issue(state: BotState, issue_number: int, issue_title: str) ->
     state.implement_progress = ""
     state.fix_attempts = 0
     state.idle_runs = 0
+    state.error_streak = 0
     state.cost_tokens_in = 0
     state.cost_tokens_out = 0
     state.cost_usd = 0.0
