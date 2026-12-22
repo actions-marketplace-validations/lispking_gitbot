@@ -21,6 +21,7 @@ EVENTS_PATH = STATE_DIR / "events.jsonl"
 # review_log 只保留最近若干条（3 位审核人 × 4 轮 = 12 条）：上下文取用只回看最近 3 轮，
 # 更早的发言在 03-review-round-*.md 文档里可查；不截断会让 state.json 随轮次无限膨胀。
 REVIEW_LOG_MAX_ENTRIES = 12
+STATE_MAX_BYTES = 5 * 1024 * 1024  # 状态文件硬上限：异常/恶意超大文件不得整读入内存
 
 
 def _remove_path(path: Path) -> None:
@@ -189,6 +190,12 @@ def load_state() -> BotState:
         _prepare_file(STATE_PATH)
         return BotState()
     if not STATE_PATH.exists():
+        return BotState()
+    try:
+        if STATE_PATH.stat().st_size > STATE_MAX_BYTES:
+            STATE_PATH.unlink(missing_ok=True)  # 超大文件不入库、不整读，直接安全重建
+            return BotState()
+    except OSError:
         return BotState()
     try:
         data = json.loads(STATE_PATH.read_text(encoding="utf-8"))

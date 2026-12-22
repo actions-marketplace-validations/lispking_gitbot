@@ -402,3 +402,15 @@ def test_load_state_clamps_negative_counters(tmp_path, monkeypatch):
     assert st.fix_attempts == 0 and st.idle_runs == 0
     assert st.cost_tokens_in == 0 and st.cost_tokens_out == 0 and st.cost_usd == 0.0
     assert list(tmp_path.glob("state.json.corrupt-*")) == [], "负计数应被收敛而不是判为损坏"
+
+
+def test_load_state_rejects_oversized_state_file(tmp_path, monkeypatch):
+    from gitbot.orchestrator import state as sm
+
+    sp = tmp_path / "state.json"
+    monkeypatch.setattr(sm, "STATE_PATH", sp)
+    monkeypatch.setattr(sm, "STATE_MAX_BYTES", 16)
+    sp.write_text('{"phase": "done", "padding": "0123456789"}', encoding="utf-8")
+    st = sm.load_state()
+    assert st.phase is Phase.WAITING_ISSUE and st.issue_number is None
+    assert not sp.exists(), "超大状态文件应清理重建，避免下轮继续读取/入库"
