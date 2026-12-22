@@ -161,6 +161,9 @@ def test_snapshot_script_guards_symlinked_gitbot_directory(tmp_path):
 
     runner_temp = tmp_path / "runner-temp"
     runner_temp.mkdir()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("ORIGINAL", encoding="utf-8")
+    (runner_temp / "askpass.sh").symlink_to(victim)
     env = os.environ.copy()
     env.update({
         "GITBOT_GIT_TOKEN": "test-token",
@@ -176,3 +179,7 @@ def test_snapshot_script_guards_symlinked_gitbot_directory(tmp_path):
     tree = git(remote, "ls-tree", "-r", "--name-only", "main").stdout
     assert "gitbot/state/state.json" in tree
     assert "leaked.txt" not in tree and "leaked.md" not in tree
+    assert victim.read_text(encoding="utf-8") == "ORIGINAL"
+    script_text = script.read_text(encoding="utf-8")
+    assert "ASKPASS_DIR=$(mktemp -d)" in script_text
+    assert 'ASKPASS="$ASKPASS_DIR/askpass.sh"' in script_text

@@ -13,6 +13,9 @@ RUNNER_TEMP="${RUNNER_TEMP:-/tmp}"
 cd "${GITHUB_WORKSPACE:-$(pwd)}"
 
 NOHOOKS=$(mktemp -d)   # 禁 hooks：agent 植入的 .git/hooks 不得在快照提交/推送时执行
+ASKPASS_DIR=$(mktemp -d)  # 私有 askpass 目录：不复用可被 agent 预植符号链接的固定路径
+cleanup() { rm -rf "$NOHOOKS" "$ASKPASS_DIR"; }
+trap cleanup EXIT
 # 通过 GIT_CONFIG_* 环境变量对脚本内所有 git 子命令（含 worktree add / fetch）生效；
 # 同时禁用 credential helper 与 fsmonitor，防本地配置里的外部命令继承 GITBOT_GIT_TOKEN
 export GIT_CONFIG_COUNT=4
@@ -33,9 +36,10 @@ SERVER_URL="${SERVER_URL%/}"
 SERVER_HOST=$(printf '%s' "$SERVER_URL" \
   | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://##; s#/.*$##' | tr -cd 'A-Za-z0-9.:-')
 if [ -z "$SERVER_HOST" ]; then SERVER_HOST="github.com"; fi
-printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*)\n    case "$1" in\n      *//%s/*|*@%s/*|*//%s:*/*|*@%s:*/*) echo "${GITBOT_GIT_TOKEN}" ;;\n      *) false ;;\n    esac ;;\nesac\n' "$SERVER_HOST" "$SERVER_HOST" "$SERVER_HOST" "$SERVER_HOST" > "$RUNNER_TEMP/askpass.sh"
-chmod 700 "$RUNNER_TEMP/askpass.sh"
-export GIT_ASKPASS="$RUNNER_TEMP/askpass.sh"
+ASKPASS="$ASKPASS_DIR/askpass.sh"
+printf '#!/bin/sh\ncase "$1" in\n  *[Uu]sername*) echo "x-access-token" ;;\n  *[Pp]assword*)\n    case "$1" in\n      *//%s/*|*@%s/*|*//%s:*/*|*@%s:*/*) echo "${GITBOT_GIT_TOKEN}" ;;\n      *) false ;;\n    esac ;;\nesac\n' "$SERVER_HOST" "$SERVER_HOST" "$SERVER_HOST" "$SERVER_HOST" > "$ASKPASS"
+chmod 700 "$ASKPASS"
+export GIT_ASKPASS="$ASKPASS"
 
 # 钉死推送远端为当前仓库（与编排器 configure_git 同语义，防 .git/config 被改写）
 if [ -n "${GITHUB_REPOSITORY:-}" ]; then
