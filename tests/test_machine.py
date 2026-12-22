@@ -228,7 +228,7 @@ def test_fix_without_changes_stays_in_fix(machine_factory, fake_gh, settings, st
     assert "未产生任何可提交的改动" in fake_gh.comments[57][-1]["body"]
 
 
-def test_auto_merge_false_leaves_pr_to_human(machine_factory, fake_gh, settings, stub_agents):
+def test_auto_merge_false_waits_for_human_merge(machine_factory, fake_gh, settings, stub_agents):
     settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": False, "auto_create_pr": True}
     fake_gh.issues[51] = {
         "number": 51, "title": "f", "body": "b", "state": "open",
@@ -236,9 +236,20 @@ def test_auto_merge_false_leaves_pr_to_human(machine_factory, fake_gh, settings,
     }
     m = machine_factory()
     st = BotState()
-    m.run(st, steps=15)
+    m.run(st, steps=20)
     assert not fake_gh.merged
-    assert 51 in fake_gh.closed  # 流水线照常收尾，PR 留人工
+    assert 51 not in fake_gh.closed, "PR 未合并前不得关闭 issue"
+    assert st.phase is Phase.REDTEAM
+    assert any("等待人工合并" in c["body"] for c in fake_gh.comments[51])
+
+    # 人工合并 PR 后，下次运行（pull_request closed 事件或 cron）收尾并关闭 issue
+    pr = fake_gh.prs.pop(0)
+    pr["state"] = "closed"
+    pr["merged_at"] = "2026-01-01T00:00:00Z"
+    fake_gh.closed_prs.append(pr)
+    m.run(st, steps=1)
+    assert 51 in fake_gh.closed
+    assert st.phase is Phase.DONE
 
 
 def test_merge_failure_auto_fixes_until_cap(machine_factory, fake_gh, settings, stub_agents):

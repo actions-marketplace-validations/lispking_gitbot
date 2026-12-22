@@ -71,7 +71,8 @@ policy:
   redteam_file_cap: 10
   # 实施完成后是否自动创建 PR（false 则只推分支）
   auto_create_pr: true
-  # 评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后自动合并 PR；false 则留人工合并
+  # 评估链全绿（测试 + 红蓝对抗，且 PR CI 无失败）后自动合并 PR；
+  # false 则留人工合并：PR 保持打开等待人工合并，合并后才收尾关闭 issue
   auto_merge: true
   # 合并门等待 PR CI 进入终态的上限（秒）；超时先不合并，
   # 由 check_suite 事件或下轮运行直接重试合并（不重复红队）

@@ -147,7 +147,16 @@ class GatesMixin:
             state.artifacts["diff_review_passed"] = True
             self.gh.comment(issue["number"], "🔎 **diff 级代码评审**通过，无阻塞问题。")
         if not self.settings.get_bool("policy.auto_merge", True):
-            return True  # 未开自动合并：PR 留人工合并，流水线照常收尾（diff 评审仍已把关）
+            # 人工合并模式：PR 仍开 → 保持 issue 打开等待人工合并（diff 评审已把关），
+            # 合并后由 pull_request closed 事件或下轮运行收尾，未合并绝不关闭 issue
+            if not state.artifacts.get("awaiting_manual_merge"):
+                state.artifacts["awaiting_manual_merge"] = True
+                self.gh.comment(
+                    issue["number"],
+                    f"⏳ PR #{pr_num} 已通过评估，等待人工合并；合并后自动收尾并关闭 issue。",
+                )
+                state.note(Phase.REDTEAM, "等待人工合并 PR")
+            return False
         head = pr.get("head")
         sha = head.get("sha") if isinstance(head, dict) else ""
         if not isinstance(sha, str):
