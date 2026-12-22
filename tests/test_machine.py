@@ -1887,3 +1887,20 @@ def test_merge_gate_handles_null_title_and_head(machine_factory, fake_gh, settin
     assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(86)) is True
     assert fake_gh.merged[-1] == 9
     assert fake_gh.merge_commit_titles[-1] == "[gitbot] (#9)"
+
+
+def test_finish_issue_marks_done_and_survives_reopen(machine_factory, fake_gh, settings):
+    """自动收尾须落 done 标签：人工重开也不得被重新选题重复实施。"""
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[210] = {"number": 210, "title": "x", "body": "b", "state": "open",
+                           "labels": [{"name": "gitbot:target"}, {"name": "gitbot:working"}]}
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 210, "x")
+    m._finish_issue(st, fake_gh.issues[210])
+    names = {lbl["name"] for lbl in fake_gh.issues[210]["labels"]}
+    assert "gitbot:done" in names and "gitbot:working" not in names
+    assert 210 in fake_gh.closed
+    fake_gh.issues[210]["state"] = "open"
+    assert m._pick_issue(st) is None

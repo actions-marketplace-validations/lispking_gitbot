@@ -746,6 +746,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
     def _finish_issue(self, state: BotState, issue: dict[str, Any]) -> None:
         self._close_linked_bugs(state, issue["number"], "红蓝对抗通过，相关问题已修复")
         self.gh.remove_label(issue["number"], self.labels["in_progress"])
+        self.gh.add_labels(issue["number"], [self.labels["done"]])
         self.gh.close_issue(issue["number"], "🎉 全流程完成：需求 → 设计 → 审核 → 实施 → 测试 → 发布准备 → 红蓝对抗通过。")
         state.stats["issues_closed"] = state.stats.get("issues_closed", 0) + 1
         state.note(Phase.REDTEAM, "通过，issue 关闭")
