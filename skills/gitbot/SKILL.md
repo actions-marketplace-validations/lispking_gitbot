@@ -47,9 +47,9 @@ jobs:
         with: {fetch-depth: 0}
       - uses: OWNER/gitbot@v1        # ← replace OWNER; pin a tag
         with:
-          base_url: ${{ secrets.GITBOT_BASE_URL }}
+          base_url: https://api.deepseek.com   # plaintext, edit as needed
           api_key: ${{ secrets.GITBOT_API_KEY }}
-          model: ${{ secrets.GITBOT_MODEL }}
+          model: deepseek-flash                # plaintext, optional
 ```
 
 **Form B: reusable workflow** (shortest):
@@ -58,15 +58,19 @@ jobs:
 jobs:
   gitbot:
     uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
-    with: {gitbot_repo: OWNER/gitbot}
-    secrets: inherit
+    with:
+      gitbot_repo: OWNER/gitbot
+      base_url: https://api.deepseek.com
+      model: deepseek-flash
+    secrets: inherit   # must include GITBOT_API_KEY
 ```
 
 Then confirm all three:
 
-1. **Secrets** (Settings → Secrets and variables → Actions):
-   `GITBOT_BASE_URL` (any OpenAI-compatible endpoint), `GITBOT_API_KEY`,
-   optional `GITBOT_MODEL` (default `deepseek-flash`).
+1. **Actions configuration** (Settings → Secrets and variables → Actions):
+   `GITBOT_API_KEY` as a Secret; `GITBOT_BASE_URL` (any OpenAI-compatible
+   endpoint) and optional `GITBOT_MODEL` (default `deepseek-flash`) can be
+   plaintext — inline in the workflow or stored as Variables.
 2. **Permissions** (Settings → Actions → General): "Read and write permissions",
    and allow Actions to create PRs if offered.
 3. **AGENTS.md** at repo root declaring the test/lint/build commands — the test bot
@@ -119,7 +123,7 @@ remove `gitbot:needs-human` to resume a parked issue.
 | Pipeline stopped before coding | Plan gate (expected) | `/gitbot approve` or `/gitbot revise <意见>` |
 | `预算超限` comment | Token/USD cap hit | Raise `budget.max_tokens_per_issue` / `max_usd_per_issue`, then `/gitbot retry` |
 | Codex install warning in logs | Fallback to built-in agent | Harmless; to pin supply chain set repo variable `CODEX_VERSION` (template mode) or the `codex_version` input (action/reusable mode) |
-| Nothing runs | Missing secrets / permissions | Check `GITBOT_BASE_URL` + `GITBOT_API_KEY` secrets and workflow write permission |
+| Nothing runs | Missing config / permissions | Check `GITBOT_BASE_URL` + `GITBOT_API_KEY` and workflow write permission |
 | Wrong repo consumed | `OWNER/gitbot` placeholder not replaced | Fix `uses:` line, pin `@v1` |
 
 ## Examples

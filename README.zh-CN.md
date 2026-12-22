@@ -154,9 +154,9 @@ GitBot 以**工作流依赖**的方式被消费：你的仓库只保留一个 wo
   with: {fetch-depth: 0}
 - uses: OWNER/gitbot@v1        # 钉 tag 而非分支
   with:
-    base_url: ${{ secrets.GITBOT_BASE_URL }}
+    base_url: https://api.deepseek.com   # 明文配置，按需修改
     api_key: ${{ secrets.GITBOT_API_KEY }}
-    model: ${{ secrets.GITBOT_MODEL }}
+    model: deepseek-flash                # 明文配置，可省略
 ```
 
 （仅为步骤片段——含 `permissions`（含 `checks`/`statuses` 只读）与事件过滤的完整 workflow 见 [`examples/consumer-gitbot.yml`](examples/consumer-gitbot.yml)。）
@@ -169,24 +169,26 @@ jobs:
     uses: OWNER/gitbot/.github/workflows/reusable.yml@v1
     with:
       gitbot_repo: OWNER/gitbot
-    secrets: inherit
+      base_url: https://api.deepseek.com
+      model: deepseek-flash
+    secrets: inherit   # 需包含 GITBOT_API_KEY
 ```
 
 升级就是换 tag（`@v1` → `@v2`）。你的定制都在**你**的仓库（`gitbot/prompts/`、`gitbot/templates/`、`gitbot/config.yml`），升级不会碰它们；状态（`gitbot/state/`）与过程文档也留在你的仓库作为审计轨迹。
 
 ### 2. 配置模型接入（OpenAI 兼容）
 
-进入仓库 **Settings → Secrets and variables → Actions**，添加：
+进入仓库 **Settings → Secrets and variables → Actions**：仅 `GITBOT_API_KEY` 需要存为 Secret；`base_url` 与 `model` 明文配置即可（直接写在 workflow 的 `with:` 里，或存为 Variables）：
 
-| Secret | 必填 | 说明 | 示例 |
-|--------|------|------|------|
-| `GITBOT_BASE_URL` | ✅ | OpenAI 兼容接口地址 | `https://api.openai.com/v1` |
-| `GITBOT_API_KEY` | ✅ | API Key | `sk-...` |
-| `GITBOT_MODEL` | 可选 | 模型名（默认 `deepseek-flash`） | `deepseek-flash` |
+| 名称 | 类型 | 必填 | 说明 | 示例 |
+|------|------|------|------|------|
+| `GITBOT_API_KEY` | Secret | ✅ | API Key | `sk-...` |
+| `GITBOT_BASE_URL` | 明文 / Variable | ✅ | OpenAI 兼容接口地址 | `https://api.openai.com/v1` |
+| `GITBOT_MODEL` | 明文 / Variable | 可选 | 模型名（默认 `deepseek-flash`） | `deepseek-flash` |
 
 支持任意 OpenAI 兼容服务：OpenAI、DeepSeek、Moonshot、通义、小米大模型、第三方能力网关、vLLM/Ollama 等。
 
-开发/测试 bot 默认由 **Codex CLI** 无头执行。Codex 原生讲 OpenAI 协议——用的就是上面同一套 `base_url` + key，无需协议转换代理。未配置 Secrets 时 workflow 会快速失败并给出配置指引。
+开发/测试 bot 默认由 **Codex CLI** 无头执行。Codex 原生讲 OpenAI 协议——用的就是上面同一套 `base_url` + key，无需协议转换代理。缺少配置时 workflow 会快速失败并给出配置指引。
 
 ### 3. 打开 Actions 写权限
 

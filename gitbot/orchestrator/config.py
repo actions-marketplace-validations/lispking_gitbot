@@ -83,8 +83,8 @@ def load_settings() -> Settings:
 
     if not base_url:
         raise SystemExit(
-            "缺少 GITBOT_BASE_URL。请到仓库 Settings → Secrets and variables → Actions "
-            "添加 GITBOT_BASE_URL（OpenAI 兼容接口地址，如 https://api.openai.com/v1）。"
+            "缺少 GITBOT_BASE_URL。请在 workflow 中以明文传入，或到仓库 Settings → Secrets and variables → Actions "
+            "添加变量 GITBOT_BASE_URL（OpenAI 兼容接口地址，如 https://api.openai.com/v1）。"
         )
     if not api_key:
         raise SystemExit(
