@@ -5,6 +5,9 @@
 #   1. Settings → Secrets 添加 GITBOT_API_KEY；GITBOT_BASE_URL / GITBOT_MODEL 明文写在 with 中即可
 #   2. Settings → Actions → Workflow permissions 设为 Read and write
 #   3. 仓库里放一个 AGENTS.md（测试/构建命令），测试 bot 据此验收
+#   4. （推荐）Settings → Secrets 添加 GITBOT_TOKEN（PAT/App token，repo 读写权限）：
+#      GitHub 不会为 GITHUB_TOKEN 触发的 push/PR 启动仓库 CI；不传则合并门、PR 自愈、
+#      合并后安全网读不到任何检查而静默失效（详见 README「快速开始」第 4 步）
 #
 # 二选一接入方式 —— 本文件是【方式 A：composite action】，最直接；
 # 【方式 B：reusable workflow】写法见文件尾部注释。
@@ -71,6 +74,7 @@ jobs:
           base_url: https://api.deepseek.com   # 明文配置，按需修改
           api_key: ${{ secrets.GITBOT_API_KEY }}
           model: deepseek-flash                # 明文配置，可省略
+          # token: ${{ secrets.GITBOT_TOKEN }}  # 推荐：PAT；否则 PR/合并提交不会触发仓库 CI
           steps: ${{ github.event.inputs.steps }}
 
 # ---------------------------------------------------------------------------
@@ -103,5 +107,5 @@ jobs:
 #       base_url: https://api.deepseek.com
 #       model: deepseek-flash
 #       # codex_version: "0.21.0"   # 可选：钉 Codex CLI 版本
-#     secrets: inherit   # 需包含 GITBOT_API_KEY
+#     secrets: inherit   # 需包含 GITBOT_API_KEY；加上 GITBOT_TOKEN（PAT）CI 门禁才真正生效
 # ---------------------------------------------------------------------------

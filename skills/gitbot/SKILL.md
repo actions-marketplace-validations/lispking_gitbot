@@ -56,6 +56,7 @@ jobs:
           base_url: https://api.deepseek.com   # plaintext, edit as needed
           api_key: ${{ secrets.GITBOT_API_KEY }}
           model: deepseek-flash                # plaintext, optional
+          # token: ${{ secrets.GITBOT_TOKEN }} # recommended PAT: github.token does not trigger repo CI
           # codex_version: "0.21.0"            # optional: pin the Codex CLI version
 ```
 
@@ -73,10 +74,10 @@ jobs:
       base_url: https://api.deepseek.com
       model: deepseek-flash
       # codex_version: "0.21.0"   # optional: pin the Codex CLI version
-    secrets: inherit   # must include GITBOT_API_KEY
+    secrets: inherit   # must include GITBOT_API_KEY; add GITBOT_TOKEN (PAT) so CI gates work
 ```
 
-Then confirm all three:
+Then confirm all four:
 
 1. **Actions configuration** (Settings → Secrets and variables → Actions):
    `GITBOT_API_KEY` as a Secret; `GITBOT_BASE_URL` (any OpenAI-compatible
@@ -87,6 +88,10 @@ Then confirm all three:
 3. **AGENTS.md** at repo root declaring the test/lint/build commands — the test bot
    treats the test command as hard acceptance criteria. If absent, ask the user for
    the commands and write the file.
+4. **CI token (recommended)**: a `GITBOT_TOKEN` Secret (PAT/App token) passed as the
+   `token` input (or inherited by the reusable workflow). GitHub suppresses workflow
+   runs triggered by `GITHUB_TOKEN`, so with the default token the PR CI gate, PR
+   self-heal, and post-merge safety net read zero checks and silently pass.
 
 ## Step 2 — Drive it with issues
 
@@ -135,13 +140,14 @@ remove `gitbot:needs-human` to resume a parked issue.
 | `预算超限` comment | Token/USD cap hit | Raise `budget.max_tokens_per_issue` / `max_usd_per_issue`, then `/gitbot retry` |
 | Codex install warning in logs | Fallback to built-in agent | Harmless; to pin supply chain set repo variable `CODEX_VERSION` (template mode) or the `codex_version` input (action/reusable mode) |
 | Nothing runs | Missing config / permissions | Check `GITBOT_BASE_URL` + `GITBOT_API_KEY` and workflow write permission |
+| CI gate / self-heal / safety net never fires | Default `github.token` pushes do not trigger repo CI | Add a `GITBOT_TOKEN` PAT and pass it as `token` (see Step 1) |
 | Wrong repo consumed | `OWNER/gitbot` placeholder not replaced | Fix `uses:` line, pin `@v1` |
 
 ## Examples
 
 - **"把这个仓库接入 gitbot"** → write the Form A workflow file with the real owner,
-  list the three secrets to add, check Actions permissions, ask for the test command
-  and write AGENTS.md.
+  list the secrets to add (`GITBOT_API_KEY`, plus `GITBOT_TOKEN` for CI gates), check
+  Actions permissions, ask for the test command and write AGENTS.md.
 - **"发个 issue 让 bot 做一个签到功能"** → create issue titled `签到功能`, body with
   acceptance hints, label `gitbot:target`, then note the pipeline is fully autonomous
   by default (set plan-gate first if they want an approval stop).

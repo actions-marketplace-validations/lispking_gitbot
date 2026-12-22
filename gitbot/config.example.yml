@@ -77,6 +77,8 @@ policy:
   auto_merge: true
   # 合并门等待 PR CI 进入终态的上限（秒）；超时先不合并，
   # 由 check_suite 事件或下轮运行直接重试合并（不重复红队）
+  # 注意：合并门 / PR 自愈 / 合并后安全网依赖 PR 与主干上的 CI 检查；GitHub 不会为
+  # GITHUB_TOKEN 触发的 push/PR 启动仓库 CI，需传入 PAT/App token 作为 token（见 README 第 4 步）
   ci_wait_seconds: 600
   # 合并后安全网：主干 CI 因 gitbot 合并变红 → 自动回滚该合并并开 bug（走 bug 流程修复）
   auto_revert_on_red_main: true

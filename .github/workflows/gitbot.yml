@@ -85,5 +85,7 @@ jobs:
           api_key: ${{ secrets.GITBOT_API_KEY }}
           model: ${{ vars.GITBOT_MODEL || secrets.GITBOT_MODEL || 'deepseek-flash' }}
           steps: ${{ github.event.inputs.steps }}
-          token: ${{ secrets.GITHUB_TOKEN }}
+          # GITHUB_TOKEN 触发的 push/PR 不启动仓库 CI；若配置了 GITBOT_TOKEN（PAT/App token）优先使用，
+          # 否则合并门/PR 自愈/合并后安全网读不到任何检查而静默失效（见 README「快速开始」第 4 步）
+          token: ${{ secrets.GITBOT_TOKEN || secrets.GITHUB_TOKEN }}
           codex_version: ${{ vars.CODEX_VERSION }}

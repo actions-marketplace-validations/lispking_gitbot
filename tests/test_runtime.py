@@ -185,6 +185,21 @@ def test_workflows_declare_ci_read_permissions():
         assert perms.get("checks") == "read" and perms.get("statuses") == "read", f
 
 
+def test_reusable_workflow_accepts_pat_token():
+    """默认 GITHUB_TOKEN 不触发仓库 CI：reusable 方式必须能把 PAT 传进 action。"""
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    reuse = yaml.safe_load((root / ".github/workflows/reusable.yml").read_text(encoding="utf-8"))
+    on = reuse.get("on", reuse.get(True))
+    secrets = on["workflow_call"]["secrets"]
+    assert "GITBOT_TOKEN" in secrets and secrets["GITBOT_TOKEN"].get("required") is False
+    step = next(s for s in reuse["jobs"]["pipeline"]["steps"] if "Run GitBot pipeline" in s.get("name", ""))
+    assert step["with"]["token"] == "${{ secrets.GITBOT_TOKEN }}"
+    act = yaml.safe_load((root / "action.yml").read_text(encoding="utf-8"))
+    assert "PAT" in act["inputs"]["token"]["description"], "action 需提示 CI 门禁要 PAT"
+
+
 def test_state_survives_corrupt_json(monkeypatch, tmp_path):
     from gitbot.orchestrator import state as sm
 

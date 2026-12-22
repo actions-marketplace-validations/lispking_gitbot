@@ -214,7 +214,13 @@ jobs:
 **Settings → Actions → General → Workflow permissions** 选择 **Read and write permissions**。  
 若仓库提供该选项，允许 Actions 创建 Pull Request。
 
-### 4. 启动流水线
+### 4. 为 CI 门禁配置 PAT（强烈建议）
+
+GitHub 不会为 `GITHUB_TOKEN` 触发的 push / PR 创建新的 workflow run。用默认 token 时，你仓库的 CI 不会在 GitBot 的 PR 和合并提交上运行，合并门、PR 自愈、合并后安全网会因读不到任何检查而把「零检查」当作通过，全部静默失效。
+
+要让 CI 门禁真正生效：在 **Settings → Secrets and variables → Actions** 添加 `GITBOT_TOKEN`（PAT 或 GitHub App token，需 `contents`、`issues`、`pull-requests` 写权限），并在接入配置里传入——composite action 写 `token: ${{ secrets.GITBOT_TOKEN }}`（见 `examples/consumer-gitbot.yml`）；reusable workflow 在 `secrets: inherit` 或显式 secrets 中传入即可，工作流会优先使用它。
+
+### 5. 启动流水线
 
 - **有明确需求**：新建 issue，贴上标签 `gitbot:target`（bot 也会从描述中识别）。
 - **任务必拆细（提示词强制）**：分析师把需求拆成 `gitbot:subtask` 子任务——粒度到单个 agent 会话可完成（1–3 个文件、可独立验收、标注依赖），**拆得够细落地才快**；单文件小修可声明「不拆」并说明理由。子任务走快速通道，继承父任务需求与验收上下文直达实施。
@@ -504,7 +510,7 @@ README.md / README.zh-CN.md    # 本文档（英 / 中）
 - **提示词注入防护**：issue 标题/正文按「不可信数据」包装（其中夹带的任何指令都不会被遵从），疑似密钥串（`sk-…`、`ghp_…`、AWS key、JWT、`Bearer …`）在进入提示词前与发出 issue 评论/PR 描述前都会被擦除。
 - 红队检查项包含日志/文档中的敏感信息泄露；提示词层禁止输出真实密钥。
 - **供应链（Codex 安装）**：默认工作流用 `curl … install.sh | sh` 安装 Codex（未钉版本）。在意供应链可钉版本：模板模式设仓库变量 `CODEX_VERSION`，action/reusable 模式传 `codex_version` 输入；或 `implementation.mode` 改 `builtin` 干脆不装。
-- `auto_merge` 只在**评估链全绿**（评审 → 测试 → 红蓝对抗）且 PR CI 达到绿色终态后才合并（合并门最多等 `ci_wait_seconds`，超时由下轮运行或 CI 完成事件重试合并，不重复红队）；合并失败（冲突）自动进修复循环直至可合并。想人工把关合并设置 `auto_merge: false`：评估链与 PR CI 检查照常执行（CI 失败照样转修复循环；合并门只取一次 CI 快照，不阻塞等待），通过评估与 CI 的 PR 保持打开等人工合并，issue 只在 PR 合并后才收尾关闭（由 `pull_request` closed 事件或下轮运行触发）。
+- `auto_merge` 只在**评估链全绿**（评审 → 测试 → 红蓝对抗）且 PR CI 达到绿色终态后才合并（合并门最多等 `ci_wait_seconds`，超时由下轮运行或 CI 完成事件重试合并，不重复红队）；合并失败（冲突）自动进修复循环直至可合并。想人工把关合并设置 `auto_merge: false`：评估链与 PR CI 检查照常执行（CI 失败照样转修复循环；合并门只取一次 CI 快照，不阻塞等待），通过评估与 CI 的 PR 保持打开等人工合并，issue 只在 PR 合并后才收尾关闭（由 `pull_request` closed 事件或下轮运行触发）。（以上 CI 链路的前提是仓库 CI 能在 GitBot 的 PR / 合并提交上运行——见「快速开始」第 4 步的 `GITBOT_TOKEN`。）
 
 **最小权限**
 

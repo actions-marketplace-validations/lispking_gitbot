@@ -215,7 +215,13 @@ Implementation and test bots use **Codex CLI** by default. Codex speaks the Open
 **Settings → Actions → General → Workflow permissions** → **Read and write permissions**.  
 Allow Actions to create pull requests if your repo exposes that option.
 
-### 4. Start the pipeline
+### 4. Configure a PAT for CI gates (strongly recommended)
+
+GitHub does not start new workflow runs for pushes or pull requests created with `GITHUB_TOKEN`. With the default token your repository CI never runs on GitBot's PRs or merge commits, so the merge gate, PR self-heal, and post-merge safety net see zero checks, treat that as passing, and silently do nothing.
+
+To enable them: add `GITBOT_TOKEN` (a PAT or GitHub App token with `contents`, `issues`, and `pull-requests` write) under **Settings → Secrets and variables → Actions** and pass it in — composite action: `token: ${{ secrets.GITBOT_TOKEN }}` (see `examples/consumer-gitbot.yml`); reusable workflow: pass it via `secrets: inherit` or explicit secrets, and the workflow prefers it automatically.
+
+### 5. Start the pipeline
 
 - **Have a clear requirement**: open an issue and add the `gitbot:target` label (bots can also infer intent from the description).
 - **Every task is split fine (prompt-enforced)**: the analyst decomposes the issue into `gitbot:subtask` children sized for one agent session (1-3 files, independently testable, dependency-ordered) — fine granularity is what makes implementation fast. Trivial single-file fixes may declare "no split" with a reason. Subtasks fast-track straight to implementation, inheriting the parent requirements and acceptance context.
@@ -509,7 +515,7 @@ README.md / README.zh-CN.md    # This documentation (EN / 中文)
 - **Prompt-injection defense**: issue titles/bodies are wrapped as untrusted data (any embedded "instructions" are ignored) and secret-looking strings (`sk-…`, `ghp_…`, AWS keys, JWTs, `Bearer …`) are redacted both inbound (into prompts) and outbound (issue comments/PR bodies).
 - Red-team checks include accidental secret leakage in logs and documents; prompts forbid emitting real credentials.
 - **Supply chain (Codex install)**: by default the workflow installs Codex with `curl … install.sh | sh` (unpinned). If that matters for your threat model, pin it: set the `CODEX_VERSION` repo variable (template mode) or the `codex_version` input (action/reusable mode), or drop `implementation.mode` to `builtin` and skip the install entirely.
-- `auto_merge` merges only **after the full evaluation chain** (review → tests → red team) passes and PR CI reaches a green terminal state (the gate waits up to `ci_wait_seconds`, then retries on the next run or the CI-completion event without re-running the red team); a merge failure (conflicts) auto-loops into the fix stage until mergeable. Set `auto_merge: false` to merge deliberately: the same evaluation chain and PR CI check still run (CI failures route back to the fix stage, and the gate polls a single CI snapshot instead of blocking), then the green PR stays open for a human, and the issue closes only after that PR is merged (the `pull_request` closed event or the next run finishes it).
+- `auto_merge` merges only **after the full evaluation chain** (review → tests → red team) passes and PR CI reaches a green terminal state (the gate waits up to `ci_wait_seconds`, then retries on the next run or the CI-completion event without re-running the red team); a merge failure (conflicts) auto-loops into the fix stage until mergeable. Set `auto_merge: false` to merge deliberately: the same evaluation chain and PR CI check still run (CI failures route back to the fix stage, and the gate polls a single CI snapshot instead of blocking), then the green PR stays open for a human, and the issue closes only after that PR is merged (the `pull_request` closed event or the next run finishes it). (All of these CI paths assume your repository CI runs on GitBot's PRs and merge commits — see `GITBOT_TOKEN` in quick start step 4.)
 
 **Minimal permissions**
 
