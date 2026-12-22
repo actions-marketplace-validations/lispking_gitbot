@@ -1803,3 +1803,25 @@ def test_merge_notification_failure_keeps_merge_result(machine_factory, fake_gh,
     assert fake_gh.merged
     assert st.stats["merged_prs"] == 1
     assert any("评论通知失败" in h.get("message", "") for h in st.history)
+
+
+def test_brainstorm_tolerates_single_issue_creation_failure(machine_factory, fake_gh, fake_llm, monkeypatch):
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_llm.chat_json = lambda *a, **k: {"ideas": [{"title": "A"}, {"title": "B"}]}
+    m = machine_factory(llm=fake_llm)
+    monkeypatch.setattr(m, "_sync_base", lambda *a, **k: None)
+    original_create = fake_gh.create_issue
+
+    def flaky_create(title, body, labels):
+        if "A" in title:
+            raise GithubAPIError("boom", 500)
+        return original_create(title, body, labels)
+
+    monkeypatch.setattr(fake_gh, "create_issue", flaky_create)
+    st = BotState()
+    reset_for_new_issue(st, 1, "t")
+    m._brainstorm(st)
+    assert len(fake_gh.created) == 1 and "B" in fake_gh.created[0][1]
+    assert st.stats["ideas"] == 1
+    assert any("1 条创建失败" in h.get("message", "") for h in st.history)

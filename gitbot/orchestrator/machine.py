@@ -355,6 +355,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             state.note(Phase.BRAINSTORM, "脑洞讨论未产出可落点子")
             return
         created = []
+        failed = 0
         for idea in ideas[:3]:
             body = (
                 f"{idea.get('issue_body') or idea.get('mvp', '')}\n\n"
@@ -364,14 +365,21 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                 f"_由脑洞大开 bot 组产出。想推进请打 `{self.labels['target']}` 标签接管流水线；"
                 f"不想做请关闭本 issue（不会自动开工）。_"
             )
-            num = self.gh.create_issue(
-                title=f"💡 {idea.get('title', '新产品点子')}",
-                body=body,
-                labels=[self.labels["idea"], self.labels["triaged"]],
-            )
+            try:
+                num = self.gh.create_issue(
+                    title=f"💡 {idea.get('title', '新产品点子')}",
+                    body=body,
+                    labels=[self.labels["idea"], self.labels["triaged"]],
+                )
+            except GithubAPIError:
+                failed += 1
+                continue  # 单条创建失败不影响其余点子落单
             created.append(f"#{num} {idea.get('title')}")
         state.stats["ideas"] = state.stats.get("ideas", 0) + len(created)
-        state.note(Phase.BRAINSTORM, f"脑洞产出: {', '.join(created)}")
+        note = f"脑洞产出: {', '.join(created)}" if created else "脑洞点子均创建失败"
+        if failed:
+            note += f"（{failed} 条创建失败）"
+        state.note(Phase.BRAINSTORM, note)
 
     def _analyze(self, state: BotState) -> None:
         issue = self.gh.get_issue(state.issue_number)
