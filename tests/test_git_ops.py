@@ -3,7 +3,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from gitbot.orchestrator.github_ops import Github
+from gitbot.orchestrator.github_ops import Github, GithubAPIError
 
 
 def _git(cwd: Path, *args: str, check: bool = True):
@@ -394,3 +394,43 @@ def test_commit_and_push_recovers_unpushed_local_commit(tmp_path, monkeypatch):
     ).stdout.strip()
     assert pushed == "chore: state snapshot"
     assert gh.commit_and_push("chore: state snapshot\n\nBody here.\n\nMore body.", paths=["gitbot/state"]) is False
+
+
+def test_list_open_prs_paginates_and_validates_shape(tmp_path, monkeypatch):
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    calls = []
+
+    def fake_req(method, path, **kw):
+        params = kw.get("params") or {}
+        calls.append(params)
+        page = params.get("page", 1)
+        if page == 1:
+            return [{"number": i} for i in range(100)]
+        if page == 2:
+            return [{"number": 100 + i} for i in range(20)]
+        return []
+
+    gh._req = fake_req
+    prs = gh.list_open_prs()
+    assert len(prs) == 120
+    assert any(c.get("page") == 2 and c.get("per_page") == 100 for c in calls)
+
+    gh._req = lambda *a, **k: {"message": "not a list"}
+    try:
+        gh.list_open_prs()
+    except GithubAPIError as exc:
+        assert "不是数组" in str(exc)
+    else:
+        raise AssertionError("非数组 PR 响应须转为 GithubAPIError")
+
+
+def test_ci_queries_reject_malformed_shapes(tmp_path, monkeypatch):
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    gh._req = lambda *a, **k: {"check_runs": "bad"}
+    for fn in (gh.get_ci_failures, gh.get_ci_state):
+        try:
+            fn("sha1")
+        except GithubAPIError as exc:
+            assert "不是数组" in str(exc)
+        else:
+            raise AssertionError("check_runs 非数组须转为 GithubAPIError")

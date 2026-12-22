@@ -29,6 +29,19 @@ class GithubAPIError(RuntimeError):
         self.status = status
 
 
+def _as_list(value: Any, endpoint: str) -> list[Any]:
+    """校验响应形状：API 返回意外结构时按 ApiError 降级，而不是属性错误崩溃。"""
+    if not isinstance(value, list):
+        raise GithubAPIError(f"GitHub API {endpoint} 响应不是数组", 200)
+    return value
+
+
+def _as_dict(value: Any, endpoint: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise GithubAPIError(f"GitHub API {endpoint} 响应不是对象", 200)
+    return value
+
+
 class Github:
     def __init__(self) -> None:
         self.token = os.environ.get("GITHUB_TOKEN", "")
@@ -114,8 +127,11 @@ class Github:
         page = 1
         while True:
             params["page"] = page
-            batch = self._req("GET", f"/repos/{self.repo}/issues", params=params) or []
-            issues.extend(i for i in batch if "pull_request" not in i)
+            batch = _as_list(
+                self._req("GET", f"/repos/{self.repo}/issues", params=params) or [],
+                f"/repos/{self.repo}/issues",
+            )
+            issues.extend(i for i in batch if isinstance(i, dict) and "pull_request" not in i)
             if len(batch) < params["per_page"]:
                 return issues
             page += 1
@@ -131,12 +147,15 @@ class Github:
             params: dict[str, Any] = {"per_page": 100, "page": page}
             if since:
                 params["since"] = since
-            batch = self._req(
-                "GET",
+            batch = _as_list(
+                self._req(
+                    "GET",
+                    f"/repos/{self.repo}/issues/{number}/comments",
+                    params=params,
+                ) or [],
                 f"/repos/{self.repo}/issues/{number}/comments",
-                params=params,
             )
-            comments.extend(batch)
+            comments.extend(c for c in batch if isinstance(c, dict))
             if len(batch) < 100:
                 return comments
             page += 1
@@ -177,12 +196,15 @@ class Github:
         )
 
     def find_pr(self, head: str, base: str, state: str = "open") -> dict[str, Any] | None:
-        prs = self._req(
-            "GET",
+        prs = _as_list(
+            self._req(
+                "GET",
+                f"/repos/{self.repo}/pulls",
+                params={"state": state, "head": head, "base": base},
+            ) or [],
             f"/repos/{self.repo}/pulls",
-            params={"state": state, "head": head, "base": base},
         )
-        return prs[0] if prs else None
+        return next((p for p in prs if isinstance(p, dict)), None)
 
     def get_pr_diff(self, number: int) -> str:
         """取 PR 完整统一 diff（合并前 diff 级评审用）；不在此截断，超长由评审方分片处理。
@@ -218,14 +240,34 @@ class Github:
         return bool((data or {}).get("merged"))
 
     def list_open_prs(self) -> list[dict[str, Any]]:
-        return self._req("GET", f"/repos/{self.repo}/pulls", params={"state": "open", "per_page": 50})
+        endpoint = f"/repos/{self.repo}/pulls"
+        prs: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            batch = _as_list(
+                self._req(
+                    "GET",
+                    endpoint,
+                    params={"state": "open", "per_page": 100, "page": page},
+                ) or [],
+                endpoint,
+            )
+            prs.extend(pr for pr in batch if isinstance(pr, dict))
+            if len(batch) < 100:
+                return prs
+            page += 1
 
     def list_commits(self, ref: str, limit: int = 8) -> list[dict[str, Any]]:
         """基线分支最近提交（sha + 完整 message），合并后安全网定位肇事提交用。"""
-        data = self._req("GET", f"/repos/{self.repo}/commits", params={"sha": ref, "per_page": limit}) or []
+        endpoint = f"/repos/{self.repo}/commits"
+        data = _as_list(
+            self._req("GET", endpoint, params={"sha": ref, "per_page": limit}) or [],
+            endpoint,
+        )
         return [
             {"sha": c.get("sha", ""), "message": (c.get("commit") or {}).get("message", "")}
             for c in data
+            if isinstance(c, dict)
         ]
 
     def revert_commit(self, sha: str) -> bool:
@@ -246,15 +288,21 @@ class Github:
     def get_ci_failures(self, ref: str) -> list[str]:
         """返回某 commit 上失败的检查名（check-runs + commit status），PR 自愈依据。"""
         failures: list[str] = []
+        checks_url = f"/repos/{self.repo}/commits/{ref}/check-runs"
         page = 1
         while True:
-            runs = self._req(
-                "GET",
-                f"/repos/{self.repo}/commits/{ref}/check-runs",
-                params={"per_page": 100, "page": page},
-            ) or {}
-            batch = runs.get("check_runs", [])
+            runs = _as_dict(
+                self._req(
+                    "GET",
+                    checks_url,
+                    params={"per_page": 100, "page": page},
+                ) or {},
+                checks_url,
+            )
+            batch = _as_list(runs.get("check_runs") or [], checks_url)
             for run in batch:
+                if not isinstance(run, dict):
+                    continue
                 if run.get("status") == "completed" and run.get("conclusion") in {
                     "failure", "timed_out", "cancelled", "action_required",
                 }:
@@ -262,24 +310,31 @@ class Github:
             if len(batch) < 100:
                 break
             page += 1
-        statuses = self._req("GET", f"/repos/{self.repo}/commits/{ref}/status") or {}
-        for s in statuses.get("statuses", []):
-            if s.get("state") in {"failure", "error"}:
+        status_url = f"/repos/{self.repo}/commits/{ref}/status"
+        statuses = _as_dict(self._req("GET", status_url) or {}, status_url)
+        for s in _as_list(statuses.get("statuses") or [], status_url):
+            if isinstance(s, dict) and s.get("state") in {"failure", "error"}:
                 failures.append(s.get("context", "unnamed-status"))
         return failures
 
     def get_ci_state(self, ref: str) -> str:
         """CI 总态：failing（有终态失败）/ pending（有未完成检查）/ passing。"""
         pending = False
+        checks_url = f"/repos/{self.repo}/commits/{ref}/check-runs"
         page = 1
         while True:
-            runs = self._req(
-                "GET",
-                f"/repos/{self.repo}/commits/{ref}/check-runs",
-                params={"per_page": 100, "page": page},
-            ) or {}
-            batch = runs.get("check_runs", [])
+            runs = _as_dict(
+                self._req(
+                    "GET",
+                    checks_url,
+                    params={"per_page": 100, "page": page},
+                ) or {},
+                checks_url,
+            )
+            batch = _as_list(runs.get("check_runs") or [], checks_url)
             for run in batch:
+                if not isinstance(run, dict):
+                    continue
                 if run.get("status") != "completed":
                     pending = True
                 elif run.get("conclusion") in {"failure", "timed_out", "cancelled", "action_required"}:
@@ -287,8 +342,11 @@ class Github:
             if len(batch) < 100:
                 break
             page += 1
-        statuses = self._req("GET", f"/repos/{self.repo}/commits/{ref}/status") or {}
-        for s in statuses.get("statuses", []):
+        status_url = f"/repos/{self.repo}/commits/{ref}/status"
+        statuses = _as_dict(self._req("GET", status_url) or {}, status_url)
+        for s in _as_list(statuses.get("statuses") or [], status_url):
+            if not isinstance(s, dict):
+                continue
             if s.get("state") in {"failure", "error"}:
                 return "failing"
             if s.get("state") == "pending":
