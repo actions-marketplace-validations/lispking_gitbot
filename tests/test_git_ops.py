@@ -334,8 +334,11 @@ def test_git_commands_override_credential_helper_and_fsmonitor(monkeypatch):
 
     calls: list[list[str]] = []
 
+    captured = {}
+
     def fake_run(cmd, **kw):
         calls.append(cmd)
+        captured.update(kw)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(github_ops.subprocess, "run", fake_run)
@@ -344,6 +347,7 @@ def test_git_commands_override_credential_helper_and_fsmonitor(monkeypatch):
     assert "credential.helper=" in cmd
     assert "core.fsmonitor=false" in cmd and "commit.gpgsign=false" in cmd
     assert any(c.startswith("core.hooksPath=") for c in cmd)
+    assert captured.get("encoding") == "utf-8" and captured.get("errors") == "replace"
 
 
 def test_askpass_only_answers_exact_platform_host(tmp_path, monkeypatch):

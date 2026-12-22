@@ -148,6 +148,10 @@ def _safe_path(rel: str) -> Path:
 
 def _run_guarded(cmd: Any, *, timeout: int, input_text: str | None = None, **popen_kw: Any) -> Any:
     """独立进程组执行：超时杀整个组，防 `cmd &` 孙进程存活到后续 commit/push。"""
+    if popen_kw.get("text"):
+        # 命令输出可能含日志/二进制乱码：严格解码会抛 UnicodeDecodeError 打断整轮
+        popen_kw.setdefault("encoding", "utf-8")
+        popen_kw.setdefault("errors", "replace")
     proc = subprocess.Popen(
         cmd,
         start_new_session=True,

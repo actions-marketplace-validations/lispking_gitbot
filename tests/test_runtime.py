@@ -486,3 +486,18 @@ def test_run_command_clamps_timeout_to_remaining_budget(monkeypatch):
     runner.max_seconds = 5
     assert "exit=0" in runner.run_command("echo ok")
     assert 1 <= captured["timeout"] <= 2
+
+
+def test_run_guarded_tolerates_invalid_utf8_output():
+    """命令输出坏字节不得抛 UnicodeDecodeError 打断流水线。"""
+    import sys
+
+    from gitbot.orchestrator import agent_loop
+
+    proc = agent_loop._run_guarded(
+        [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xffok')"],
+        timeout=10,
+        text=True,
+    )
+    assert proc.returncode == 0
+    assert "ok" in proc.stdout and "\ufffd" in proc.stdout
