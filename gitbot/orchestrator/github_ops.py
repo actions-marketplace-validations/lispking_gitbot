@@ -655,8 +655,17 @@ class Github:
             if existing:
                 self._git("add", "--", *existing)
         else:
-            # :(exclude) 防止依赖式接入时把 .gitbot-deps（action 检出目录）带进提交
-            self._git("add", "-A", "--", ".", ":(exclude).gitbot-deps")
+            # :(exclude) 防止依赖式接入把 .gitbot-deps（action 检出目录）带进提交；
+            # .run-cache 是 agent 任务文件/隔离 HOME，调用方漏配 .gitignore 时也不得入库
+            self._git(
+                "add",
+                "-A",
+                "--",
+                ".",
+                ":(exclude).gitbot-deps",
+                ":(exclude).run-cache",
+                ":(exclude)gitbot/.run-cache",
+            )
         if self._git("diff", "--cached", "--quiet", check=False).returncode == 0:
             return self._push_pending(ref)
         # git-skills 规范：多段 body 走 -F 提交；角色署名经 --author + Bot-Role 落实

@@ -73,6 +73,25 @@ def test_commit_paths_excludes_dependency_dir_and_wip(tmp_path, monkeypatch):
     assert "feature.py" in files2 and "gitbot-deps" not in files2
 
 
+def test_commit_excludes_run_cache_even_without_gitignore(tmp_path, monkeypatch):
+    """调用方仓库漏配 .gitignore 时，裸 add 也不得把 run-cache（任务文件/HOME）带进提交。"""
+    work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    (work / "base.txt").write_text("base")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    _git(work, "push", "origin", "main")
+    cache = work / "gitbot" / ".run-cache" / "codex-home"
+    cache.mkdir(parents=True)
+    (cache / "task.md").write_text("prompt")
+    (work / ".run-cache").mkdir()
+    (work / ".run-cache" / "tmp.md").write_text("tmp")
+    (work / "feature.py").write_text("f")
+    assert gh.commit_and_push("feat: x", branch="gitbot/issue-8") is True
+    files = _git(work, "show", "--name-only", "--format=", "HEAD").stdout
+    assert "feature.py" in files
+    assert "task.md" not in files and "tmp.md" not in files, "run-cache 不得入库"
+
+
 def test_configure_git_keeps_token_out_of_git_config(tmp_path, monkeypatch):
     work, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
     (work / "base.txt").write_text("base")
