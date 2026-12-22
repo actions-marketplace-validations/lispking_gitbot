@@ -287,7 +287,10 @@ def _sanitize_value(value: Any) -> Any:
     if isinstance(value, float) and not math.isfinite(value):
         return 0.0
     if isinstance(value, dict):
-        return {k: _sanitize_value(v) for k, v in value.items()}
+        return {
+            (redact_secrets(k) if isinstance(k, str) else k): _sanitize_value(v)
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [_sanitize_value(v) for v in value]
     return value

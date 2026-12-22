@@ -477,3 +477,14 @@ def test_load_settings_rejects_non_string_model(tmp_path, monkeypatch):
     monkeypatch.delenv("GITBOT_MODEL", raising=False)
     s = cfg.load_settings()
     assert s.model == "deepseek-flash"
+
+
+def test_save_state_redacts_secret_like_dict_keys():
+    from gitbot.orchestrator import state as sm
+
+    secret = "sk-" + "a" * 24
+    st = BotState()
+    st.artifacts[secret] = "value"
+    sm.save_state(st)
+    saved = sm.STATE_PATH.read_text(encoding="utf-8")
+    assert secret not in saved and "[REDACTED]" in saved
