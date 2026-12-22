@@ -177,6 +177,9 @@ def _run_guarded(cmd: Any, *, timeout: int, input_text: str | None = None, **pop
 
 
 def _int_setting(settings: Settings, key: str, default: int) -> int:
+    getter = getattr(settings, "get_int", None)
+    if callable(getter):
+        return getter(key, default)
     try:
         return int(settings.get(key, default))
     except (TypeError, ValueError):
@@ -386,7 +389,7 @@ def run_codex_agent(settings: Settings, task: str) -> str:
     if out_file.exists():
         out_file.unlink()
 
-    timeout = int(settings.get("implementation.codex_timeout_seconds", 3600))
+    timeout = max(1, _int_setting(settings, "implementation.codex_timeout_seconds", 3600))
     extra = settings.get("implementation.codex_extra_flags", "") or ""
     cmd = ["codex", "exec", "--ephemeral", "-o", str(out_file)]
     if extra:
@@ -427,7 +430,7 @@ def run_external_cli(settings: Settings, task_file: Path) -> str:
     env = _scrub_env({"GITBOT_API_KEY": os.environ.get("GITBOT_API_KEY", "")})
     started = time.time()
     task_text = task_file.read_text(encoding="utf-8")[:2000]
-    timeout = int(settings.get("implementation.cli_timeout_seconds", 3000) or 3000)
+    timeout = max(1, _int_setting(settings, "implementation.cli_timeout_seconds", 3000) or 3000)
     try:
         proc = _run_guarded(cmd, timeout=timeout, shell=True, cwd=WORKSPACE, text=True, env=env)
     except subprocess.TimeoutExpired:

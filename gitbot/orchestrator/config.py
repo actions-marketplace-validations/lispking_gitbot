@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import math
 import os
 import sys
 from dataclasses import dataclass, field
@@ -124,6 +125,43 @@ class Settings:
         if node is _MISSING:
             return default
         return node
+
+    def get_int(self, dotted: str, default: int = 0, *, minimum: int | None = None) -> int:
+        """读取整数配置：脏值告警并回退默认值，避免运行中途 ValueError 崩掉。"""
+        raw = self.get(dotted, default)
+        try:
+            if isinstance(raw, bool):
+                raise TypeError("bool 不是数值")
+            value = int(raw)
+        except (TypeError, ValueError):
+            print(
+                f"[gitbot] 配置项 {dotted} 必须是整数，收到 {raw!r}，回退默认值 {default}",
+                file=sys.stderr,
+            )
+            value = int(default)
+        if minimum is not None:
+            value = max(minimum, value)
+        return value
+
+    def get_float(
+        self, dotted: str, default: float = 0.0, *, minimum: float | None = None
+    ) -> float:
+        raw = self.get(dotted, default)
+        try:
+            if isinstance(raw, bool):
+                raise TypeError("bool 不是数值")
+            value = float(raw)
+            if not math.isfinite(value):
+                raise ValueError("非有限数")
+        except (TypeError, ValueError):
+            print(
+                f"[gitbot] 配置项 {dotted} 必须是数字，收到 {raw!r}，回退默认值 {default}",
+                file=sys.stderr,
+            )
+            value = float(default)
+        if minimum is not None:
+            value = max(minimum, value)
+        return value
 
 
 def _dig(node: Any, dotted: str) -> Any:

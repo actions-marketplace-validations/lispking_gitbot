@@ -68,7 +68,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
 
     def run(self, state: BotState, steps: int | None = None) -> None:
         if steps is None:
-            steps = int(self.settings.get("workflow.steps_per_run"))
+            steps = self.settings.get_int("workflow.steps_per_run", 1)
         done = 0
         while done < steps:
             if state.phase is Phase.DONE:
@@ -125,7 +125,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         add_out = int(usage.get("out", 0)) + int(ext.get("out", 0))
         state.cost_tokens_in += add_in
         state.cost_tokens_out += add_out
-        rate = float(self.settings.get("budget.usd_per_1m_tokens", 2.0) or 0)
+        rate = self.settings.get_float("budget.usd_per_1m_tokens", 2.0, minimum=0.0)
         total = state.cost_tokens_in + state.cost_tokens_out
         state.cost_usd = round(total / 1_000_000 * rate, 4)
         if add_in or add_out:
@@ -134,8 +134,8 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             state.stats["usd"] = state.stats.get("usd", 0) + (add_in + add_out) / 1_000_000 * rate
         if state.phase in (Phase.DONE, Phase.WAITING_ISSUE) or not state.issue_number:
             return
-        max_tokens = int(self.settings.get("budget.max_tokens_per_issue", 0) or 0)
-        max_usd = float(self.settings.get("budget.max_usd_per_issue", 0) or 0)
+        max_tokens = self.settings.get_int("budget.max_tokens_per_issue", 0, minimum=0)
+        max_usd = self.settings.get_float("budget.max_usd_per_issue", 0.0, minimum=0.0)
         over = (max_tokens and total > max_tokens) or (max_usd and state.cost_usd > max_usd)
         if over:
             issue = self.gh.get_issue(state.issue_number)
@@ -309,7 +309,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             return True
 
         state.idle_runs += 1
-        every = int(self.settings.get("workflow.brainstorm_every_n_runs"))
+        every = self.settings.get_int("workflow.brainstorm_every_n_runs", 4)
         if state.idle_runs >= every:
             state.phase = Phase.BRAINSTORM
             state.note(Phase.BRAINSTORM, "空闲触发脑洞讨论")
@@ -435,7 +435,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
 
     def _review(self, state: BotState) -> bool:
         issue = self.gh.get_issue(state.issue_number)
-        max_rounds = int(self.settings.get("review.max_rounds"))
+        max_rounds = self.settings.get_int("review.max_rounds", 20)
 
         # 已通过（计划门/人工模式等 /gitbot approve）或已僵持（auto_resolve 关闭时）：不再消耗 LLM
         if state.artifacts.get("review_status") in ("approved", "stuck"):
@@ -480,7 +480,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         if not outcome["new_findings"] and not outcome["rejects"] and not outcome["open_high"]:
             stagnant = state.stagnant_rounds + 1
         state.stagnant_rounds = stagnant
-        threshold = int(self.settings.get("review.stagnant_rounds") or 2)
+        threshold = self.settings.get_int("review.stagnant_rounds", 2) or 2
         if stagnant >= threshold:
             self._resolve_stalemate(state, issue, max_rounds, reason=f"连续 {stagnant} 轮无新发现")
             return True
@@ -646,7 +646,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                 # 先认领批次再逐单开：循环中途崩溃/重放不得整批重复开单
                 state.artifacts["redteam_filed"] = True
                 save_state(state)
-                cap = int(self.settings.get("policy.redteam_file_cap", 10) or 10)
+                cap = self.settings.get_int("policy.redteam_file_cap", 10) or 10
                 for f in findings[:cap]:
                     try:
                         num = self.gh.create_issue(
@@ -692,7 +692,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         state.artifacts.pop("redteam_passed", None)
         state.artifacts.pop("diff_review_passed", None)
         state.fix_attempts += 1
-        max_cycles = int(self.settings.get("policy.max_fix_cycles"))
+        max_cycles = self.settings.get_int("policy.max_fix_cycles", 25)
         if state.fix_attempts > max_cycles:
             self._park(state, issue, f"连续自动修复 {max_cycles} 轮仍未收敛")
             return  # 没真正开跑的轮次不计报表

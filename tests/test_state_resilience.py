@@ -110,3 +110,22 @@ def test_config_non_mapping_top_level_is_clean_exit(tmp_path, monkeypatch):
         assert "顶层必须是映射" in str(exc)
     else:
         raise AssertionError("非映射 YAML 顶层须给出明确 SystemExit")
+
+
+def test_settings_numeric_getters_fallback_and_clamp(tmp_path, monkeypatch, capsys):
+    num = tmp_path / "num.yml"
+    num.write_text(
+        "workflow:\n  steps_per_run: oops\n"
+        "policy:\n  ci_wait_seconds: 0\n"
+        "budget:\n  max_usd_per_issue: -5.5\n"
+        "implementation:\n  codex_timeout_seconds: true\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cfg, "CONFIG_PATH", num)
+    s = cfg.load_settings()
+    assert s.get_int("workflow.steps_per_run", 1) == 1
+    assert "workflow.steps_per_run" in capsys.readouterr().err
+    assert s.get_int("policy.ci_wait_seconds", 600) == 0
+    assert s.get_float("budget.max_usd_per_issue", 25.0, minimum=0.0) == 0.0
+    assert s.get_int("implementation.codex_timeout_seconds", 3600) == 3600
+    assert s.get_int("review.max_rounds", 20) == 20

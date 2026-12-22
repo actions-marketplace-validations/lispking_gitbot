@@ -50,7 +50,7 @@ class MaintenanceMixin:
         """PR 阻塞自愈（Agent Merge 模式）：CI 失败的 gitbot PR 自动进修复循环。"""
         if not bool(self.settings.get("policy.pr_self_heal")):
             return False
-        max_cycles = int(self.settings.get("policy.max_fix_cycles"))
+        max_cycles = self.settings.get_int("policy.max_fix_cycles", 25)
         try:
             prs = self.gh.list_open_prs()
         except GithubAPIError:
@@ -126,7 +126,7 @@ class MaintenanceMixin:
         except ValueError:
             state.last_digest_at = stamp
             return False
-        hours = float(self.settings.get("digest.interval_hours", 168) or 168)
+        hours = self.settings.get_float("digest.interval_hours", 168) or 168
         if (now - last).total_seconds() < hours * 3600:
             return False
         s = state.stats
@@ -183,7 +183,7 @@ class MaintenanceMixin:
         except GithubAPIError:
             return False
         reverted = set(state.reverted_merges)
-        budget = max(0, int(self.settings.get("policy.revert_lookback", 8) or 0))
+        budget = self.settings.get_int("policy.revert_lookback", 8, minimum=0)
         for c in commits:
             if budget <= 0:
                 break
@@ -275,7 +275,7 @@ class MaintenanceMixin:
             except GithubAPIError:
                 return False
         managed = set(self.labels.values())
-        budget = int(self.settings.get("policy.triage_batch", 3) or 3)
+        budget = self.settings.get_int("policy.triage_batch", 3) or 3
         acted = False
         for issue in issues:
             if budget <= 0:

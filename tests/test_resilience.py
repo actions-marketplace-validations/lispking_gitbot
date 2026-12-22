@@ -240,3 +240,9 @@ def test_pr_self_heal_tolerates_corrupt_prior_checkpoint(machine_factory, fake_g
     assert machine_factory()._pr_self_heal(st) is True
     assert st.phase is Phase.FIX and st.issue_number == 31
     assert "PR #9" in st.artifacts["fix_context"]
+
+
+def test_quality_gate_tolerates_dirty_timeout_config(machine_factory, settings):
+    settings.raw["quality"] = {"test_command": "true", "lint_command": "", "timeout_seconds": "oops"}
+    ok, report = machine_factory()._run_quality_gates()
+    assert ok is True and "通过" in report

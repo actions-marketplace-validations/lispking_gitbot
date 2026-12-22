@@ -45,7 +45,7 @@ class GatesMixin:
         gates = [(n, c) for n, c in gates if c]
         if not gates:
             return True, "（未配置 quality.lint_command / quality.test_command，跳过硬门禁）"
-        timeout = int(self.settings.get("quality.timeout_seconds", 600) or 600)
+        timeout = self.settings.get_int("quality.timeout_seconds", 600) or 600
         report: list[str] = []
         passed = True
         for name, cmd in gates:
@@ -132,7 +132,7 @@ class GatesMixin:
             return True  # 未开自动合并：PR 留人工合并，流水线照常收尾（diff 评审仍已把关）
         sha = (pr.get("head") or {}).get("sha", "")
         # 配置解析放 try 外：笔误不得混进「CI 不可读降级放行」语义
-        ci_wait = int(self.settings.get("policy.ci_wait_seconds", 600) or 0)
+        ci_wait = self.settings.get_int("policy.ci_wait_seconds", 600, minimum=0)
         try:
             # 先等 CI 进终态再裁决：只看瞬间快照会把「还在跑」误当绿灯放行
             ci_state = self.gh.wait_for_ci(sha, ci_wait) if sha else "passing"

@@ -26,10 +26,10 @@ def main() -> None:
         except ValueError:
             raise SystemExit(f"GITBOT_STEPS 必须是整数，收到: {explicit_steps!r}") from None
     else:
-        steps = int(settings.get("workflow.steps_per_run", 1))
+        steps = settings.get_int("workflow.steps_per_run", 1)
         if bool(settings.get("workflow.auto_chain", True)):
             # 链式续跑：一次运行连续推进直到停顿（等人/空转）或达到上限
-            steps = max(steps, int(settings.get("workflow.chain_max_steps", 30) or 30))
+            steps = max(steps, settings.get_int("workflow.chain_max_steps", 30) or 30)
 
     print(f"[gitbot] phase={state.phase.value} issue={state.issue_number} model={settings.model} steps={steps}")
     failed = False
