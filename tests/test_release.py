@@ -74,3 +74,22 @@ def test_release_scripts_reject_leading_zero_versions(tmp_path):
     notes = _run_script("release_notes.py", tmp_path)
     assert notes.returncode == 0
     assert "fix: another bug" in notes.stdout and "feat: init" not in notes.stdout
+
+
+def test_release_scripts_fail_cleanly_outside_git_repo(tmp_path):
+    for script, args in (
+        ("next_version.py", ["--bump", "patch"]),
+        ("release_notes.py", []),
+    ):
+        out = _run_script(script, tmp_path, *args)
+        assert out.returncode == 1, script
+        assert "Traceback" not in out.stderr and "失败" in out.stderr, out.stderr
+
+
+def test_release_notes_rejects_unknown_since_tag(tmp_path):
+    _repo_with_tags(tmp_path, ["v1.2.3"])
+    out = _run_script("release_notes.py", tmp_path, "--since", "v9.9.9")
+    assert out.returncode == 1
+    assert "Traceback" not in out.stderr and "v9.9.9" in out.stderr
+    bad = _run_script("release_notes.py", tmp_path, "--since=--all")
+    assert bad.returncode == 1 and "非法 --since" in bad.stderr

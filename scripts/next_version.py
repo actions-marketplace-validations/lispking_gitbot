@@ -20,8 +20,16 @@ SEMVER_RE = re.compile(rf"^v?({SEMVER_CORE})$")
 TAG_RE = re.compile(rf"^v({SEMVER_CORE})$")  # 只认三段 tag，排除 v1/v2 浮动主版本 tag
 
 
+class GitError(RuntimeError):
+    """git 子命令失败，主入口打印可读错误而不是抛 traceback。"""
+
+
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout
+    res = subprocess.run(["git", *args], check=False, capture_output=True, text=True)
+    if res.returncode != 0:
+        detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
+        raise GitError(f"git {' '.join(args)} 失败：{detail}")
+    return res.stdout
 
 
 def release_tags() -> list[tuple[int, int, int, str]]:
@@ -78,4 +86,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except GitError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        sys.exit(1)
