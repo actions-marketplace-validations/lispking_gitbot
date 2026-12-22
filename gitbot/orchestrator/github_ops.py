@@ -390,17 +390,23 @@ class Github:
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         # 每次调用都禁用 credential helper 与 fsmonitor：即使 .git/config 被 agent 植入
         # 外部命令，也不会在 push/commit 时随环境继承到推送凭据
-        proc = subprocess.run(
-            [
-                "git",
-                "-c", f"core.hooksPath={self._hooks_path()}",
-                "-c", "credential.helper=",
-                "-c", "core.fsmonitor=false",
-                *args,
-            ],
-            cwd=os.environ.get("GITHUB_WORKSPACE", "."),
-            capture_output=True,
-            text=True, check=False)
+        try:
+            proc = subprocess.run(
+                [
+                    "git",
+                    "-c", f"core.hooksPath={self._hooks_path()}",
+                    "-c", "credential.helper=",
+                    "-c", "core.fsmonitor=false",
+                    *args,
+                ],
+                cwd=os.environ.get("GITHUB_WORKSPACE", "."),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"git {args[0] if args else '?'} 超时（300s）") from exc
         if check and proc.returncode != 0:
             raise RuntimeError(
                 f"git {args[0]} 失败（exit {proc.returncode}）: {proc.stderr.strip()[-1000:]}"

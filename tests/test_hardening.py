@@ -435,3 +435,20 @@ def test_req_still_retries_safe_get_on_5xx(monkeypatch):
     gh._session = session
     assert gh._req("GET", "/repos/o/r/issues") == {"ok": True}
     assert session.calls == 2 and sleeps == [1.0]
+
+
+def test_git_timeout_raises_runtime_error(monkeypatch):
+    import gitbot.orchestrator.github_ops as gho
+
+    captured: dict = {}
+
+    def fake_run(cmd, **kwargs):
+        captured.update(kwargs)
+        raise gho.subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 0))
+
+    monkeypatch.setattr(gho.subprocess, "run", fake_run)
+    gh = Github()
+    with pytest.raises(RuntimeError, match="超时"):
+        gh._git("status")
+    assert captured["stdin"] is gho.subprocess.DEVNULL
+    assert captured["timeout"] == 300
