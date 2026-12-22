@@ -123,7 +123,9 @@ class Github:
         return float(2 ** attempt)
 
     def _req(self, method: str, path: str, *, raw: bool = False, **kw: Any) -> Any:
-        url = path if path.startswith("http") else f"{API}{path}"
+        if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+            raise GithubAPIError("GitHub API path 必须是站内绝对路径（以 / 开头）", 0)
+        url = f"{API}{path}"
         headers = {
             "Authorization": f"Bearer {self.token}",
             "Accept": "application/vnd.github+json",

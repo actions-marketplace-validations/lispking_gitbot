@@ -546,3 +546,17 @@ def test_github_client_falls_back_to_cwd_when_workspace_env_empty(monkeypatch):
     except RuntimeError:
         pass
     assert seen["cwd"] == "."
+
+
+def test_github_request_rejects_absolute_urls(tmp_path, monkeypatch):
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    called = []
+    gh._session.request = lambda *a, **k: called.append(a)
+    for bad in ("https://evil.example/x", "//evil.example/x", "repos/x"):
+        try:
+            gh._req("GET", bad)
+        except GithubAPIError as exc:
+            assert "path" in str(exc)
+        else:
+            raise AssertionError(f"站外/相对路径须拒绝: {bad}")
+    assert called == [], "非法路径不得发出携带凭据的请求"
