@@ -57,15 +57,23 @@ class Github:
     # ---------- REST ----------
 
     @staticmethod
-    def _retry_after(resp: requests.Response, attempt: int) -> float | None:
-        """返回本次失败应等待的秒数；None 表示不重试。"""
-        if resp.status_code in RETRY_STATUS:
-            return Github._header_wait(resp, attempt)
+    def _is_rate_limited(resp: requests.Response) -> bool:
         # GitHub 二级限流：429 之外还会以 403 + retry-after / ratelimit-remaining: 0 出现
-        if resp.status_code == 403 and (
+        if resp.status_code == 429:
+            return True
+        return resp.status_code == 403 and (
             "retry-after" in {k.lower() for k in resp.headers}
             or resp.headers.get("x-ratelimit-remaining") == "0"
-        ):
+        )
+
+    @staticmethod
+    def _retry_after(
+        resp: requests.Response, attempt: int, *, allow_server_error: bool = True
+    ) -> float | None:
+        """返回本次失败应等待的秒数；None 表示不重试。"""
+        if Github._is_rate_limited(resp):
+            return Github._header_wait(resp, attempt)
+        if resp.status_code in RETRY_STATUS and allow_server_error:
             return Github._header_wait(resp, attempt)
         return None
 
@@ -89,11 +97,14 @@ class Github:
         if kw.get("headers"):
             headers.update(kw.pop("headers"))
         timeout = kw.pop("timeout", 30)
+        # 非幂等请求（开单/评论/建 PR/合并）在 5xx 或断网后服务端可能已处理，
+        # 盲目重放会产生重复评论/issue 或把已合并误判为冲突；只对明确的限流响应重试。
+        unsafe = method.upper() in {"POST", "PUT"}
         for attempt in range(3):
             try:
                 resp = self._session.request(method, url, headers=headers, timeout=timeout, **kw)
             except requests.RequestException as exc:
-                if attempt < 2:  # 网络抖动/超时：退避重试
+                if attempt < 2 and not unsafe:  # 网络抖动/超时：幂等请求退避重试
                     time.sleep(2 ** attempt)
                     continue
                 raise GithubAPIError(f"GitHub API {method} {path} 网络错误: {exc}", 0) from exc
@@ -109,7 +120,7 @@ class Github:
                         f"GitHub API {method} {path} 返回非法 JSON: {exc}", resp.status_code
                     ) from exc
             if attempt < 2:
-                wait = self._retry_after(resp, attempt)
+                wait = self._retry_after(resp, attempt, allow_server_error=not unsafe)
                 if wait is not None:
                     time.sleep(wait)
                     continue

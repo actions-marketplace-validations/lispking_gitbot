@@ -387,3 +387,51 @@ def test_configure_git_skips_rewrite_when_intact_and_self_heals(tmp_path, monkey
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+def test_req_does_not_replay_unsafe_requests_on_network_or_5xx(monkeypatch):
+    """POST/PUT 断网或 5xx 不盲目重放：防重复评论/开单/建 PR 与合并误判。"""
+    import requests
+
+    import gitbot.orchestrator.github_ops as gho
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(gho.time, "sleep", lambda s: sleeps.append(s))
+    gh = Github()
+    session = _FakeSession([requests.ConnectionError("reset")])
+    gh._session = session
+    with pytest.raises(gho.GithubAPIError) as ei:
+        gh._req("POST", "/repos/o/r/issues", json={"title": "x"})
+    assert ei.value.status == 0 and session.calls == 1 and sleeps == []
+
+    session2 = _FakeSession([_resp(503, text="boom")])
+    gh._session = session2
+    with pytest.raises(gho.GithubAPIError) as ei2:
+        gh._req("PUT", "/repos/o/r/pulls/1/merge", json={})
+    assert ei2.value.status == 503 and session2.calls == 1 and sleeps == []
+
+
+def test_req_retries_unsafe_requests_only_on_explicit_rate_limit(monkeypatch):
+    import gitbot.orchestrator.github_ops as gho
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(gho.time, "sleep", lambda s: sleeps.append(s))
+    gh = Github()
+    session = _FakeSession([
+        _resp(429, text="slow down", headers={"Retry-After": "1"}),
+        _resp(201, json_data={"number": 5}),
+    ])
+    gh._session = session
+    assert gh._req("POST", "/repos/o/r/issues", json={"title": "x"}) == {"number": 5}
+    assert session.calls == 2 and sleeps == [1.0]
+
+
+def test_req_still_retries_safe_get_on_5xx(monkeypatch):
+    import gitbot.orchestrator.github_ops as gho
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(gho.time, "sleep", lambda s: sleeps.append(s))
+    gh = Github()
+    session = _FakeSession([_resp(503, text="boom"), _resp(200, json_data={"ok": True})])
+    gh._session = session
+    assert gh._req("GET", "/repos/o/r/issues") == {"ok": True}
+    assert session.calls == 2 and sleeps == [1.0]
