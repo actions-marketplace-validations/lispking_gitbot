@@ -241,8 +241,13 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             return True
         try:
             parent = self.gh.get_issue(parent_num)
-        except GithubAPIError:  # 父单读不到（含 404/网络）按消失处理，放行卫星单
-            return True
+        except GithubAPIError as exc:
+            # 父单已删除：放行卫星单；瞬时故障（5xx/网络）保守等待，防父任务还在跑时重复实施
+            return exc.status == 404
+        except Exception:  # noqa: BLE001 - 未知读取异常同样保守等待，不得炸断整轮选题
+            return False
+        if not isinstance(parent, dict):
+            return False
         names = set(self._label_names(parent))
         parent_open = parent.get("state", "open") != "closed" and self.labels["done"] not in names
         # 父任务仍 open（含挂起）：等联动关单或人工收掉父任务

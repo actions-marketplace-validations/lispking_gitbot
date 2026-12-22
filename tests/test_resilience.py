@@ -445,6 +445,31 @@ def test_unknown_issue_state_stays_blocked_not_finished(machine_factory, fake_gh
     assert m._satellite_ready(sat) is False, "父任务状态未知时应保守等待"
 
 
+def test_satellite_ready_handles_missing_and_unreadable_parent(machine_factory, fake_gh, monkeypatch):
+    from gitbot.orchestrator.github_ops import GithubAPIError
+
+    m = machine_factory()
+    sat = {"number": 304, "title": "s", "body": "来源 #305", "labels": []}
+
+    def raise404(n):
+        raise GithubAPIError("not found", 404)
+
+    monkeypatch.setattr(fake_gh, "get_issue", raise404)
+    assert m._satellite_ready(sat) is True, "父单已删除：放行卫星单"
+
+    def raise502(n):
+        raise GithubAPIError("bad gateway", 502)
+
+    monkeypatch.setattr(fake_gh, "get_issue", raise502)
+    assert m._satellite_ready(sat) is False, "父单瞬时不可读：保守等待，避免重复实施"
+
+    def raise_key(n):
+        raise KeyError(n)
+
+    monkeypatch.setattr(fake_gh, "get_issue", raise_key)
+    assert m._satellite_ready(sat) is False, "未知读取异常：保守等待，不得炸断整轮选题"
+
+
 def test_llm_chat_and_tool_loop_tolerate_missing_content_attr():
     class _Msg:
         tool_calls = None
