@@ -260,7 +260,7 @@ GitHub 不会为 `GITHUB_TOKEN` 触发的 push / PR 创建新的 workflow run。
 workflow:
   steps_per_run: 1            # auto_chain 关闭时每次运行推进几步（开启时忽略，改用 chain_max_steps）
   auto_chain: true            # 有进展就链式续跑（等人工即停）
-  chain_max_steps: 30         # 单次运行链式步数硬上限
+  chain_max_steps: 30         # 单次运行链式步数硬上限（0 回退默认 30）
   brainstorm_every_n_runs: 4  # 空闲多少次后开脑洞
   max_run_seconds: 5400       # 内置循环软超时（秒）
   error_park_threshold: 3     # 连续异常多少次后挂起当前 issue 交人工
@@ -284,7 +284,7 @@ review:
 policy:
   autonomy: full              # full=全自动（默认）| plan-gate=计划门 | manual=逐个批准
   auto_triage: true           # 新 issue 自动分诊；高置信自动打标接管
-  triage_batch: 3             # 每次运行最多分诊几条
+  triage_batch: 3             # 每次运行最多分诊几条（0 回退默认 3）
   fast_track_subtasks: true   # 子任务继承父任务需求与验收上下文，快速通道直达实施
   auto_file_bugs: true        # 测试失败自动开 bug issue（修复后联动关闭）
   redteam_auto_file: true     # 红队发现自动开 bug issue（只开一次）
@@ -303,7 +303,7 @@ digest:
 quality:
   test_command: ""            # 提交前硬门禁：如 "pytest -q" / "npm test"
   lint_command: ""            # 提交前硬门禁：如 "ruff check ." / "npm run lint"
-  timeout_seconds: 600        # 单条门禁命令超时
+  timeout_seconds: 600        # 单条门禁命令超时（0 回退默认 600）
   commit_wip_on_failure: true # 失败时 WIP 只留在功能分支（绝不进主干、不开 PR）；false 则丢弃 WIP 回基线
 
 implementation:

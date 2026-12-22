@@ -263,7 +263,7 @@ Non-sensitive settings live in `gitbot/config.yml` (copy from `gitbot/config.exa
 workflow:
   steps_per_run: 1            # steps per scheduled run when auto_chain is off (ignored otherwise)
   auto_chain: true            # keep stepping while making progress (stops at human gates)
-  chain_max_steps: 30         # hard cap of chained steps per run
+  chain_max_steps: 30         # hard cap of chained steps per run (0 falls back to 30)
   brainstorm_every_n_runs: 4  # idle runs before brainstorming
   max_run_seconds: 5400       # soft time budget for the built-in loop
   error_park_threshold: 3     # park the active issue after N consecutive crashes
@@ -287,7 +287,7 @@ review:
 policy:
   autonomy: full              # full=fully autonomous (default) | plan-gate | manual
   auto_triage: true           # classify unlabeled new issues; high-confidence auto-label
-  triage_batch: 3             # max triaged per sweep
+  triage_batch: 3             # max triaged per sweep (0 falls back to 3)
   fast_track_subtasks: true   # subtasks inherit parent requirements/acceptance context, skip to implement
   auto_file_bugs: true        # file bug issue on test FAIL (closed when fixed)
   redteam_auto_file: true     # file bug issue on red-team finding (once)
@@ -306,7 +306,7 @@ digest:
 quality:
   test_command: ""            # hard gate before commit: e.g. "pytest -q" / "npm test"
   lint_command: ""            # hard gate before commit: e.g. "ruff check ." / "npm run lint"
-  timeout_seconds: 600        # per gate command
+  timeout_seconds: 600        # per gate command (0 falls back to 600)
   commit_wip_on_failure: true # keep WIP on the feature branch (never reaches main); false discards WIP
 
 implementation:

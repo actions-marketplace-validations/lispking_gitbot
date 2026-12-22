@@ -8,7 +8,7 @@ workflow:
   # 开启 auto_chain 时忽略本项，改用 chain_max_steps
   steps_per_run: 1
   # 链式续跑：非等人状态下一次运行连续推进（子任务批量消费），直到停顿或 chain_max_steps；
-  # 手动 workflow_dispatch 显式给步数时按指定步数精确推进
+  # 手动 workflow_dispatch 显式给步数时按指定步数精确推进；chain_max_steps 配 0 回退默认 30
   auto_chain: true
   chain_max_steps: 30
   # 空闲（无 issue）时，每隔多少次运行做一次脑洞讨论
@@ -58,7 +58,7 @@ policy:
   #   manual     - 所有 issue（含 bug）都在计划门等人工批准
   autonomy: full
   # 自动分诊：新开且未打 gitbot 标签的 issue 由 LLM 分类，高置信自动打标接管；
-  # 低置信只评论请人工打标（triage_batch = 每次运行最多分诊几条）
+  # 低置信只评论请人工打标（triage_batch = 每次运行最多分诊几条；配 0 回退默认 3）
   auto_triage: true
   triage_batch: 3
   # 子任务快速通道：gitbot:subtask 继承父任务需求与验收文档上下文，跳过需求/设计/评审/发布准备，
@@ -118,7 +118,7 @@ quality:
   # 与 AGENTS.md 里声明的命令保持一致；留空则跳过（不建议）。
   test_command: ""            # 如：pytest -q / npm test / make test
   lint_command: ""            # 如：ruff check . / npm run lint / make lint
-  # 单条门禁命令超时（秒）
+  # 单条门禁命令超时（秒；配 0 回退默认 600，避免零超时把门禁全部误判失败）
   timeout_seconds: 600
   # 门禁失败时是否仍把 WIP 推到功能分支保存（防止 runner 回收丢代码；不进主干、不开 PR）；
   # false 则丢弃未提交 WIP（含未跟踪文件，保留 .gitbot-deps）再回到基线
