@@ -489,3 +489,25 @@ def test_safety_net_pending_candidate_does_not_consume_budget(machine_factory, f
     st = BotState()
     assert m._safety_net_check(st) is True
     assert fake_gh.reverts == ["red"], "未终态候选不应占用回溯名额"
+
+
+def test_prompt_and_template_reject_symlinked_directories(tmp_path, monkeypatch):
+    from gitbot.orchestrator import llm as lm
+
+    prompts_real = tmp_path / "prompts_real"
+    prompts_real.mkdir()
+    (prompts_real / "ok.md").write_text("PROMPT", encoding="utf-8")
+    prompts_link = tmp_path / "prompts_link"
+    prompts_link.symlink_to(prompts_real, target_is_directory=True)
+    templates_real = tmp_path / "templates_real"
+    templates_real.mkdir()
+    (templates_real / "ok.md").write_text("TEMPLATE", encoding="utf-8")
+    templates_link = tmp_path / "templates_link"
+    templates_link.symlink_to(templates_real, target_is_directory=True)
+    monkeypatch.setattr(lm, "PROMPTS_DIR", prompts_link)
+    monkeypatch.setattr(lm, "TEMPLATES_DIR", templates_link)
+
+    llm = LLM.__new__(LLM)
+    with pytest.raises(FileNotFoundError):
+        llm.load_prompt("ok")
+    assert lm.read_template("ok") == ""

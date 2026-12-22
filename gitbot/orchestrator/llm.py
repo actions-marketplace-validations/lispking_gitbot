@@ -90,6 +90,8 @@ class LLM:
         self._lock = threading.Lock()  # 评审人并行调用共享用量计数
 
     def load_prompt(self, name: str) -> str:
+        if PROMPTS_DIR.is_symlink() or not PROMPTS_DIR.is_dir():
+            raise FileNotFoundError(f"提示词目录不安全: {PROMPTS_DIR}")
         path = PROMPTS_DIR / f"{name}.md"
         if path.is_symlink() or not path.is_file():
             raise FileNotFoundError(f"提示词不存在: {path}")
@@ -268,6 +270,8 @@ class LLM:
 
 
 def read_template(name: str) -> str:
+    if TEMPLATES_DIR.is_symlink() or not TEMPLATES_DIR.is_dir():
+        return ""
     path = TEMPLATES_DIR / f"{name}.md"
     if path.is_symlink() or not path.is_file():
         return ""
