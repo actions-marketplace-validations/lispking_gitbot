@@ -18,13 +18,13 @@
 - **revise**：存在必须修复的问题，逐条写入 findings JSON。
 - **reject**：方案路线错误，需重新设计（说明为什么）。
 
-若非 approve，文末必须输出问题单 JSON（**evidence 必须是测试名、复现步骤或 file:line 级证据；纯意见不算问题单**）：
+若非 approve，先写审核意见正文，最后在文末输出**唯一**的问题单 JSON 块（除该 JSON 外不要给其他 JSON 示例；**evidence 必须是测试名、复现步骤或 file:line 级证据；纯意见不算问题单**）：
 
 ```json
 {"findings": [{"issue": "问题描述", "evidence": "测试名/复现步骤/file:line", "severity": "high|medium|low"}]}
 ```
 
-之后写审核意见正文。同一问题在多轮出现会标记 reopen，请只在问题仍存在时重复提出。
+同一问题在多轮出现会标记 reopen，请只在问题仍存在时重复提出。
 
 ## 讨论规则
 

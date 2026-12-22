@@ -4,6 +4,16 @@ from gitbot.orchestrator.llm import box, estimate_tokens
 from gitbot.orchestrator.state import BotState, Phase
 
 
+def test_reviewer_prompts_put_json_after_prose():
+    """审核提示词须与 _extract_payload「收尾结论优先」一致：正文在前、唯一 JSON 放文末。"""
+    from gitbot.orchestrator.config import PROMPTS_DIR
+
+    for name in ("reviewer_arch", "reviewer_security", "reviewer_dx"):
+        text = (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
+        assert "之后写审核意见正文" not in text, name
+        assert text.index("审核意见正文") < text.index("```json"), f"{name}: JSON 必须在正文之后"
+
+
 def test_estimate_tokens_and_box_priority():
     # 英文约 4 字符/token；CJK 约 1 字符/token（旧实现一律 len//2 会把英文高估约一倍）
     assert estimate_tokens("hello world") == 3
