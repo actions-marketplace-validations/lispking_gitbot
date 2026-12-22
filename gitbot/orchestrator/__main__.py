@@ -25,6 +25,8 @@ def main() -> None:
             steps = int(explicit_steps)  # 手动精确推进：严格按指定步数
         except ValueError:
             raise SystemExit(f"GITBOT_STEPS 必须是整数，收到: {explicit_steps!r}") from None
+        if steps < 0:
+            raise SystemExit(f"GITBOT_STEPS 必须是非负整数，收到: {explicit_steps!r}")
     else:
         steps = settings.get_int("workflow.steps_per_run", 1, minimum=0)
         if bool(settings.get("workflow.auto_chain", True)):
@@ -67,6 +69,7 @@ def main() -> None:
         if not pushed:
             # 状态丢失会导致指令重放/阶段回退，必须显式报错给 Actions
             print("::error::gitbot 状态推送失败（已重试 3 次），consumed/checkpoints/phase 可能回退")
+            failed = True
         print(f"[gitbot] done phase={state.phase.value}")
 
     if failed:
