@@ -123,6 +123,7 @@ def test_subtasks_created_and_parent_auto_closes(machine_factory, fake_gh, setti
     subs = [c for c in fake_gh.created if "gitbot:subtask" in c[2]]
     assert len(subs) == 2
     assert "gitbot:parent" in fake_gh.labels_added.get(20, [])
+    assert (20, "gitbot:working") in fake_gh.labels_removed, "父任务转跟踪后应释放 working 标签"
     assert "parent: #20" in fake_gh.issues[subs[0][0]]["body"]
 
     fake_gh.close_issue(subs[0][0])
@@ -494,6 +495,7 @@ def test_analyze_resume_after_split_skips_reimplementation(machine_factory, fake
     assert st.phase in (Phase.WAITING_ISSUE, Phase.DONE)
     assert not analyst_calls and stub_agents["dev"] == 0, "父任务不得重复分析/实施"
     assert "gitbot:parent" in fake_gh.labels_added.get(21, [])
+    assert (21, "gitbot:working") in fake_gh.labels_removed, "崩溃恢复转跟踪后同样释放 working 标签"
 
 
 def test_pr_self_heal_skips_stopped_issues(machine_factory, fake_gh, settings):

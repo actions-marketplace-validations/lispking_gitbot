@@ -349,6 +349,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         if state.artifacts.get("subtasks_created"):
             # 崩溃恢复：拆分已落盘的父任务直接转跟踪，避免与子任务重复实施
             self.gh.add_labels(issue["number"], [self.labels["parent"]])
+            self.gh.remove_label(issue["number"], self.labels["in_progress"])
             if not any("拆分已完成" in (c.get("body") or "") for c in self.gh.get_comments(issue["number"])[-10:]):
                 self.gh.comment(issue["number"], "🧩 拆分已完成，父任务转跟踪（子任务逐个自动处理）。")
             state.note(Phase.ANALYZE, "拆分已完成，转跟踪")
@@ -393,6 +394,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             state.artifacts["subtasks_created"] = True
             save_state(state)  # 标志立即落盘，防止崩溃后重拆
             self.gh.add_labels(issue["number"], [self.labels["parent"]])
+            self.gh.remove_label(issue["number"], self.labels["in_progress"])
             dropped = max(0, len(subtasks) - 20)
             trunc_note = f"\n\n⚠️ 拆分共 {len(subtasks)} 条，超出上限 20 的 {dropped} 条已忽略（合并为子任务或另开 issue 处理）。" if dropped else ""
             self.gh.comment(
