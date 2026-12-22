@@ -1,0 +1,11 @@
+[project]
+name = "gitbot-orchestrator"
+version = "0.1.0"
+description = "Issue-driven multi-agent engineering pipeline for GitHub Actions"
+requires-python = ">=3.10"
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
