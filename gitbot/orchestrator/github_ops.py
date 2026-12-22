@@ -244,7 +244,7 @@ class Github:
 
     def create_pr(self, title: str, body: str, head: str, base: str) -> dict[str, Any]:
         endpoint = f"/repos/{self.repo}/pulls"
-        return _as_dict(
+        data = _as_dict(
             self._req(
                 "POST",
                 endpoint,
@@ -252,6 +252,9 @@ class Github:
             ),
             endpoint,
         )
+        if _positive_int(data.get("number")) is None:
+            raise GithubAPIError(f"GitHub API {endpoint} 响应缺少有效 PR 编号", 200)
+        return data
 
     def find_pr(self, head: str, base: str, state: str = "open") -> dict[str, Any] | None:
         prs = _as_list(

@@ -501,3 +501,14 @@ def test_github_response_shapes_are_validated(tmp_path, monkeypatch):
 
     gh._req = lambda *a, **k: {"merged": True}
     assert gh.merge_pr(1) is True
+
+
+def test_create_pr_rejects_missing_number(tmp_path, monkeypatch):
+    _, gh = _mk_repo_with_origin(tmp_path, monkeypatch)
+    gh._req = lambda *a, **k: {"html_url": "https://example/pr/1"}
+    try:
+        gh.create_pr("t", "b", "h", "main")
+    except GithubAPIError as exc:
+        assert "PR 编号" in str(exc)
+    else:
+        raise AssertionError("缺少编号须转为 GithubAPIError")
