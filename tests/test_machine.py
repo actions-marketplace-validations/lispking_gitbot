@@ -1835,3 +1835,21 @@ def test_close_linked_bugs_rejects_invalid_numbers(machine_factory, fake_gh):
     m._close_linked_bugs(st, 1, "完成")
     assert fake_gh.closed == [90]
     assert "linked_bug_issues" not in st.artifacts
+
+
+def test_test_failure_repairs_corrupt_linked_bug_artifact(machine_factory, fake_gh, settings, stub_agents):
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_file_bugs": True}
+    stub_agents["test_pass"] = False
+    fake_gh.issues[84] = {"number": 84, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 84, "x")
+    st.phase = Phase.TEST
+    st.artifacts["linked_bug_issues"] = "corrupt"
+    m.run(st, steps=1)
+    linked = st.artifacts.get("linked_bug_issues")
+    assert isinstance(linked, list) and len(linked) == 1
+    assert linked[0] in fake_gh.issues

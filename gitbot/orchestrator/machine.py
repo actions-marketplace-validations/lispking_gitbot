@@ -657,7 +657,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                 except GithubAPIError:
                     state.note(state.phase, "测试 bug 单开失败（内容在 fix_context/报告中）")
                 else:
-                    state.artifacts.setdefault("linked_bug_issues", []).append(num)
+                    self._append_linked_bug(state, num)
                     save_state(state)
             state.phase = Phase.FIX
 
@@ -714,7 +714,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                         )
                     except GithubAPIError:  # 单条开失败跳过，其余照开
                         continue
-                    state.artifacts.setdefault("linked_bug_issues", []).append(num)
+                    self._append_linked_bug(state, num)
                     save_state(state)  # 每单即时落盘，记录已开清单
                 if len(findings) > cap:
                     self.gh.comment(
@@ -806,6 +806,15 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         )
         state.note(state.phase, f"移交人工：{reason}")
         state.phase = Phase.DONE
+
+    @staticmethod
+    def _append_linked_bug(state: BotState, num: int) -> None:
+        """追加跟踪卫星单：坏/旧版 artifacts 中的非列表值先重置，避免 append 崩溃。"""
+        linked = state.artifacts.get("linked_bug_issues")
+        if not isinstance(linked, list):
+            linked = []
+            state.artifacts["linked_bug_issues"] = linked
+        linked.append(num)
 
     def _close_linked_bugs(
         self, state: BotState | None, issue_num: int, reason: str, extra: list | None = None
