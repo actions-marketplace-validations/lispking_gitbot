@@ -1,6 +1,8 @@
 """持久化状态/配置与断点恢复的健壮性回归测试。"""
 from __future__ import annotations
 
+import pytest
+
 from gitbot.orchestrator import config as cfg
 from gitbot.orchestrator.state import BotState, Phase
 
@@ -426,3 +428,12 @@ def test_load_state_parses_quoted_boolean_review_policy(monkeypatch, tmp_path):
     assert st.require_all_approvals is False, "字符串 false 不得被 bool() 误判为 True"
     sp.write_text('{"phase": "review", "require_all_approvals": "yes"}', encoding="utf-8")
     assert sm.load_state().require_all_approvals is True
+
+
+def test_load_settings_reports_non_utf8_config_cleanly(tmp_path, monkeypatch):
+    bad = tmp_path / "binary.yml"
+    bad.write_bytes(b"\xff\xfe\x00not-utf8")
+    monkeypatch.setattr(cfg, "CONFIG_PATH", bad)
+    with pytest.raises(SystemExit, match="读取配置") as exc:
+        cfg.load_settings()
+    assert "binary.yml" in str(exc.value)
