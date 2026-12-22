@@ -439,3 +439,13 @@ def test_workflow_wakes_only_on_failed_main_ci():
         assert "conclusion == 'failure'" in cond, f"{wf_path} 主干臂缺 conclusion 门槛"
         # check_suite 载荷没有 head_repository 字段，写了就是恒假条件
         assert "check_suite.head_repository" not in cond, wf_path
+
+
+def test_action_pins_python_312():
+    """action.yml 须与 CI 对齐钉死 Python 3.12，不用浮动 3.x。"""
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    action = yaml.safe_load((root / "action.yml").read_text(encoding="utf-8"))
+    setup = next(s for s in action["runs"]["steps"] if "Set up Python" in s.get("name", ""))
+    assert setup["with"]["python-version"] == "3.12"
