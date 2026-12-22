@@ -372,9 +372,9 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         if parent is None:
             return
         state.artifacts["parent_issue"] = parent
-        requirements = bots.read_issue_doc(parent, "01-requirements.md")
+        requirements_name, requirements = bots.latest_requirements_doc(parent)
         if requirements.strip():
-            state.artifacts["requirements_path"] = f"gitbot/docs/issue-{parent}/01-requirements.md"
+            state.artifacts["requirements_path"] = f"gitbot/docs/issue-{parent}/{requirements_name}"
             state.artifacts["requirements_summary"] = requirements[:2000]
         # 审核可能多轮修订设计：必须继承最新修订稿，而不是最初的 02-design.md
         design_name, design = bots.latest_design_doc(parent)
@@ -458,6 +458,9 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             nums = [f"#{num}" for num in linked_nums]
             # 下标 → issue 号映射（depends_on 解析用）：续拆时前缀即已建子任务，与创建顺序一致
             num_by_index: list[int] = list(linked_nums)
+            req_ref = state.artifacts.get("requirements_path") or (
+                f"gitbot/docs/issue-{state.issue_number}/01-requirements.md"
+            )
             for abs_idx in range(len(linked_pairs), min(len(subtasks), 20)):
                 s = subtasks[abs_idx]
                 dep_nums = []
@@ -471,7 +474,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                         f"{s.get('goal', '')}\n\n**验收**: {s.get('acceptance', '')}\n\n"
                         f"**依赖**: {dep_text}　**可并行**: {s.get('parallel', True)}\n\n"
                         f"parent: #{state.issue_number}（父任务）\n\n"
-                        f"父任务需求文档：`gitbot/docs/issue-{state.issue_number}/01-requirements.md`"
+                        f"父任务需求文档：`{req_ref}`"
                     ),
                     labels=[self.labels["target"], self.labels["subtask"]],
                 )
@@ -779,10 +782,11 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                     self._append_linked_bug(state, num)
                     save_state(state)  # 每单即时落盘，记录已开清单
                 if len(findings) > cap:
+                    report_ref = state.artifacts.get("redteam_report_path") or "红队报告"
                     self.gh.comment(
                         issue["number"],
                         f"ℹ️ 红队共 {len(findings)} 条发现，自动开单上限 {cap} 条；"
-                        f"其余见 07-redteam-report.md，修复循环按 fix_context 全量处理。",
+                        f"其余见 {report_ref}，修复循环按 fix_context 全量处理。",
                     )
             state.phase = Phase.FIX
             state.note(Phase.REDTEAM, f"红蓝发现 {len(findings)} 个问题，转修复")

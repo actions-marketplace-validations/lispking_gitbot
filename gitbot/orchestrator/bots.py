@@ -101,6 +101,18 @@ def save_doc(issue_num: int, name: str, content: str) -> Path:
     return p
 
 
+def save_unique_doc(issue_num: int, name: str, content: str) -> str:
+    """按不覆盖既有文档的名字落盘，返回实际文件名（重名时自动追加 -2、-3…）。"""
+    actual = unique_doc_name(issue_num, name)
+    save_doc(issue_num, actual, content)
+    return actual
+
+
+def doc_ref(issue_num: int, name: str) -> str:
+    """过程文档在仓库中的相对路径（写入 artifacts 供提示词/评论引用）。"""
+    return f"gitbot/docs/issue-{issue_num}/{name}"
+
+
 def read_issue_doc(issue_num: int, name: str) -> str:
     """读取过程文档（子任务继承父任务上下文用）；缺失/越界/异常一律返回空串。"""
     if isinstance(issue_num, bool):
@@ -125,11 +137,10 @@ def read_issue_doc(issue_num: int, name: str) -> str:
         return ""
 
 
-def latest_design_doc(issue_num: int) -> tuple[str, str]:
-    """读取指定 issue 的最新设计文档，返回 (文件名, 内容)。
+def _latest_matching_doc(issue_num: int, pattern: str) -> tuple[str, str]:
+    """在 issue 文档目录中按正则挑「轮次/序号最高」的文档，返回 (文件名, 内容)。
 
-    审核修订稿命名为 02-design-revN.md（重名时追加 -seq）；取轮次/序号最高的
-    一份，其次回退 02-design.md。参数非法、目录或文件缺失/不可读返回 ("", "")。
+    正则须含两个可选数字组 (轮次, 序号)；缺省视为 (0, 1)。缺失/畸形/不可读返回 ("", "")。
     """
     if isinstance(issue_num, bool):
         return "", ""
@@ -150,18 +161,35 @@ def latest_design_doc(issue_num: int) -> tuple[str, str]:
     for p in entries:
         if p.is_symlink() or not p.is_file():
             continue
-        m = re.match(r"^02-design-rev(\d+)(?:-(\d+))?\.md$", p.name)
+        m = re.match(pattern, p.name)
         if not m:
             continue
         try:
-            score = (int(m.group(1)), int(m.group(2) or 1), p.name)
+            round_no = int(m.group(1) or 0) if m.re.groups >= 1 else 0
+            seq = int(m.group(2) or 1) if m.re.groups >= 2 else 1
+            score = (round_no, seq, p.name)
         except (ValueError, OverflowError):
             continue  # 超长数字段等畸形文件名忽略
         if best is None or score > best:
             best = score
-    name = best[2] if best else "02-design.md"
-    text = read_issue_doc(n, name)
-    return (name, text) if text else ("", "")
+    if best is None:
+        return "", ""
+    text = read_issue_doc(n, best[2])
+    return (best[2], text) if text else ("", "")
+
+
+def latest_design_doc(issue_num: int) -> tuple[str, str]:
+    """读取指定 issue 的最新设计文档，返回 (文件名, 内容)。
+
+    候选含审核修订稿 02-design-revN.md 与重名顺延的 02-design-N.md（两者重名时
+    再追加 -seq）；取轮次/序号最高的一份。参数非法、目录或文件缺失/不可读返回 ("", "")。
+    """
+    return _latest_matching_doc(issue_num, r"^02-design(?:-rev(\d+))?(?:-(\d+))?\.md$")
+
+
+def latest_requirements_doc(issue_num: int) -> tuple[str, str]:
+    """读取指定 issue 的最新需求文档（01-requirements.md 或顺延的 01-requirements-N.md）。"""
+    return _latest_matching_doc(issue_num, r"^01-requirements(?:-(\d+))?\.md$")
 
 
 def read_agents_md() -> str:
@@ -405,11 +433,11 @@ def analyst_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
     # subtasks 非列表（如整数）时按无拆分处理，避免迭代 TypeError
     raw_subtasks = payload.get("subtasks")
     subtasks = [s for s in raw_subtasks if isinstance(s, dict)] if isinstance(raw_subtasks, list) else []
-    state.artifacts["requirements_path"] = f"gitbot/docs/issue-{issue['number']}/01-requirements.md"
+    req_name = save_unique_doc(issue["number"], "01-requirements.md", doc)
+    state.artifacts["requirements_path"] = doc_ref(issue["number"], req_name)
     state.artifacts["requirements_summary"] = doc[:2000]
     if subtasks:
         state.artifacts["subtasks"] = subtasks
-    save_doc(issue["number"], "01-requirements.md", doc)
     return doc
 
 
@@ -423,7 +451,7 @@ def architect_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
         f"请按以下模板输出详细设计文档，必须给出 ≥2 个候选方案并选定推荐方案：\n\n{tpl}"
     )
     doc = llm.chat(system, user, temperature=0.3)
-    save_doc(issue["number"], "02-design.md", doc)
+    design_name = save_unique_doc(issue["number"], "02-design.md", doc)
 
     try:
         choice = llm.chat_json(
@@ -433,7 +461,7 @@ def architect_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
         )
     except (ValueError, TypeError):
         choice = {}  # 选型 JSON 只是展示信息：解析失败降级为空，设计文档已落盘不受影响
-    state.artifacts["design_path"] = f"gitbot/docs/issue-{issue['number']}/02-design.md"
+    state.artifacts["design_path"] = doc_ref(issue["number"], design_name)
     state.artifacts["design_summary"] = doc[:2000]
     state.artifacts["design_choice"] = choice
     return doc
@@ -512,7 +540,7 @@ def reviewer_round(llm: LLM, issue: dict[str, Any], state: Any) -> dict[str, Any
     for v in verdicts:
         summary += f"### {v['reviewer']}（{v['verdict']}）\n{v['comments']}\n\n"
 
-    save_doc(issue["number"], unique_doc_name(issue["number"], f"03-review-round-{state.review_round}.md"), summary)
+    save_unique_doc(issue["number"], f"03-review-round-{state.review_round}.md", summary)
     return {
         "result": result,
         "approvals": approvals,
@@ -536,9 +564,8 @@ def revise_design(llm: LLM, issue: dict[str, Any], state: Any) -> str:
         f"请根据审核意见修订设计文档，保持原有模板结构，明确回应每条问题单。"
     )
     doc = llm.chat(system, user, temperature=0.3)
-    rev_name = unique_doc_name(issue["number"], f"02-design-rev{state.review_round}.md")
-    save_doc(issue["number"], rev_name, doc)
-    state.artifacts["design_path"] = f"gitbot/docs/issue-{issue['number']}/{rev_name}"
+    rev_name = save_unique_doc(issue["number"], f"02-design-rev{state.review_round}.md", doc)
+    state.artifacts["design_path"] = doc_ref(issue["number"], rev_name)
     state.artifacts["design_summary"] = doc[:2000]
     return doc
 
@@ -692,7 +719,7 @@ def ops_bot(llm: LLM, issue: dict[str, Any], state: Any) -> str:
         f"请输出发布前准备清单（配置、迁移、回滚、监控告警、文档）：\n\n{tpl}"
     )
     doc = llm.chat(system, user, temperature=0.3)
-    save_doc(issue["number"], "06-release-checklist.md", doc)
+    save_unique_doc(issue["number"], "06-release-checklist.md", doc)
     state.artifacts["release_checklist"] = doc[:1500]
     return doc
 
@@ -713,7 +740,8 @@ def redteam_bot(llm: LLM, issue: dict[str, Any], state: Any) -> tuple[str, list[
     payload = _extract_payload(text)
     tpl = read_template("redteam-report")
     report = f"{tpl}\n\n{text}"
-    save_doc(issue["number"], "07-redteam-report.md", report)
+    report_name = save_unique_doc(issue["number"], "07-redteam-report.md", report)
+    state.artifacts["redteam_report_path"] = doc_ref(issue["number"], report_name)
     if payload is None or not isinstance(payload.get("findings"), list):
         return report, None  # 缺 findings 键或为 null 视为解析失败，宁可转人工不放行
     if not all(isinstance(f, dict) for f in payload["findings"]):
@@ -781,6 +809,7 @@ def diff_review_bot(
     大 diff 按文件切分多片逐片审，任一片解析失败都按 None 处理（绝不漏审放行）。
     """
     system = llm.load_prompt("diff-review")
+    report_name = unique_doc_name(issue["number"], "08-diff-review.md")
     chunks = split_diff_chunks(diff)
     reports: list[str] = []
     findings: list[dict[str, str]] = []
@@ -799,19 +828,19 @@ def diff_review_bot(
         payload = _extract_payload(text)
         if payload is None or not isinstance(payload.get("findings"), list):
             report = "\n\n".join(reports)
-            save_doc(issue["number"], "08-diff-review.md", report)
+            save_doc(issue["number"], report_name, report)
             return report, None  # 缺 findings 键或为 null：无法裁决，宁可转人工不放行
         # 证据门：detail 是证据载体（file:line/diff 片段），纯风格意见不计问题单
         raw_findings = payload["findings"]
         if not all(isinstance(f, dict) for f in raw_findings):
             report = "\n\n".join(reports)
-            save_doc(issue["number"], "08-diff-review.md", report)
+            save_doc(issue["number"], report_name, report)
             return report, None  # 非对象条目属于解析失败，宁可转人工不放行
         for f in raw_findings:
             if str(f.get("detail") or "").strip():
                 findings.append(f)
     report = "\n\n".join(reports)
-    save_doc(issue["number"], "08-diff-review.md", report)
+    save_doc(issue["number"], report_name, report)
     return report, findings
 
 
@@ -846,5 +875,5 @@ def brainstorm_bot(llm: LLM, state: Any) -> list[dict[str, str]]:
         picked = {}
     raw_ideas = picked.get("ideas")
     ideas = [i for i in raw_ideas if isinstance(i, dict)] if isinstance(raw_ideas, list) else []
-    save_doc(0, "brainstorm.md", summarizer + "\n\n## 收敛结论\n" + json.dumps(picked, ensure_ascii=False, indent=2))
+    save_unique_doc(0, "brainstorm.md", summarizer + "\n\n## 收敛结论\n" + json.dumps(picked, ensure_ascii=False, indent=2))
     return ideas

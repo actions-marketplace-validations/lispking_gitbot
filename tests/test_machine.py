@@ -2121,3 +2121,53 @@ def test_finish_issue_marks_done_and_survives_reopen(machine_factory, fake_gh, s
     assert 210 in fake_gh.closed
     fake_gh.issues[210]["state"] = "open"
     assert m._pick_issue(st) is None
+
+
+def test_subtask_fast_track_inherits_versioned_parent_requirements(
+    machine_factory, fake_gh, settings, stub_agents
+):
+    """父任务需求分析重跑生成 01-requirements-2.md 时，子任务须继承最新版。"""
+    from gitbot.orchestrator import bots
+
+    d = bots.DOCS_DIR / "issue-89"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "01-requirements.md").write_text("旧需求 v1", encoding="utf-8")
+    (d / "01-requirements-2.md").write_text("新需求 v2", encoding="utf-8")
+    fake_gh.issues[95] = {
+        "number": 95, "title": "子F", "body": "goal\n\nparent: #89（父任务）", "state": "open",
+        "labels": [{"name": "gitbot:target"}, {"name": "gitbot:subtask"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    m.run(st, steps=1)
+    assert st.phase is Phase.IMPLEMENT
+    assert st.artifacts.get("requirements_path") == "gitbot/docs/issue-89/01-requirements-2.md"
+    assert "新需求 v2" in st.artifacts.get("requirements_summary", "")
+
+
+def test_subtask_body_uses_actual_versioned_requirements_path(
+    machine_factory, fake_gh, settings, monkeypatch
+):
+    """父任务拆分出的子任务正文引用实际落盘文件名（重跑后是 -2 而非被覆盖的旧名）。"""
+    from gitbot.orchestrator import bots
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    fake_gh.issues[72] = {
+        "number": 72, "title": "父", "body": "需求", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+
+    def fake_analyst(llm, issue, state):
+        name = bots.save_unique_doc(issue["number"], "01-requirements.md", "需求")
+        state.artifacts["requirements_path"] = bots.doc_ref(issue["number"], name)
+        state.artifacts["subtasks"] = [{"title": "子1", "goal": "g", "acceptance": "a"}]
+        return "需求"
+
+    monkeypatch.setattr(bots, "analyst_bot", fake_analyst)
+    bots.save_doc(72, "01-requirements.md", "旧需求")
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 72, "父")
+    m._analyze(st)
+    created = [i for i in fake_gh.issues.values() if i["number"] > 72]
+    assert created and "01-requirements-2.md" in created[0]["body"]

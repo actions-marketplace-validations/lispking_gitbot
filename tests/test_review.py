@@ -467,3 +467,51 @@ def test_high_severity_supports_legacy_aliases():
     assert bots._is_high_severity({"severity": "blocker"}) is True
     assert bots._is_high_severity({"severity": "FATAL"}) is True
     assert bots._is_high_severity({"severity": "weird"}) is False
+
+
+def test_repeated_stage_runs_keep_every_process_doc(fake_llm, make_state):
+    """同一阶段重跑（ops/redteam/diff_review/brainstorm/需求/设计）不得覆盖旧过程文档。"""
+    issue = {"number": 7, "title": "x", "body": "y"}
+    st = make_state(phase=Phase.OPS)
+    bots.ops_bot(fake_llm, issue, st)
+    bots.ops_bot(fake_llm, issue, st)
+    bots.redteam_bot(fake_llm, issue, st)
+    bots.redteam_bot(fake_llm, issue, st)
+    bots.diff_review_bot(fake_llm, issue, st, "diff --git a/x b/x\n")
+    bots.diff_review_bot(fake_llm, issue, st, "diff --git a/x b/x\n")
+    bots.brainstorm_bot(fake_llm, st)
+    bots.brainstorm_bot(fake_llm, st)
+    bots.analyst_bot(fake_llm, issue, st)
+    bots.analyst_bot(fake_llm, issue, st)
+    bots.architect_bot(fake_llm, issue, st)
+    bots.architect_bot(fake_llm, issue, st)
+    d = bots.DOCS_DIR / "issue-7"
+    for base in (
+        "01-requirements", "02-design", "06-release-checklist",
+        "07-redteam-report", "08-diff-review",
+    ):
+        assert (d / f"{base}.md").is_file(), base
+        assert (d / f"{base}-2.md").is_file(), f"{base} 重跑必须另存 -2 而非覆盖"
+    assert (bots.DOCS_DIR / "issue-0" / "brainstorm.md").is_file()
+    assert (bots.DOCS_DIR / "issue-0" / "brainstorm-2.md").is_file()
+    assert st.artifacts["requirements_path"].endswith("/01-requirements-2.md")
+    assert st.artifacts["design_path"].endswith("/02-design-2.md")
+    assert st.artifacts["redteam_report_path"].endswith("/07-redteam-report-2.md")
+
+
+def test_latest_doc_helpers_pick_highest_round_or_sequence():
+    d = bots.DOCS_DIR / "issue-88"
+    d.mkdir(parents=True)
+    (d / "01-requirements.md").write_text("需求 v1", encoding="utf-8")
+    (d / "01-requirements-2.md").write_text("需求 v2", encoding="utf-8")
+    (d / "01-requirements-10.md").write_text("需求 v10", encoding="utf-8")
+    assert bots.latest_requirements_doc(88) == ("01-requirements-10.md", "需求 v10")
+    (d / "02-design.md").write_text("设计 v1", encoding="utf-8")
+    (d / "02-design-2.md").write_text("设计 v2", encoding="utf-8")
+    assert bots.latest_design_doc(88) == ("02-design-2.md", "设计 v2"), "重名顺延稿须被识别"
+    (d / "02-design-rev1.md").write_text("修订 v1", encoding="utf-8")
+    assert bots.latest_design_doc(88) == ("02-design-rev1.md", "修订 v1")
+    (d / "02-design-rev1-2.md").write_text("修订 v1-2", encoding="utf-8")
+    assert bots.latest_design_doc(88) == ("02-design-rev1-2.md", "修订 v1-2")
+    assert bots.latest_requirements_doc(999) == ("", "")
+    assert bots.latest_requirements_doc(True) == ("", "")
