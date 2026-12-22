@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from typing import Any
@@ -120,15 +121,18 @@ class LLM:
 
     def chat_json(self, system: str, user: str, **kw: Any) -> Any:
         text = self.chat(system, user, json_mode=True, **kw)
-        # 容忍模型在 JSON 外包裹代码栅栏或前后杂文；无 JSON 时给出明确错误
-        start = text.find("{")
-        if start < 0:
+        # 容忍代码栅栏、前后杂文，以及正文里先出现的非 JSON 花括号（如 "{见附录}"）
+        if "{" not in text:
             raise ValueError(f"模型未返回 JSON 对象: {text[:200]}")
-        try:
-            data, _ = json.JSONDecoder().raw_decode(text[start:])
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"模型返回的 JSON 无法解析: {text[:200]}") from exc
-        return data
+        decoder = json.JSONDecoder()
+        for m in re.finditer(r"\{", text):
+            try:
+                data, _ = decoder.raw_decode(text[m.start():])
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict):
+                return data
+        raise ValueError(f"模型返回的 JSON 无法解析: {text[:200]}")
 
     def tool_loop(
         self,
@@ -187,6 +191,8 @@ class LLM:
                 fn = executor.get(name)
                 if fn is None:
                     result = f"错误: 未知工具 {name}"
+                elif not isinstance(args, dict):
+                    result = "错误: 工具参数必须是 JSON 对象"
                 else:
                     try:
                         result = str(fn(**args))

@@ -28,7 +28,10 @@ class MaintenanceMixin:
             return
         if not parents:
             return
-        all_subs = self.gh.list_issues(labels=[self.labels["subtask"]], state="all")
+        try:
+            all_subs = self.gh.list_issues(labels=[self.labels["subtask"]], state="all")
+        except GithubAPIError:
+            return  # 子任务列表读不到：本轮不收尾，下轮再试
         for p in parents:
             num = p["number"]
             mine = [s for s in all_subs if re.search(rf"parent: #{num}\b", s.get("body") or "")]
@@ -38,7 +41,10 @@ class MaintenanceMixin:
                 return sub.get("state", "open") != "open" or self.labels["done"] in labels
 
             if mine and all(_finished(s) for s in mine):
-                self.gh.close_issue(num, "🎉 所有子任务已完成，自动关闭父任务。")
+                try:
+                    self.gh.close_issue(num, "🎉 所有子任务已完成，自动关闭父任务。")
+                except GithubAPIError:
+                    continue  # 单个父任务关闭失败不影响其余
 
     def _pr_self_heal(self, state: BotState) -> bool:
         """PR 阻塞自愈（Agent Merge 模式）：CI 失败的 gitbot PR 自动进修复循环。"""
@@ -92,11 +98,14 @@ class MaintenanceMixin:
                 f"PR #{pr.get('number')} CI 失败：{', '.join(failures)}\n请修复实现使 CI 通过。"
             )
             state.phase = Phase.FIX
-            self.gh.comment(
-                num,
-                f"🔧 PR CI 失败（{', '.join(failures)}），启动自愈修复"
-                f"（第 {state.heal_attempts[key]}/{max_cycles} 轮）。",
-            )
+            try:
+                self.gh.comment(
+                    num,
+                    f"🔧 PR CI 失败（{', '.join(failures)}），启动自愈修复"
+                    f"（第 {state.heal_attempts[key]}/{max_cycles} 轮）。",
+                )
+            except GithubAPIError:
+                pass  # 状态已切到 FIX：留言失败不阻断本轮自愈
             state.note(Phase.FIX, f"PR 自愈触发: {failures}")
             return True
         return False
@@ -278,25 +287,28 @@ class MaintenanceMixin:
                 verdict = bots.triage_bot(self.llm, issue)
             except Exception:  # noqa: BLE001, S112 - 单条分诊失败不打断整轮，下次再试
                 continue
-            if verdict["confidence"] == "high" and verdict["kind"] in ("bug", "feature"):
-                label = self.labels["bug"] if verdict["kind"] == "bug" else self.labels["target"]
-                self.gh.add_labels(num, [self.labels["triaged"], label])
-                self._mirror_labels(issue, [self.labels["triaged"], label])
-                self.gh.comment(
-                    num,
-                    f"🤖 **自动分诊**：判定为 `{verdict['kind']}`，已打 `{label}` 接管流水线。\n\n"
-                    f"依据：{verdict['reason'] or '（无）'}\n\n"
-                    f"_误判请移除标签（或 `/gitbot stop`），人工指定请用 `{self.labels['target']}` / `{self.labels['bug']}`。_",
-                )
-            else:
-                self.gh.add_labels(num, [self.labels["triaged"]])
-                self._mirror_labels(issue, [self.labels["triaged"]])
-                self.gh.comment(
-                    num,
-                    f"🤖 **自动分诊**：类型不确定（`{verdict['kind']}`，置信 {verdict['confidence']}），请人工打标："
-                    f"`{self.labels['target']}`（需求）或 `{self.labels['bug']}`（缺陷）。\n\n"
-                    f"依据：{verdict['reason'] or '（无）'}",
-                )
+            try:
+                if verdict["confidence"] == "high" and verdict["kind"] in ("bug", "feature"):
+                    label = self.labels["bug"] if verdict["kind"] == "bug" else self.labels["target"]
+                    self.gh.add_labels(num, [self.labels["triaged"], label])
+                    self._mirror_labels(issue, [self.labels["triaged"], label])
+                    self.gh.comment(
+                        num,
+                        f"🤖 **自动分诊**：判定为 `{verdict['kind']}`，已打 `{label}` 接管流水线。\n\n"
+                        f"依据：{verdict['reason'] or '（无）'}\n\n"
+                        f"_误判请移除标签（或 `/gitbot stop`），人工指定请用 `{self.labels['target']}` / `{self.labels['bug']}`。_",
+                    )
+                else:
+                    self.gh.add_labels(num, [self.labels["triaged"]])
+                    self._mirror_labels(issue, [self.labels["triaged"]])
+                    self.gh.comment(
+                        num,
+                        f"🤖 **自动分诊**：类型不确定（`{verdict['kind']}`，置信 {verdict['confidence']}），请人工打标："
+                        f"`{self.labels['target']}`（需求）或 `{self.labels['bug']}`（缺陷）。\n\n"
+                        f"依据：{verdict['reason'] or '（无）'}",
+                    )
+            except GithubAPIError:
+                continue  # 打标/留言失败：跳过该单，下轮重试（不记 acted）
             state.note(state.phase, f"分诊 #{num} → {verdict['kind']}/{verdict['confidence']}")
             acted = True
         return acted

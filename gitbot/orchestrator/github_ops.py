@@ -10,6 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import requests
 
@@ -86,7 +87,14 @@ class Github:
             if resp.status_code < 400:
                 if raw:
                     return resp.text
-                return resp.json() if resp.content else None
+                if not resp.content:
+                    return None
+                try:
+                    return resp.json()
+                except ValueError as exc:
+                    raise GithubAPIError(
+                        f"GitHub API {method} {path} 返回非法 JSON: {exc}", resp.status_code
+                    ) from exc
             if attempt < 2:
                 wait = self._retry_after(resp, attempt)
                 if wait is not None:
@@ -149,7 +157,7 @@ class Github:
 
     def remove_label(self, number: int, label: str) -> None:
         try:
-            self._req("DELETE", f"/repos/{self.repo}/issues/{number}/labels/{label}")
+            self._req("DELETE", f"/repos/{self.repo}/issues/{number}/labels/{quote(label, safe='')}")
         except GithubAPIError as exc:
             if exc.status == 404:
                 return  # 标签本就不在：幂等成功
@@ -405,7 +413,7 @@ class Github:
         伪造署名/虚荣签名由 clean_commit_message 清除。
         """
         self._fresh_askpass()  # push 前现做凭据：不给 agent 留篡改窗口
-        if paths:
+        if paths is not None:
             base = os.environ.get("GITHUB_WORKSPACE", ".")
             self._git("reset", check=False)  # 清掉 agent 暂存的 WIP，只提交限定路径
             existing = [p for p in paths if os.path.exists(os.path.join(base, p))]

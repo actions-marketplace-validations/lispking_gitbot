@@ -186,7 +186,10 @@ class CommandsMixin:
         acted = False
         for issue in parked:
             num = issue["number"]
-            pending, comments = self._pending_commands(state, num)
+            try:
+                pending, comments = self._pending_commands(state, num)
+            except GithubAPIError:
+                continue  # 单个 issue 评论读不到不影响其余挂起单
             try:
                 for cid, cmd, _rest, body in pending:
                     if cmd == "retry":
@@ -220,6 +223,8 @@ class CommandsMixin:
                         f"❓ 挂起中的 issue 支持：`/gitbot status|retry|stop`（收到：`{body[:60]}`）",
                     )
                     self._consume(state, num, cid)
+            except GithubAPIError:
+                continue  # 中途 API 失败：已消费的已落盘，未消费指令游标不会越过
             finally:
                 self._advance_cursor(state, num, comments)
         return acted

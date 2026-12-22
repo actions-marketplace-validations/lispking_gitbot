@@ -146,9 +146,13 @@ def _flatten_keys(node: Any, prefix: str = "") -> set[str]:
     return keys
 
 
+# 非配置文件默认值、但 load_settings 认可的可选顶层键（config.yml 里写 model 不告警）
+_EXTRA_KNOWN_KEYS = {"model"}
+
+
 def _warn_unknown_keys(raw: dict[str, Any]) -> None:
     """配置写错 key（拼写错误）不再静默失效：对未识别的项打到 stderr。"""
-    known = _flatten_keys(DEFAULTS)
+    known = _flatten_keys(DEFAULTS) | _EXTRA_KNOWN_KEYS
     for key in sorted(_flatten_keys(raw) - known):
         print(f"[gitbot] 未识别的配置项（已忽略）：{key}", file=sys.stderr)
 
@@ -164,8 +168,12 @@ def _load_yaml(path: Path) -> dict[str, Any]:
 
 
 def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
-    """用户配置覆盖示例默认值：缺键继承示例（避免部分 config.yml 静默丢默认值）。"""
-    out = dict(base)
+    """用户配置覆盖默认值：缺键继承默认（避免部分 config.yml 静默丢默认值）。
+
+    嵌套映射逐层复制：调用方后续修改返回值（如测试或运行时覆写 settings.raw）
+    不得写回共享的 DEFAULTS。
+    """
+    out = {k: (_deep_merge(v, {}) if isinstance(v, dict) else v) for k, v in base.items()}
     for key, val in (overlay or {}).items():
         if val is None:
             continue  # 显式空值视为缺省，继承示例默认（避免 steps_per_run: 空导致启动崩溃）
@@ -177,7 +185,8 @@ def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]
 
 
 def load_settings() -> Settings:
-    raw = _deep_merge(_load_yaml(EXAMPLE_PATH), _load_yaml(CONFIG_PATH))
+    # 默认值唯一来源是 DEFAULTS；config.example.yml 只是文档（测试校验两者一致）
+    raw = _deep_merge(DEFAULTS, _load_yaml(CONFIG_PATH))
     _warn_unknown_keys(raw)
 
     base_url = os.environ.get("GITBOT_BASE_URL", "").rstrip("/")

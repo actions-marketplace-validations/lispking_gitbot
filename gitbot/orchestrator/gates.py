@@ -65,6 +65,9 @@ class GatesMixin:
             except subprocess.TimeoutExpired:
                 report.append(f"### {name}：`{cmd}` → ❌ 超时（{timeout}s）")
                 passed = False
+            except OSError as exc:
+                report.append(f"### {name}：`{cmd}` → ❌ 无法执行（{exc}）")
+                passed = False
         return passed, "\n".join(report)
 
     def _gate_or_route_to_fix(self, state: BotState, issue: dict[str, Any], branch: str, verb: str) -> bool:

@@ -21,7 +21,10 @@ def main() -> None:
     machine = Machine(settings, gh, llm)
     explicit_steps = (os.environ.get("GITBOT_STEPS") or "").strip()
     if explicit_steps:
-        steps = int(explicit_steps)  # 手动精确推进：严格按指定步数
+        try:
+            steps = int(explicit_steps)  # 手动精确推进：严格按指定步数
+        except ValueError:
+            raise SystemExit(f"GITBOT_STEPS 必须是整数，收到: {explicit_steps!r}") from None
     else:
         steps = int(settings.get("workflow.steps_per_run", 1))
         if bool(settings.get("workflow.auto_chain", True)):

@@ -1,0 +1,179 @@
+"""编排器健壮性回归测试：配置隔离、API/LLM 容错、维护任务降级、状态解析。"""
+from __future__ import annotations
+
+import threading
+from types import SimpleNamespace
+
+from gitbot.orchestrator import config as cfg
+from gitbot.orchestrator.github_ops import Github, GithubAPIError
+from gitbot.orchestrator.llm import LLM
+from gitbot.orchestrator.state import BotState
+
+
+def _llm_with_replies(*replies: str) -> LLM:
+    """按调用顺序依次返回给定文本的 LLM 替身。"""
+    queue = list(replies)
+    captured: list[list[dict]] = []
+
+    def create(**kw):
+        captured.append([dict(m) for m in kw["messages"]])
+        text = queue.pop(0) if len(queue) > 1 else queue[0]
+        msg = SimpleNamespace(content=text, tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)], usage=None)
+
+    llm = LLM.__new__(LLM)
+    llm.settings = cfg.load_settings()
+    llm.model = "m"
+    llm.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    llm._usage = {"in": 0, "out": 0}
+    llm._duration = 0.0
+    llm._lock = threading.Lock()
+    llm.captured = captured  # type: ignore[attr-defined]
+    return llm
+
+
+def test_config_defaults_are_deep_copied_and_model_is_known(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cfg, "CONFIG_PATH", tmp_path / "missing.yml")
+    a = cfg.load_settings()
+    a.raw["policy"]["max_fix_cycles"] = 999
+    a.raw["labels"]["target"] = "hacked"
+    assert cfg.DEFAULTS["policy"]["max_fix_cycles"] == 25, "运行时改 settings.raw 不得写回全局 DEFAULTS"
+    assert cfg.DEFAULTS["labels"]["target"] == "gitbot:target"
+    b = cfg.load_settings()
+    assert b.get("policy.max_fix_cycles") == 25 and b.get("labels.target") == "gitbot:target"
+
+    cfg._warn_unknown_keys({"model": "x", "policy": {"max_fix_cycles": 1}})
+    assert capsys.readouterr().err == "", "config.yml 的 model 是合法键，不得误报未知配置"
+
+
+def test_remove_label_url_encodes_custom_label():
+    gh = Github()
+    calls: list[tuple] = []
+    gh._req = lambda method, path, **kw: calls.append((method, path))  # type: ignore[method-assign]
+    gh.remove_label(5, "needs human/审核")
+    assert calls == [("DELETE", "/repos/o/r/issues/5/labels/needs%20human%2F%E5%AE%A1%E6%A0%B8")]
+
+
+def test_req_invalid_json_raises_github_api_error():
+    def bad_json():
+        raise ValueError("not json")
+
+    resp = SimpleNamespace(status_code=200, headers={}, content=b"<html>oops</html>", text="<html>oops</html>", json=bad_json)
+    gh = Github()
+    gh._session = SimpleNamespace(request=lambda *a, **k: resp)  # type: ignore[assignment]
+    try:
+        gh._req("GET", "/repos/o/r/issues")
+    except GithubAPIError as exc:
+        assert "非法 JSON" in str(exc)
+    else:
+        raise AssertionError("非法 JSON 响应必须抛 GithubAPIError，便于调用方按 API 错误处理")
+
+
+def test_chat_json_skips_non_json_braces_before_real_object():
+    llm = _llm_with_replies('说明：{此处不是 JSON}，结论如下：\n```json\n{"selected": "B"}\n```')
+    assert llm.chat_json("s", "u") == {"selected": "B"}
+
+
+def test_tool_loop_rejects_non_object_arguments_without_crashing():
+    tc = SimpleNamespace(id="1", function=SimpleNamespace(name="t", arguments="[1, 2]"))
+    first = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[tc]))], usage=None)
+    second = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="完成", tool_calls=None))], usage=None)
+    replies = [first, second]
+    captured: list[list[dict]] = []
+
+    def create(**kw):
+        captured.append([dict(m) for m in kw["messages"]])
+        return replies.pop(0)
+
+    llm = LLM.__new__(LLM)
+    llm.settings = cfg.load_settings()
+    llm.model = "m"
+    llm.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    llm._usage = {"in": 0, "out": 0}
+    llm._duration = 0.0
+    llm._lock = threading.Lock()
+    called: list = []
+    tools = [{"type": "function", "function": {"name": "t", "parameters": {}}}]
+    out = llm.tool_loop("s", "u", tools, {"t": lambda **kw: called.append(kw) or "ok"}, max_turns=4)
+    assert out == "完成"
+    assert called == [], "参数不是 JSON 对象时不得调用工具"
+    tool_msgs = [m for m in captured[-1] if m.get("role") == "tool"]
+    assert tool_msgs and "JSON 对象" in tool_msgs[-1]["content"]
+
+
+def test_parked_sweep_tolerates_comment_fetch_failure(machine_factory, fake_gh):
+    for n in (81, 82):
+        fake_gh.issues[n] = {"number": n, "title": "t", "body": "b", "state": "open",
+                             "labels": [{"name": "gitbot:needs-human"}]}
+    fake_gh.add_comment(81, "/gitbot retry", cid=1)
+    fake_gh.add_comment(82, "/gitbot retry", cid=2)
+    orig = fake_gh.get_comments
+
+    def flaky(n, since=None):
+        if n == 81:
+            raise GithubAPIError("boom", 502)
+        return orig(n, since=since)
+
+    fake_gh.get_comments = flaky
+    m = machine_factory()
+    assert m._sweep_parked_commands(BotState()) is True
+    assert (82, "gitbot:needs-human") in fake_gh.labels_removed
+    assert (81, "gitbot:needs-human") not in fake_gh.labels_removed
+
+
+def test_triage_skips_issue_when_label_api_fails(machine_factory, fake_gh, settings, fake_llm):
+    settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "triage_batch": 3}
+    fake_gh.issues[91] = {"number": 91, "title": "a", "body": "b", "state": "open", "labels": []}
+    fake_gh.issues[92] = {"number": 92, "title": "c", "body": "d", "state": "open", "labels": []}
+    orig_add = fake_gh.add_labels
+
+    def flaky(n, labels):
+        if n == 91:
+            raise GithubAPIError("boom", 502)
+        return orig_add(n, labels)
+
+    fake_gh.add_labels = flaky
+    m = machine_factory()
+    assert m._triage_new_issues(BotState()) is True
+    assert 91 not in fake_gh.labels_added
+    assert "gitbot:triaged" in fake_gh.labels_added[92]
+
+
+def test_close_finished_parents_survives_subtask_fetch_failure(machine_factory, fake_gh):
+    fake_gh.issues[50] = {"number": 50, "title": "p", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:parent"}]}
+
+    def boom(*a, **k):
+        raise GithubAPIError("boom", 502)
+
+    fake_gh.list_issues = boom
+    machine_factory()._close_finished_parents([fake_gh.issues[50]])
+    assert 50 not in fake_gh.closed
+
+
+def test_load_state_tolerates_null_scalars(monkeypatch, tmp_path):
+    from gitbot.orchestrator import state as sm
+
+    sp = tmp_path / "state.json"
+    sp.write_text(
+        '{"phase": "review", "issue_number": 7, "review_round": null, "fix_attempts": null, '
+        '"idle_runs": null, "cost_tokens_in": null, "cost_tokens_out": null, "cost_usd": null}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sm, "STATE_PATH", sp)
+    st = sm.load_state()
+    assert st.phase.value == "review" and st.issue_number == 7
+    assert st.review_round == 0 and st.fix_attempts == 0 and st.idle_runs == 0 and st.cost_usd == 0.0
+    assert not list(tmp_path.glob("state.json.corrupt-*")), "null 标量应按 0 处理，不得整份状态判损坏"
+
+
+def test_quality_gate_unexecutable_command_is_failure_not_crash(machine_factory, settings, monkeypatch):
+    settings.raw["quality"] = {"lint_command": "x", "test_command": ""}
+    from gitbot.orchestrator import gates
+
+    def boom(*a, **k):
+        raise OSError("exec format error")
+
+    monkeypatch.setattr(gates, "_run_guarded", boom)
+    ok, report = machine_factory()._run_quality_gates()
+    assert ok is False and "无法执行" in report
