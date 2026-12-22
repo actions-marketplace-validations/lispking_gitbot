@@ -228,6 +228,43 @@ def test_fix_without_changes_stays_in_fix(machine_factory, fake_gh, settings, st
     assert "未产生任何可提交的改动" in fake_gh.comments[57][-1]["body"]
 
 
+def test_fix_round_docs_do_not_overwrite_history(machine_factory, fake_gh, settings, stub_agents, make_state):
+    """修复轮与回归测试报告按轮次落盘，不覆盖首轮 04-implementation.md / 05-test-report.md。"""
+    from gitbot.orchestrator import bots
+
+    fake_gh.issues[58] = {
+        "number": 58, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = make_state(num=58, phase=Phase.FIX)
+    m.run(st, steps=1)
+    assert st.phase is Phase.TEST
+    m.run(st, steps=1)
+    d = bots.DOCS_DIR / "issue-58"
+    assert (d / "04-implementation-fix-1.md").is_file()
+    assert (d / "05-test-report-fix-1.md").is_file()
+    assert not (d / "04-implementation.md").exists()
+
+
+def test_first_round_docs_use_base_names(machine_factory, fake_gh, settings, stub_agents, make_state):
+    from gitbot.orchestrator import bots
+
+    fake_gh.issues[59] = {
+        "number": 59, "title": "f", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:target"}],
+    }
+    m = machine_factory()
+    st = make_state(num=59, phase=Phase.IMPLEMENT)
+    m.run(st, steps=1)
+    assert st.phase is Phase.TEST
+    m.run(st, steps=1)
+    d = bots.DOCS_DIR / "issue-59"
+    assert (d / "04-implementation.md").is_file()
+    assert (d / "05-test-report.md").is_file()
+    assert not (d / "04-implementation-fix-1.md").exists()
+
+
 def test_auto_merge_false_waits_for_human_merge(machine_factory, fake_gh, settings, stub_agents):
     settings.raw["policy"] = {"autonomy": "full", "max_fix_cycles": 3, "auto_merge": False, "auto_create_pr": True}
     fake_gh.issues[51] = {

@@ -673,7 +673,8 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
         commit_msg = bots.finalize_commit_message(bots.parse_commit_message(report), "test", issue["number"], report)
         self.gh.commit_and_push(commit_msg, branch, role="tester")
         self.gh.checkout_base()
-        _write_doc(issue["number"], "05-test-report.md", report)
+        report_name = "05-test-report.md" if state.fix_attempts == 0 else f"05-test-report-fix-{state.fix_attempts}.md"
+        _write_doc(issue["number"], report_name, report)
         self._sync_base(f"docs: test report for #{issue['number']} [gitbot]")
 
         self.gh.comment(
@@ -827,7 +828,8 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             state.note(Phase.FIX, f"第 {state.fix_attempts} 轮修复无改动")
             return
         self.gh.checkout_base()
-        _write_doc(issue["number"], "04-implementation.md", result)
+        # 每轮修复单独落盘：不覆盖首轮 04-implementation.md（审计需保留各轮轨迹）
+        _write_doc(issue["number"], f"04-implementation-fix-{state.fix_attempts}.md", result)
         self._sync_base(f"docs: fix notes for #{issue['number']} [gitbot]")
         self.gh.comment(
             issue["number"],

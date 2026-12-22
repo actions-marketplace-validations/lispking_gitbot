@@ -368,10 +368,10 @@ wire_api = "chat"
 | `design` | 候选方案对比 + 详细设计 `02-design.md` | `review` |
 | `review` | 三审核人表态，每轮写 `03-review-round-N.md` | 全票通过 → `implement`；否则修订设计再审 |
 | `implement` | 开发 bot 编码，推分支 + 开 PR | `test` |
-| `test` | 测试 bot 验收，写 `05-test-report.md` | PASS → `ops`；FAIL → `fix` |
+| `test` | 测试 bot 验收，写 `05-test-report.md`（修复轮为 `05-test-report-fix-N.md`） | PASS → `ops`；FAIL → `fix` |
 | `ops` | 发布清单 `06-release-checklist.md` | `redteam` |
 | `redteam` | 红队报告 `07-redteam-report.md` | 无任何 finding → 关闭 issue；有 → 开 bug issue 进 `fix` |
-| `fix` | 修复问题 | `test`（回归） |
+| `fix` | 修复问题，每轮写 `04-implementation-fix-N.md` | `test`（回归） |
 
 **并发与恢复**
 

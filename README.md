@@ -371,10 +371,10 @@ Phases advance one step per run (configurable). State persists in `gitbot/state/
 | `design` | Candidate comparison + detailed design `02-design.md` | `review` |
 | `review` | Three reviewers vote; each round writes `03-review-round-N.md` | all approve (or 2-of-3 with `require_all_approvals: false`) → `implement`; else revise design |
 | `implement` | Developer agent codes; push branch + open PR | `test` |
-| `test` | Tester verifies; writes `05-test-report.md` | PASS → `ops`; FAIL → `fix` |
+| `test` | Tester verifies; writes `05-test-report.md` (fix rounds: `05-test-report-fix-N.md`) | PASS → `ops`; FAIL → `fix` |
 | `ops` | Release checklist `06-release-checklist.md` | `redteam` |
 | `redteam` | Security report `07-redteam-report.md` | clean → close issue; finding → file bug → `fix` |
-| `fix` | Repair issues | `test` (regression) |
+| `fix` | Repair issues; each round writes `04-implementation-fix-N.md` | `test` (regression) |
 
 **Concurrency & recovery**
 
