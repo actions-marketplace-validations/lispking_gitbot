@@ -265,3 +265,32 @@ def test_parked_and_status_commands_normalize_string_issue_number(machine_factor
     st.issue_number = 77
     report = m._status_report(st, {"number": "77", "labels": []})
     assert "阶段：" in report and "非活动" not in report
+
+
+def test_advance_cursor_prunes_consumed_keys_before_cursor(machine_factory, fake_gh):
+    """游标之前的已消费键随游标推进裁剪；同秒边界键保留，旧指令不得重放。"""
+    from gitbot.orchestrator.state import BotState, reset_for_new_issue
+
+    fake_gh.issues[64] = {"number": 64, "title": "t", "body": "b", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.comments[64] = [
+        {"id": 1, "body": "/gitbot status", "author_association": "OWNER",
+         "updated_at": "2026-01-01T00:00:00Z"},
+        {"id": 2, "body": "/gitbot status", "author_association": "OWNER",
+         "updated_at": "2026-01-01T00:01:00Z"},
+    ]
+    m = machine_factory()
+    st = BotState()
+    reset_for_new_issue(st, 64, "t")
+    assert m._dispatch_commands(st) is None
+    assert st.comments_since["64"] == "2026-01-01T00:01:00Z"
+    assert "64:1" not in st.consumed_comments, "游标之前的已消费键须裁剪"
+    assert "64:2" in st.consumed_comments, "与游标同秒的边界键须保留去重"
+    fake_gh.comments[64].append(
+        {"id": 3, "body": "/gitbot status", "author_association": "OWNER",
+         "updated_at": "2026-01-01T00:01:00Z"}
+    )
+    assert m._dispatch_commands(st) is None
+    replies = [c for c in fake_gh.comments[64] if "GitBot 状态" in c["body"]]
+    assert len(replies) == 3, "同秒新指令须执行、边界旧指令不得重放"
+    assert "64:1" not in st.consumed_comments

@@ -106,7 +106,8 @@ stateDiagram-v2
 - `issue_number` / `issue_title`：在处理的 issue
 - `artifacts`：阶段间共享的工作记忆（需求摘要、设计选型结论等）
 - `review_round` / `review_log`：审核轮次与最近若干轮发言（最多 12 条；完整发言见 `docs/issue-n/03-review-round-*.md`）
-- `comments_since`：各 issue 的评论增量游标（只拉新评论，省 API 配额）
+- `comments_since`：各 issue 的评论增量游标（只拉新评论，省 API 配额）；`consumed_comments` 去重键随游标推进增量裁剪
+- `checkpoints` / `heal_attempts`：挂起断点与 PR 自愈计数——issue 收尾、人工停止、关闭，或断点所属 issue 不再 open 时清理（断点含 artifacts 深拷贝，不清理会让状态无界增长）
 - `implement_progress`：开发 agent 的最近一次总结
 - `idle_runs`：空转计数（触发脑洞）
 - `history`：最近 200 条阶段事件（审计日志）

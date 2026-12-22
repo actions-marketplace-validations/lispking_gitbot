@@ -18,7 +18,14 @@ from .gates import GatesMixin
 from .github_ops import Github, GithubAPIError
 from .llm import LLM
 from .maintenance import MaintenanceMixin
-from .state import BotState, Phase, _state_bool, reset_for_new_issue, save_state
+from .state import (
+    BotState,
+    Phase,
+    _state_bool,
+    prune_issue_progress,
+    reset_for_new_issue,
+    save_state,
+)
 
 
 def _write_doc(issue_num: int, name: str, content: str) -> None:
@@ -291,6 +298,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             open_issues: list[dict[str, Any]] | None = self.gh.list_issues(state="open")
         except GithubAPIError:  # 读不到就退化为各子流程自行拉取
             open_issues = None
+        self._prune_stale_checkpoints(state, open_issues)
         self._close_finished_parents(open_issues)
         if self._sweep_parked_commands(state, open_issues):
             return True
@@ -363,6 +371,28 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
             return True
         state.note(Phase.WAITING_ISSUE, f"暂无待处理 issue（第 {state.idle_runs} 次空转）")
         return triaged or safety or digest
+
+    @staticmethod
+    def _prune_stale_checkpoints(
+        state: BotState, open_issues: list[dict[str, Any]] | None
+    ) -> None:
+        """清掉不在 open 列表里的 issue 断点：断点只对还能被重新接管的 open issue 有意义。
+
+        每个断点含 artifacts 深拷贝（可达数 KB），人工关闭的挂起单不清理会永久
+        占用状态体积；列表不可读（None/畸形）时本轮不删，避免误清。
+        """
+        if not isinstance(open_issues, (list, tuple)):
+            return
+        open_keys: set[str] = set()
+        for item in open_issues:
+            if not isinstance(item, dict):
+                continue
+            num = _issue_number(item.get("number"))
+            if num is not None:
+                open_keys.add(str(num))
+        for key in list(state.checkpoints):
+            if key not in open_keys:
+                state.checkpoints.pop(key, None)
 
     def _inherit_parent_context(self, state: BotState, issue: dict[str, Any]) -> None:
         """子任务快速通道：读取父任务需求/设计文档摘要注入 artifacts（缺失则静默跳过）。"""
@@ -801,6 +831,7 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
 
     def _finish_issue(self, state: BotState, issue: dict[str, Any]) -> None:
         self._close_linked_bugs(state, issue["number"], "红蓝对抗通过，相关问题已修复")
+        prune_issue_progress(state, issue["number"])
         self.gh.remove_label(issue["number"], self.labels["in_progress"])
         self.gh.add_labels(issue["number"], [self.labels["done"]])
         self.gh.close_issue(issue["number"], "🎉 全流程完成：需求 → 设计 → 审核 → 实施 → 测试 → 发布准备 → 红蓝对抗通过。")
@@ -913,6 +944,8 @@ class Machine(MaintenanceMixin, GatesMixin, CommandsMixin):
                 if state is not None:
                     state.note(state.phase, f"关联 issue 编号无效（已跳过）: {n!r}")
                 continue
+            if state is not None:
+                prune_issue_progress(state, target)
             try:
                 self.gh.close_issue(target, f"✅ {reason}（来源 #{issue_num}）")
             except Exception as exc:  # noqa: BLE001 - 关联 issue 关闭失败不影响主流程，但留痕

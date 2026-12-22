@@ -9,7 +9,7 @@ from typing import Any, ClassVar
 
 from . import bots
 from .github_ops import GithubAPIError
-from .state import BotState, Phase, save_state
+from .state import BotState, Phase, prune_issue_progress, save_state
 
 
 class CommandsMixin:
@@ -72,7 +72,7 @@ class CommandsMixin:
     def _consume(self, state: BotState, issue_num: int, cid: int) -> None:
         key = f"{issue_num}:{cid}"
         if key not in state.consumed_comments:
-            # 不做头部裁剪：裁掉旧 key 会让历史命令被重放误执行
+            # 只按游标增量裁剪（见 _prune_consumed_before）：乱裁旧 key 会让历史命令被重放
             state.consumed_comments.append(key)
         save_state(state)  # 立即落盘，硬杀后不重放已执行指令
 
@@ -117,6 +117,28 @@ class CommandsMixin:
                 cursor = ts
         if cursor:
             state.comments_since[key] = cursor
+            self._prune_consumed_before(state, num, comments, cursor)
+
+    def _prune_consumed_before(
+        self, state: BotState, num: int, comments: list[dict[str, Any]], cursor: str
+    ) -> None:
+        """裁掉游标之前的已消费键：since 为闭区间，时间戳早于游标的评论不会再被返回。
+
+        只保留本批评论里时间戳 >= 游标的已消费键——含与游标同秒的边界评论（闭区间
+        会再次返回它，必须继续靠 consumed_comments 去重）；无时间戳的键不参与裁剪。
+        """
+        keep: set[str] = set()
+        for c in comments:
+            if not isinstance(c, dict):
+                continue
+            cid = self._comment_id(c)
+            ts = c.get("updated_at") or c.get("created_at")
+            if cid is not None and isinstance(ts, str) and ts >= cursor:
+                keep.add(f"{num}:{cid}")
+        prefix = f"{num}:"
+        state.consumed_comments = [
+            k for k in state.consumed_comments if not k.startswith(prefix) or k in keep
+        ]
 
     def _pending_commands(
         self, state: BotState, num: int
@@ -202,6 +224,7 @@ class CommandsMixin:
                     ck = state.checkpoints.pop(str(num), None)
                     extra = self._checkpoint_linked_bugs(ck)
                     self._close_linked_bugs(state, num, "人工停止", extra)  # 卫星单联动关闭，不留孤儿
+                    prune_issue_progress(state, num)
                     state.note(state.phase, "人工 stop")
                     state.phase = Phase.DONE  # 先置 DONE 再消费，崩溃窗口不留旧阶段
                     self._consume(state, num, cid)
@@ -317,6 +340,7 @@ class CommandsMixin:
                         # 挂起 issue 的卫星单清单在断点里：联动关闭，不留孤儿
                         extra = self._checkpoint_linked_bugs(ck)
                         self._close_linked_bugs(None, num, "人工停止", extra)
+                        prune_issue_progress(state, num)
                         self._consume(state, num, cid)
                         acted = True
                         continue

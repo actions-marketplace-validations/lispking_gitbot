@@ -2233,3 +2233,54 @@ def test_fix_entry_clears_awaiting_manual_merge(machine_factory, fake_gh, settin
     m._fix_body = lambda *a, **k: None
     m._fix(st)
     assert not st.artifacts.get("awaiting_manual_merge")
+
+
+def test_waiting_prunes_checkpoints_of_closed_issues(machine_factory, fake_gh, settings):
+    """已关闭 issue 的断点快照在空闲轮清理；仍 open 的挂起单断点保留。"""
+    fake_gh.issues[120] = {
+        "number": 120, "title": "挂起", "body": "b", "state": "open",
+        "labels": [{"name": "gitbot:needs-human"}],
+    }
+    m = machine_factory()
+    st = BotState()
+    st.checkpoints["119"] = {"phase": "fix", "artifacts": {"big": "x" * 500}}
+    st.checkpoints["120"] = {"phase": "fix", "artifacts": {}}
+    m._waiting(st)
+    assert "119" not in st.checkpoints, "已关闭 issue 的断点必须清理，防状态无界增长"
+    assert "120" in st.checkpoints, "仍 open 的挂起断点不得误清"
+
+
+def test_prune_checkpoints_skips_when_list_unavailable(machine_factory):
+    """open issue 列表不可用/畸形时不清理断点，避免误删可恢复的挂起记录。"""
+    m = machine_factory()
+    st = BotState()
+    st.checkpoints["118"] = {"phase": "fix", "artifacts": {}}
+    m._prune_stale_checkpoints(st, None)
+    m._prune_stale_checkpoints(st, {"not": "a list"})
+    assert "118" in st.checkpoints
+
+
+def test_finish_and_stop_prune_issue_progress(machine_factory, fake_gh, settings):
+    """收尾/人工停止时清掉当前 issue 的断点与自愈计数。"""
+    fake_gh.issues[121] = {"number": 121, "title": "f", "body": "b", "state": "open",
+                           "labels": [{"name": "gitbot:target"}]}
+    m = machine_factory()
+    st = BotState()
+    st.issue_number = 121
+    st.phase = Phase.REDTEAM
+    st.checkpoints["121"] = {"phase": "fix", "artifacts": {}}
+    st.heal_attempts["121"] = 3
+    m._finish_issue(st, fake_gh.get_issue(121))
+    assert "121" not in st.checkpoints and "121" not in st.heal_attempts
+
+    fake_gh.issues[122] = {"number": 122, "title": "g", "body": "b", "state": "open",
+                           "labels": [{"name": "gitbot:target"}]}
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    reset_for_new_issue(st, 122, "g")
+    st.phase = Phase.IMPLEMENT
+    st.checkpoints["122"] = {"phase": "fix", "artifacts": {}}
+    st.heal_attempts["122"] = 2
+    fake_gh.add_comment(122, "/gitbot stop", cid=556001)
+    assert m._dispatch_commands(st) == "handled"
+    assert "122" not in st.checkpoints and "122" not in st.heal_attempts

@@ -316,6 +316,26 @@ def save_state(state: BotState) -> None:
     os.replace(tmp, STATE_PATH)  # 原子替换，硬杀不留半截 JSON
 
 
+def prune_issue_progress(state: BotState, issue_number: Any) -> None:
+    """终局 issue 清理：删掉断点与自愈计数（体积大，终局后不再有恢复语义）。
+
+    comments_since 与 consumed_comments 不在此清理：issue 被 reopen 且去掉 done
+    标签时，靠它们避免历史 /gitbot 指令重放；consumed_comments 的旧键由
+    _advance_cursor 随游标推进增量裁剪，游标本身每 issue 仅几十字节。
+    """
+    if isinstance(issue_number, bool):
+        return
+    try:
+        n = int(issue_number)
+    except (TypeError, ValueError, OverflowError):
+        return
+    if n <= 0:
+        return
+    key = str(n)
+    state.checkpoints.pop(key, None)
+    state.heal_attempts.pop(key, None)
+
+
 def reset_for_new_issue(state: BotState, issue_number: int, issue_title: str) -> None:
     state.phase = Phase.ANALYZE
     state.issue_number = issue_number
