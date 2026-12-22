@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -36,7 +37,19 @@ def _record_external(task: str, result: str, seconds: float) -> None:
 # 依赖模式下 WORKSPACE 是业务仓库，模板代码在 GITBOT_CODE_ROOT
 WORKSPACE = Path(WORKSPACE).resolve()
 
-BLOCKED_PATTERNS = ("rm -rf /", "mkfs", ":(){", "dd if=", "shutdown", "reboot")
+BLOCKED_PATTERNS = (
+    "rm -rf /",
+    "rm -fr /",
+    "rm -r -f /",
+    "rm --recursive --force /",
+    "rm --no-preserve-root",
+    "mkfs",
+    ":(){",
+    "dd if=",
+    "shutdown",
+    "reboot",
+    "chmod -r 777 /",
+)
 # list_files 直接剪枝的目录：递归遍历 node_modules/.venv 等会拖慢 agent 每轮工具调用
 LIST_SKIP_DIRS = frozenset({"__pycache__", ".git", "node_modules", ".venv", ".gitbot-deps"})
 # 擦除面宁宽勿漏：凭证/口令/授权类环境变量一律不进 agent 进程
@@ -163,6 +176,13 @@ def _run_guarded(cmd: Any, *, timeout: int, input_text: str | None = None, **pop
     return SimpleNamespace(returncode=proc.returncode, stdout=out, stderr=err)
 
 
+def _int_setting(settings: Settings, key: str, default: int) -> int:
+    try:
+        return int(settings.get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
 class AgentRunner:
     def __init__(self, llm: LLM, settings: Settings):
         self.llm = llm
@@ -170,7 +190,7 @@ class AgentRunner:
         self.finished = False
         self.finish_summary = ""
         self.started = time.time()
-        self.max_seconds = int(settings.get("workflow.max_run_seconds", 5400))
+        self.max_seconds = max(1, _int_setting(settings, "workflow.max_run_seconds", 5400))
 
     def _timeout_guard(self) -> None:
         if time.time() - self.started > self.max_seconds:
@@ -221,11 +241,15 @@ class AgentRunner:
 
     def run_command(self, cmd: str) -> str:
         self._timeout_guard()
-        low = cmd.lower()
+        low = re.sub(r"\s+", " ", cmd.lower())
         for pat in BLOCKED_PATTERNS:
             if pat in low:
                 return f"命令被拒绝（危险模式 {pat}）"
-        cmd_timeout = int(self.settings.get("implementation.turn_timeout", 120))
+        cmd_timeout = max(1, _int_setting(self.settings, "implementation.turn_timeout", 120))
+        remaining = self.max_seconds - (time.time() - self.started)
+        if remaining <= 0:
+            raise TimeoutError("本次运行时间已用尽")
+        cmd_timeout = max(1, min(cmd_timeout, int(remaining)))
         try:
             proc = _run_guarded(
                 cmd,
@@ -259,7 +283,7 @@ class AgentRunner:
 def run_builtin_agent(llm: LLM, settings: Settings, system_prompt: str, task: str) -> str:
     """跑一个完整的 agent 会话，返回 finish 的 summary（或超时说明）。"""
     runner = AgentRunner(llm, settings)
-    max_turns = int(settings.get("implementation.max_agent_turns", 150))
+    max_turns = max(1, _int_setting(settings, "implementation.max_agent_turns", 150))
     try:
         result = llm.tool_loop(
             system_prompt,

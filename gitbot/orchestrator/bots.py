@@ -48,8 +48,17 @@ def save_doc(issue_num: int, name: str, content: str) -> Path:
 
 def read_agents_md() -> str:
     """读取调用方仓库根的 AGENTS.md 项目约定（业界通行做法，Codex/Jules 均支持）。"""
-    text = AGENTS_MD.read_text(encoding="utf-8") if AGENTS_MD.exists() else ""
-    return _clip(text, AGENTS_MD_MAX_CHARS)
+    if not AGENTS_MD.exists():
+        return ""
+    try:
+        # 有界读取：超长/非 UTF-8 的仓库文件不得拖垮上下文或解码崩溃
+        with AGENTS_MD.open("r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read(AGENTS_MD_MAX_CHARS + 1)
+    except OSError:
+        return ""
+    if len(text) > AGENTS_MD_MAX_CHARS:
+        return f"{text[:AGENTS_MD_MAX_CHARS]}\n…（已截断，原长度超过 {AGENTS_MD_MAX_CHARS} 字符）"
+    return text
 
 
 def _context_budget(llm: Any = None) -> int:
@@ -69,7 +78,10 @@ def _context_budget(llm: Any = None) -> int:
 def _issue_context(issue: dict[str, Any], state: Any, llm: Any = None) -> str:
     budget = _context_budget(llm)
     items = [
-        (f"### {k}\n{v}", _PRIO.get(k, 50))
+        (
+            f"### {k}\n{untrusted(v) if k == 'human_feedback' else v}",
+            _PRIO.get(k, 50),
+        )
         for k, v in (state.artifacts or {}).items()
         if isinstance(v, str) and not k.startswith("_") and k != "subtasks"
     ]

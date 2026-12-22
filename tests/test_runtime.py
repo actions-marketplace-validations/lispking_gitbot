@@ -449,3 +449,40 @@ def test_action_pins_python_312():
     action = yaml.safe_load((root / "action.yml").read_text(encoding="utf-8"))
     setup = next(s for s in action["runs"]["steps"] if "Set up Python" in s.get("name", ""))
     assert setup["with"]["python-version"] == "3.12"
+
+
+def test_run_command_blocks_whitespace_obfuscated_danger():
+    import time
+
+    from gitbot.orchestrator import agent_loop
+    from gitbot.orchestrator.config import load_settings
+
+    runner = agent_loop.AgentRunner.__new__(agent_loop.AgentRunner)
+    runner.settings = load_settings()
+    runner.started = time.time()
+    runner.max_seconds = 10**9
+    out = runner.run_command("RM   -FR   /")
+    assert "拒绝" in out
+
+
+def test_run_command_clamps_timeout_to_remaining_budget(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from gitbot.orchestrator import agent_loop
+    from gitbot.orchestrator.config import load_settings
+
+    captured = {}
+
+    def fake(cmd, timeout=None, **kw):
+        captured["timeout"] = timeout
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(agent_loop, "_run_guarded", fake)
+    runner = agent_loop.AgentRunner.__new__(agent_loop.AgentRunner)
+    runner.settings = load_settings()
+    runner.settings.raw.setdefault("implementation", {})["turn_timeout"] = 120
+    runner.started = time.time() - 3
+    runner.max_seconds = 5
+    assert "exit=0" in runner.run_command("echo ok")
+    assert 1 <= captured["timeout"] <= 2
