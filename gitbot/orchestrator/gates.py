@@ -180,7 +180,11 @@ class GatesMixin:
             state.note(Phase.REDTEAM, "合并失败，转修复")
             state.phase = Phase.FIX
             return False
-        self.gh.comment(issue["number"], "🔀 评估全绿（测试 + 红蓝对抗），PR 已自动合并。")
         state.stats["merged_prs"] = state.stats.get("merged_prs", 0) + 1
         state.note(Phase.REDTEAM, f"PR #{pr.get('number')} 自动合并")
+        try:
+            self.gh.comment(issue["number"], "🔀 评估全绿（测试 + 红蓝对抗），PR 已自动合并。")
+        except GithubAPIError:
+            # 合并已发生，不能因通知失败把成功合并变成失败重试/重复计数
+            state.note(Phase.REDTEAM, "PR 已合并但评论通知失败")
         return True

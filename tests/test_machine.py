@@ -1779,3 +1779,27 @@ def test_analyze_and_design_tolerate_malformed_artifacts(machine_factory, fake_g
     monkeypatch.setattr(bots, "architect_bot", lambda *a, **k: "doc")
     m._design(st)
     assert st.phase is Phase.REVIEW
+
+
+def test_merge_notification_failure_keeps_merge_result(machine_factory, fake_gh, settings, fake_llm, monkeypatch):
+    settings.raw["policy"] = {"autonomy": "full", "auto_merge": True, "auto_create_pr": True, "max_fix_cycles": 3}
+    fake_gh.issues[83] = {"number": 83, "title": "x", "body": "y", "state": "open",
+                          "labels": [{"name": "gitbot:target"}]}
+    fake_gh.prs = [{"number": 9, "head": {"ref": "gitbot/issue-83", "sha": "abc"}, "title": "t"}]
+    m = machine_factory(llm=fake_llm)
+    from gitbot.orchestrator.state import reset_for_new_issue
+
+    st = BotState()
+    reset_for_new_issue(st, 83, "x")
+    original_comment = fake_gh.comment
+
+    def failing_comment(num, body):
+        if "PR 已自动合并" in body:
+            raise GithubAPIError("comment failed", 500)
+        return original_comment(num, body)
+
+    monkeypatch.setattr(fake_gh, "comment", failing_comment)
+    assert m._merge_pr_after_evaluation(st, fake_gh.get_issue(83)) is True
+    assert fake_gh.merged
+    assert st.stats["merged_prs"] == 1
+    assert any("评论通知失败" in h.get("message", "") for h in st.history)
